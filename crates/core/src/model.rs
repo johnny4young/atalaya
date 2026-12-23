@@ -1,23 +1,26 @@
 use crate::{Clock, Level};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Snapshot {
     pub now: i64,
     pub last_visit: i64,
     pub spaces: Vec<Space>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Space {
     pub name: String,
     pub owner: String,
     pub repos: Vec<Repo>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Repo {
     pub name: String,
+    /// Set when it belongs to someone else: it holds only what I sent there and stays off the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub main_failing: bool,
     pub release: Option<String>,
     pub released_at: Option<i64>,
@@ -31,7 +34,7 @@ pub struct Repo {
     pub items: Vec<Item>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Alert {
     pub package: String,
     pub severity: Severity,
@@ -39,7 +42,7 @@ pub struct Alert {
     pub title: String,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Critical,
@@ -49,13 +52,13 @@ pub enum Severity {
 }
 
 /// Issues opened together, minutes apart.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Batch {
     pub at: i64,
     pub ids: Vec<String>,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Pr,
@@ -65,7 +68,7 @@ pub enum Kind {
 }
 
 /// Declared in the order lists show them: what needs a look comes first.
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Ci {
     Failure,
@@ -74,32 +77,50 @@ pub enum Ci {
     Success,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Item {
     pub kind: Kind,
     pub id: String,
     pub title: String,
+    /// Who did it, when it was not me. Bots end in `[bot]`, as GitHub writes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub opened: i64,
     pub touched: i64,
-    #[serde(default)]
+    /// Last change of any kind on GitHub, comments included. 0 when it is not known.
+    #[serde(default, skip_serializing_if = "never")]
+    pub updated: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<i64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "no")]
     pub merged: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<Ci>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "no")]
     pub conflict: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     /// Lines added plus removed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "zero")]
     pub size: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "zero")]
     pub images: usize,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "zero")]
     pub unchecked: usize,
+}
+
+fn no(b: &bool) -> bool {
+    !b
+}
+
+fn never(t: &i64) -> bool {
+    *t == 0
+}
+
+fn zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Item {
@@ -108,6 +129,14 @@ impl Item {
     }
     pub fn is_bug(&self) -> bool {
         self.labels.iter().any(|l| l == "bug")
+    }
+    /// Someone else's, and not a bot's.
+    pub fn by_person(&self) -> Option<&str> {
+        self.by.as_deref().filter(|by| !by.ends_with("[bot]"))
+    }
+    /// Opened or closed inside the period.
+    pub fn moved(&self, period: Period) -> bool {
+        period.holds(self.opened) || self.closed.is_some_and(|t| period.holds(t))
     }
     /// The moment that matters for the item: when it closed, or when it last changed.
     pub fn when(&self) -> i64 {
@@ -120,13 +149,21 @@ pub enum Column {
     Prs,
     Issues,
     Bugs,
-    Done,
+    Commits,
+    Merged,
     Unreleased,
 }
 
 impl Column {
-    pub const ALL: [Column; 5] =
-        [Column::Prs, Column::Issues, Column::Bugs, Column::Done, Column::Unreleased];
+    pub const COUNT: usize = 6;
+    pub const ALL: [Column; Self::COUNT] = [
+        Column::Prs,
+        Column::Issues,
+        Column::Bugs,
+        Column::Commits,
+        Column::Merged,
+        Column::Unreleased,
+    ];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -134,6 +171,8 @@ pub enum View {
     Status,
     Column(Column),
     History,
+    /// What others did in my repos, and what I did in theirs.
+    Shared,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -141,7 +180,42 @@ pub enum Since {
     #[default]
     LastVisit,
     Today,
-    Week,
+    /// The last 24 hours.
+    Day,
+    ThisWeek,
+    LastWeek,
+    ThisMonth,
+    LastMonth,
+}
+
+impl Since {
+    pub const ALL: [Since; 7] = [
+        Since::LastVisit,
+        Since::Today,
+        Since::Day,
+        Since::ThisWeek,
+        Since::LastWeek,
+        Since::ThisMonth,
+        Since::LastMonth,
+    ];
+}
+
+/// From `from` up to, but not including, `to`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Period {
+    pub from: i64,
+    pub to: i64,
+}
+
+impl Period {
+    pub fn holds(self, t: i64) -> bool {
+        (self.from..self.to).contains(&t)
+    }
+
+    /// Runs until now, so what it holds is new.
+    pub fn is_open(self) -> bool {
+        self.to == i64::MAX
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,36 +240,34 @@ impl std::ops::Add for Delta {
 }
 
 impl Repo {
-    pub fn holds(&self, item: &Item, column: Column, from: i64) -> bool {
+    pub fn holds(&self, item: &Item, column: Column, period: Period) -> bool {
         match column {
             Column::Prs => item.is_open(Kind::Pr),
             Column::Issues => item.is_open(Kind::Issue),
             Column::Bugs => item.is_open(Kind::Issue) && item.is_bug(),
-            Column::Done => {
-                matches!(item.kind, Kind::Pr | Kind::Issue)
-                    && item.closed.is_some_and(|t| t >= from)
-            }
+            Column::Commits => item.kind == Kind::Commit && period.holds(item.opened),
+            Column::Merged => item.merged && item.closed.is_some_and(|t| period.holds(t)),
             Column::Unreleased => {
-                item.kind == Kind::Commit && self.released_at.is_none_or(|t| item.touched > t)
+                item.kind == Kind::Commit && self.released_at.is_some_and(|t| item.touched > t)
             }
         }
     }
 
-    pub fn count(&self, column: Column, from: i64) -> usize {
+    pub fn count(&self, column: Column, period: Period) -> usize {
         match column {
             Column::Unreleased => self.ahead,
-            _ => self.items.iter().filter(|i| self.holds(i, column, from)).count(),
+            _ => self.items.iter().filter(|i| self.holds(i, column, period)).count(),
         }
     }
 
-    /// What opened and closed since `from`.
-    pub fn delta(&self, column: Column, from: i64) -> Delta {
+    /// What opened and closed in the period.
+    pub fn delta(&self, column: Column, period: Period) -> Delta {
         let count = |f: &dyn Fn(&Item) -> bool| self.items.iter().filter(|i| f(i)).count();
         let kind = match column {
-            Column::Done => return Delta::default(),
+            Column::Commits | Column::Merged => return Delta::default(),
             Column::Unreleased if self.ahead == 0 => return Delta::default(),
             Column::Unreleased => {
-                let opened = count(&|i| self.holds(i, column, from) && i.opened >= from);
+                let opened = count(&|i| self.holds(i, column, period) && period.holds(i.opened));
                 return Delta { opened, closed: 0 };
             }
             Column::Prs => Kind::Pr,
@@ -203,8 +275,8 @@ impl Repo {
         };
         let counts = |i: &Item| i.kind == kind && (column != Column::Bugs || i.is_bug());
         Delta {
-            opened: count(&|i| counts(i) && i.opened >= from),
-            closed: count(&|i| counts(i) && i.closed.is_some_and(|t| t >= from)),
+            opened: count(&|i| counts(i) && period.holds(i.opened)),
+            closed: count(&|i| counts(i) && i.closed.is_some_and(|t| period.holds(t))),
         }
     }
 
@@ -218,23 +290,46 @@ impl Repo {
 }
 
 impl Space {
+    /// The repos of the board; the ones after them belong to someone else.
+    pub fn own(&self) -> &[Repo] {
+        let n = self.repos.iter().take_while(|r| r.owner.is_none()).count();
+        &self.repos[..n]
+    }
+
+    pub fn owner_of(&self, repo: usize) -> &str {
+        self.repos[repo].owner.as_deref().unwrap_or(&self.owner)
+    }
+
+    /// PRs and issues that others moved in my repos, or in one of them, and mine in other repos.
+    pub fn shared(&self, repo: Option<&str>, period: Period) -> usize {
+        let counts = |r: &Repo, i: &Item| {
+            let ours = r.owner.is_some() || i.by_person().is_some();
+            ours && matches!(i.kind, Kind::Pr | Kind::Issue) && i.moved(period)
+        };
+        let repos = match repo {
+            Some(name) => self.own().iter().filter(|r| r.name == name).collect(),
+            None => self.repos.iter().collect::<Vec<_>>(),
+        };
+        repos.iter().map(|r| r.items.iter().filter(|i| counts(r, i)).count()).sum()
+    }
+
     /// Row order. Ties always fall back to status, so what is broken stays on top.
-    pub fn order(&self, sort: Sort, reversed: bool, clock: &Clock, from: i64) -> Vec<usize> {
+    pub fn order(&self, sort: Sort, reversed: bool, clock: &Clock, period: Period) -> Vec<usize> {
         let status: Vec<(Level, usize)> = self
-            .repos
+            .own()
             .iter()
             .map(|r| {
                 let s = r.signals(clock);
                 (Level::of(&s), usize::MAX - s.len())
             })
             .collect();
-        let mut order: Vec<usize> = (0..self.repos.len()).collect();
+        let mut order: Vec<usize> = (0..status.len()).collect();
         order.sort_by(|&a, &b| {
             let (x, y) = (&self.repos[a], &self.repos[b]);
             let main = match sort {
                 Sort::Name => x.name.cmp(&y.name),
                 Sort::Status => status[a].cmp(&status[b]),
-                Sort::Column(c) => y.count(c, from).cmp(&x.count(c, from)),
+                Sort::Column(c) => y.count(c, period).cmp(&x.count(c, period)),
                 Sort::LastCommit => y.last_commit.cmp(&x.last_commit),
             };
             let main = if reversed { main.reverse() } else { main };

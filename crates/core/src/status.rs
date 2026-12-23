@@ -119,7 +119,7 @@ impl Repo {
         if old > 0 {
             attention(lang.issues_over_30_days(old));
         }
-        if self.last_commit.is_none_or(|t| clock.now - t > ASLEEP_DAYS * 86_400) {
+        if self.last_commit.is_some_and(|t| clock.now - t > ASLEEP_DAYS * 86_400) {
             attention(lang.asleep().into());
         }
         if high == 0 && !self.alerts.is_empty() {

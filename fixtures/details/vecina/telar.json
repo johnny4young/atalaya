@@ -1,0 +1,15 @@
+{
+ "pr/77": {
+  "author": "ejemplo",
+  "body": "Keep the last row when the page is short so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "issue/78": {
+  "author": "ejemplo",
+  "body": "Add notes so it is easier to follow.\n",
+  "comments": []
+ }
+}

@@ -1,5 +1,6 @@
 //! Board model and rules. No UI and no network, so every rule can be tested alone.
 
+mod derive;
 mod detail;
 pub mod github;
 mod lang;
@@ -13,4 +14,4 @@ pub use lang::Lang;
 pub use lines::{Line, lines, list_markdown};
 pub use model::*;
 pub use status::{Clash, Level};
-pub use time::Clock;
+pub use time::{Clock, epoch, iso, oldest_shown};

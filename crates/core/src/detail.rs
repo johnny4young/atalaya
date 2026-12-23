@@ -1,9 +1,9 @@
 use crate::{Clock, Item, Kind, Lang, Repo, Space};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// What is only needed to read an item, kept apart so the board stays light.
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Detail {
     pub author: String,
@@ -16,9 +16,11 @@ pub struct Detail {
     pub failures: Vec<Failure>,
     /// Stored copies of the pictures in the text, by address.
     pub images: HashMap<String, String>,
+    /// When the item had last changed as it was read; 0 when nobody wrote it down.
+    pub as_of: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Comment {
     pub author: String,
     pub at: i64,
@@ -28,7 +30,7 @@ pub struct Comment {
     pub path: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct File {
     pub path: String,
     pub added: usize,
@@ -37,7 +39,7 @@ pub struct File {
 }
 
 /// A CI check that failed, with what it reported.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Failure {
     pub name: String,
     pub notes: Vec<String>,
@@ -58,6 +60,12 @@ impl Item {
     /// Its key inside the stored details of its repo.
     pub fn key(&self) -> String {
         format!("{}/{}", self.kind.code(), self.id)
+    }
+
+    /// Its key as a file name. Tags may hold characters a file cannot.
+    pub fn file(&self) -> String {
+        let safe = |c: char| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '~' };
+        format!("{}-{}", self.kind.code(), self.id.chars().map(safe).collect::<String>())
     }
 
     pub fn url(&self, owner: &str, repo: &str) -> String {
@@ -91,8 +99,9 @@ pub fn issue_in(url: &str) -> Option<(&str, &str, &str)> {
 }
 
 impl Space {
-    pub fn find(&self, repo: &str, ids: &str) -> Option<(usize, usize)> {
-        let r = self.repos.iter().position(|r| r.name == repo)?;
+    pub fn find(&self, owner: &str, repo: &str, ids: &str) -> Option<(usize, usize)> {
+        let at = |&r: &usize| self.repos[r].name == repo && self.owner_of(r) == owner;
+        let r = (0..self.repos.len()).find(at)?;
         let numbered = |i: &Item| matches!(i.kind, Kind::Pr | Kind::Issue) && i.id == ids;
         Some((r, self.repos[r].items.iter().position(numbered)?))
     }
@@ -110,7 +119,7 @@ impl Space {
                 && VERBS.iter().any(|v| title.contains(v))
                 && names(&title, &package.to_lowercase())
         };
-        let all = self.repos.iter().enumerate();
+        let all = self.own().iter().enumerate();
         let all = all.flat_map(|(r, repo)| (0..repo.items.len()).map(move |i| (r, i)));
         all.filter(|&at| Some(at) != not && fixes(&self.repos[at.0].items[at.1]))
             .max_by_key(|&(r, i)| self.repos[r].items[i].when())

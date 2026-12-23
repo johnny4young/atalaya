@@ -1,7 +1,7 @@
 use crate::{
     dashboard::{Dashboard, ease},
     icons::Icon,
-    library::{Picture, Pictures, decode},
+    library::{DECODING, Picture, Pictures, decode},
 };
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::sync::Arc;
@@ -119,7 +119,10 @@ impl Dashboard {
         let Picture::Ready { size, .. } = page.pictures.get(&urls[index]) else { return };
         let Some(file) = page.detail.images.get(&urls[index]).cloned() else { return };
         let library = self.library.clone();
-        let load = cx.background_spawn(async move { decode(&library, &file, true) });
+        let load = cx.background_spawn(async move {
+            let _turn = DECODING.acquire().await;
+            decode(&library, &file, true)
+        });
         let load = cx.spawn(async move |this, cx| {
             let Ok(Picture::Ready { image, .. }) = load.await else { return };
             this.update(cx, |this, cx| {

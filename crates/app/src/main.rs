@@ -1,12 +1,22 @@
 use anyhow::{Context as _, Result};
 use atalaya::{Assets, Dashboard, Library};
-use atalaya_core::Lang;
+use atalaya_core::{Lang, Snapshot};
+use atalaya_github::{GhDoor, Home};
 use gpui_kit::{component::TitleBar, *};
+use std::{path::PathBuf, sync::Arc};
 
-/// Data packed inside the macOS app, so it also opens with a double click.
-fn bundled() -> Option<String> {
+/// A board packed inside the macOS app, to start with something the first time.
+fn bundled() -> Option<PathBuf> {
     let data = std::env::current_exe().ok()?.parent()?.join("../Resources/board.json");
-    data.exists().then(|| data.to_string_lossy().into_owned())
+    data.exists().then_some(data)
+}
+
+/// A board from a file: it is only looked at, nothing is asked to GitHub.
+fn read(path: &str) -> Result<(Snapshot, Library)> {
+    let bytes = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+    let board =
+        serde_json::from_slice(&bytes).with_context(|| format!("{path} is not a valid board"))?;
+    Ok((board, Library::beside(path.as_ref())))
 }
 
 fn main() -> Result<()> {
@@ -18,12 +28,22 @@ fn main() -> Result<()> {
             _ => path = Some(arg),
         }
     }
-    let path = path.or_else(bundled).context("usage: atalaya [--demo] board.json")?;
-    let library = Library::beside(std::path::Path::new(&path));
-    let bytes = std::fs::read(&path).with_context(|| format!("cannot read {path}"))?;
     let lang = Lang::preferred(sys_locale::get_locales());
-    let snapshot =
-        serde_json::from_slice(&bytes).with_context(|| format!("{path} is not a valid board"))?;
+    let board = path.map(|path| read(&path)).transpose()?;
+    let home = Home::standard().context("this system gives no folder to keep the board in")?;
+    // Held until the process ends. A board from a file writes nothing, so it needs none.
+    let mut _lock = None;
+    if board.is_none() {
+        let folder = home.folder.display();
+        _lock = home.lock().with_context(|| format!("cannot use {folder}"))?;
+        anyhow::ensure!(_lock.is_some(), "Atalaya is already open");
+        if let Err(error) = home.update() {
+            home.log(&format!("cannot update {folder}: {error}"));
+        }
+        if let Some(bundled) = bundled() {
+            home.adopt(&bundled).with_context(|| format!("cannot use {}", bundled.display()))?;
+        }
+    }
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -48,7 +68,14 @@ fn main() -> Result<()> {
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Dashboard::new(snapshot, library, lang, demo, window, cx))
+            cx.new(|cx| match board {
+                Some((board, library)) => Dashboard::new(board, library, lang, demo, window, cx),
+                None => {
+                    let live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
+                    live.watch(window, cx);
+                    live
+                }
+            })
         })
         .detach_and_log_err(cx);
         cx.activate(true);

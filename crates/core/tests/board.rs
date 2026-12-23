@@ -22,12 +22,23 @@ fn a_repo_reports_its_signals_most_urgent_first() {
 fn numbers_and_changes_follow_the_period() {
     let (board, clock) = board();
     let repo = &board.spaces[0].repos[0];
-    let visit = clock.from(Since::LastVisit);
-    let week = clock.from(Since::Week);
+    let visit = clock.period(Since::LastVisit);
+    let week = clock.period(Since::ThisWeek);
     assert_eq!(repo.count(Column::Issues, visit), 20);
     assert_eq!(repo.delta(Column::Issues, visit), Delta { opened: 14, closed: 0 });
-    assert_eq!(repo.count(Column::Done, visit), 1);
-    assert_eq!(repo.count(Column::Done, week), 7);
+    assert_eq!(repo.count(Column::Merged, visit), 1);
+    assert_eq!(repo.count(Column::Merged, week), 2);
+}
+
+#[test]
+fn a_past_week_leaves_out_what_came_after() {
+    let (board, clock) = board();
+    let repo = &board.spaces[0].repos[0];
+    let count = |column, since| repo.count(column, clock.period(since));
+    let month = count(Column::Commits, Since::ThisMonth);
+    let weeks = count(Column::Commits, Since::ThisWeek) + count(Column::Commits, Since::LastWeek);
+    assert!(0 < count(Column::Commits, Since::LastWeek) && weeks < month);
+    assert!(count(Column::Commits, Since::LastMonth) > 0);
 }
 
 #[test]
@@ -35,23 +46,44 @@ fn every_view_lists_what_its_number_says() {
     let (board, clock) = board();
     let mut checked = 0;
     for space in &board.spaces {
-        for since in [Since::LastVisit, Since::Today, Since::Week] {
-            let from = clock.from(since);
+        for since in Since::ALL {
+            let period = clock.period(since);
             for column in Column::ALL {
                 let view = View::Column(column);
                 // Open every fold, then count what is listed.
-                let folded = lines(space, None, view, from, &clock, &HashSet::new()).into_iter();
+                let folded = lines(space, None, view, since, &clock, &HashSet::new()).into_iter();
                 let keys = folded.filter_map(|l| match l {
-                    Line::Section { key, .. } => Some(key),
+                    Line::Section { key, .. } if key != "closed" => Some(key),
                     _ => None,
                 });
-                let all = lines(space, None, view, from, &clock, &keys.collect());
-                let listed = all.iter().filter(|l| matches!(l, Line::Item { .. })).count();
-                let total: usize = space.repos.iter().map(|r| r.count(column, from)).sum();
+                let all = lines(space, None, view, since, &clock, &keys.collect());
+                let closed = |l: &&Line| matches!(l, Line::Section { key, .. } if key == "closed");
+                let shown = all.iter().take_while(|l| !closed(l));
+                let listed = shown.filter(|l| matches!(l, Line::Item { .. })).count();
+                let total: usize = space.own().iter().map(|r| r.count(column, period)).sum();
                 assert_eq!(listed, total, "{} {column:?} {since:?}", space.name);
                 checked += listed;
             }
         }
     }
     assert!(checked > 0);
+}
+
+#[test]
+fn collaborations_tell_people_from_bots_and_count_my_work_elsewhere() {
+    let (board, clock) = board();
+    let space = &board.spaces[0];
+    let since = Since::ThisMonth;
+    let period = clock.period(since);
+    assert_eq!(space.shared(None, period), 4);
+    assert_eq!(space.shared(Some("almacen"), period), 3);
+    let seen: Vec<_> = lines(space, None, View::Shared, since, &clock, &HashSet::new())
+        .into_iter()
+        .filter_map(|l| match l {
+            Line::Section { title, count, .. } => Some((title, count.unwrap())),
+            _ => None,
+        })
+        .collect();
+    let expected = [("revisora", 2), ("visitante", 1), ("Lo mío en otros repos", 1), ("Bots", 1)];
+    assert_eq!(seen, expected.map(|(name, n)| (name.to_string(), n)));
 }

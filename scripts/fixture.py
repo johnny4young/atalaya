@@ -29,19 +29,19 @@ def merged(n, opened, closed, name=None, **more):
     return dict(kind="pr", id=str(n), title=name or title(n), opened=a, touched=b, closed=b, merged=True, **more)
 
 
-def commit(n, hours):
+def commit(n, hours, **more):
     t = NOW - hours * H
-    return dict(kind="commit", id=f"{n:07x}", title=title(n), opened=t, touched=t)
+    return dict(kind="commit", id=f"{n:07x}", title=title(n), opened=t, touched=t, **more)
 
 
-def repo(name, items, release="v1.0.0", days=9, ahead=0, pending=False, last=1, ready=(), alerts=(), batches=(), alerts_on=True):
+def repo(name, items, release="v1.0.0", days=9, ahead=0, pending=False, last=1, ready=(), alerts=(), batches=(), alerts_on=True, **more):
     released = NOW - days * D if release else None
     tag = [dict(kind="release", id=release, title=release, opened=released, touched=released)] if release else []
     commits = [commit(1000 + n, last + n * 5) for n in range(ahead)]
     return dict(
         name=name, main_failing=False, release=release, released_at=released, ahead=ahead,
         release_pending=pending, last_commit=NOW - last * H, ready=[str(n) for n in ready],
-        alerts_on=alerts_on, alerts=list(alerts), batches=list(batches), items=items + commits + tag,
+        alerts_on=alerts_on, alerts=list(alerts), batches=list(batches), items=items + commits + tag, **more,
     )
 
 
@@ -54,7 +54,10 @@ personal = [
     repo("almacen", batch + [issue(210 + n, 24 * (3 + n), bug=n == 0) for n in range(5)] + [issue(12, 24 * 45)]
          + [pr(320, "failure", 2, 300, ["src/stock.rs", "src/ui.rs"], images=3), pr(321, "failure", 30, 20, ["Cargo.lock"]),
             pr(322, "cancelled", 5, 80, ["src/stock.rs"]), merged(319, 6, 2, unchecked=2)]
-         + [merged(400 + n, 80 + n, 60 + n * 9) for n in range(6)],
+         + [merged(400 + n, 80 + n, 60 + n * 9) for n in range(6)]
+         + [merged(380, 320, 300, by="revisora"), merged(381, 28, 26, by="revisora"), merged(382, 50, 49, "Bump tiny-cli to 3.2.0", by="dependabot[bot]"),
+            issue(383, 27, by="visitante", closed=NOW - 25 * H)]
+         + [commit(5000 + n, 150 + n * 13) for n in range(75)],
          "v1.8.0", 6, 12, alerts=[alert("yaml-lite", "high", "2.1.4")],
          batches=[dict(at=NOW - 3 * H, ids=[i["id"] for i in batch])]),
     repo("brujula", [issue(40 + n, 24 * (2 + n), bug=n < 3) for n in range(8)]
@@ -71,6 +74,7 @@ personal = [
     repo("islote", [issue(n, 40 + n, bug=n < 3) for n in range(1, 6)] + [pr(18, "success", 29, 12, ["ci.yml"])], "v2.4.0", 2, 3, last=2,
          alerts=[alert("dom-tools", "high", None), alert("dom-tools", "moderate", None), alert("mini-http", "low", "4.0.1")]),
     repo("jardin", [], "v1.0.0", 1, 0, last=10, alerts_on=False),
+    repo("telar", [merged(77, 40, 30, "Keep the last row when the page is short"), issue(78, 24 * 40)], None, owner="vecina"),
 ]
 team = [
     repo("taller-api", [issue(n, 20 + n, bug=n % 2 == 0) for n in range(1, 13)], "v0.3.0", 8, 6),
@@ -165,7 +169,7 @@ PATCH = """@@ -12,7 +12,9 @@ impl Shelf {
 
 
 def detail(item):
-    out = dict(author="ejemplo", body="" if item["kind"] in ("commit", "release") else f"{item['title']} so it is easier to follow.\n", comments=[])
+    out = dict(author=item.get("by", "ejemplo"), body="" if item["kind"] in ("commit", "release") else f"{item['title']} so it is easier to follow.\n", comments=[])
     if item["kind"] == "pr":
         out |= dict(added=item.get("size", 40), removed=12)
         out["files"] = [dict(path=f, added=2, removed=1, patch=PATCH) for f in item.get("files", [])]
@@ -178,9 +182,9 @@ picture(root / "images/before.png", 1600, 1000, False, [30, 44, 38, 61, 52, 70])
 picture(root / "images/after.png", 1600, 1000, True, [35, 58, 49, 72, 80, 91])
 picture(root / "images/chart.png", 2400, 900, False, [88, 74, 61, 40, 22, 14, 9, 8])
 for space in board["spaces"]:
-    folder = root / "details" / space["owner"]
-    folder.mkdir(parents=True, exist_ok=True)
     for r in space["repos"]:
+        folder = root / "details" / r.get("owner", space["owner"])
+        folder.mkdir(parents=True, exist_ok=True)
         details = {f"{i['kind']}/{i['id']}": detail(i) for i in r["items"]}
         if r["name"] == "almacen":
             details["pr/320"] |= dict(

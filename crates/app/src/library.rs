@@ -1,4 +1,5 @@
-use atalaya_core::Detail;
+use async_lock::Semaphore;
+use atalaya_core::{Detail, Item};
 use gpui_kit::*;
 use serde_json::value::RawValue;
 use std::{
@@ -18,15 +19,20 @@ impl Library {
         Self { folder: board.parent().unwrap_or(Path::new("")).into() }
     }
 
-    /// Reads one item. The rest of its repo's file is skipped, not kept.
-    pub fn read(&self, owner: &str, repo: &str, key: &str) -> anyhow::Result<Option<Detail>> {
-        let path = self.folder.join("details").join(owner).join(format!("{repo}.json"));
+    /// Reads one item: from its own file, or from the one a board brings for a whole repo.
+    pub fn read(&self, owner: &str, repo: &str, item: &Item) -> anyhow::Result<Option<Detail>> {
+        let folder = self.folder.join("details").join(owner);
+        let own = folder.join(repo).join(format!("{}.json", item.file()));
+        if let Ok(text) = std::fs::read(own) {
+            return Ok(Some(serde_json::from_slice(&text)?));
+        }
+        let path = folder.join(format!("{repo}.json"));
         if !path.exists() {
             return Ok(None);
         }
         let text = std::fs::read_to_string(path)?;
         let all: HashMap<&str, &RawValue> = serde_json::from_str(&text)?;
-        Ok(all.get(key).map(|raw| serde_json::from_str(raw.get())).transpose()?)
+        Ok(all.get(item.key().as_str()).map(|raw| serde_json::from_str(raw.get())).transpose()?)
     }
 
     fn picture(&self, file: &str) -> PathBuf {
@@ -81,9 +87,28 @@ impl Pictures {
     }
 }
 
+/// The longest texture every GPU takes. It also bounds what reducing a picture needs.
+const LONGEST_SIDE: u32 = 16_384;
+/// Enough for 50 megapixels.
+const MOST_MEMORY: u64 = 200 * 1024 * 1024;
+
+/// Pictures decoded at once, so a text full of them does not fill the memory.
+pub static DECODING: Semaphore = Semaphore::new(3);
+
 /// Decodes a stored picture, reduced to reading size unless `full`.
 pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Picture> {
-    let reader = image::ImageReader::open(library.picture(file))?.with_guessed_format()?;
+    let open = || image::ImageReader::open(library.picture(file))?.with_guessed_format();
+    // A small file can claim to be a huge picture, and in memory every pixel takes four bytes.
+    let (width, height) = open()?.into_dimensions()?;
+    let memory = u64::from(width) * u64::from(height) * 4;
+    anyhow::ensure!(
+        width.max(height) <= LONGEST_SIDE && memory <= MOST_MEMORY,
+        "{width} x {height} is too large"
+    );
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(2 * MOST_MEMORY);
+    reader.limits(limits);
     let picture = reader.decode()?;
     let size = (picture.width(), picture.height());
     let picture = if full || size.0.max(size.1) <= READING_SIZE {
@@ -98,4 +123,29 @@ pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Pictu
     }
     let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
     Ok(Picture::Ready { image, size })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LONGEST_SIDE, Library, decode};
+
+    #[test]
+    fn a_picture_that_claims_to_be_huge_is_not_decoded() {
+        let folder = std::env::temp_dir().join(format!("atalaya-huge-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("images")).unwrap();
+        let library = Library { folder: folder.as_path().into() };
+        let save = |name: &str, width, height| {
+            let picture = image::GrayImage::new(width, height);
+            let file = folder.join("images").join(name);
+            picture.save_with_format(file, image::ImageFormat::Png).unwrap();
+        };
+        save("fine", 300, 200);
+        save("huge", 8_000, 8_000);
+        save("long", LONGEST_SIDE + 1, 1);
+        assert!(decode(&library, "fine", false).is_ok());
+        assert!(decode(&library, "huge", false).is_err());
+        assert!(decode(&library, "huge", true).is_err());
+        assert!(decode(&library, "long", false).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

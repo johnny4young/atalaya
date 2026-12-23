@@ -1,0 +1,514 @@
+//! The window over a made-up GitHub: logging in, choosing repos, refreshing and reading.
+mod screen;
+
+use atalaya::Dashboard;
+use atalaya_core::{Lang, iso};
+use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
+use screen::Screen;
+use serde_json::{Value, json};
+use std::{
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const PICTURE: &str =
+    "https://github.com/user-attachments/assets/0b1c2d3e-0000-4000-8000-123456789abc";
+
+#[derive(Default)]
+struct World {
+    fault: Option<Fault>,
+    /// The account of the session.
+    me: &'static str,
+    /// What the next refreshes find, before `me` and `down`.
+    pulses: Vec<Result<&'static str, Fault>>,
+    /// Fails every question from now on.
+    down: Option<Fault>,
+    /// Seconds after the start of the last change of the PR.
+    changed: i64,
+    ci: &'static str,
+    title: &'static str,
+    created: bool,
+    /// PRs of faro still open.
+    open: Vec<i64>,
+    /// What the login ends with.
+    login: Option<Fault>,
+    asked: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Fake {
+    world: Arc<Mutex<World>>,
+    start: i64,
+}
+
+impl Door for Fake {
+    fn open(&self) -> Result<Arc<dyn Source>, Fault> {
+        match &self.world.lock().unwrap().fault {
+            Some(fault) => Err(fault.clone()),
+            None => Ok(Arc::new(self.clone())),
+        }
+    }
+
+    fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault> {
+        say("1A2B-C3D4".into());
+        // The user is still in GitHub: nothing changes until the test says so.
+        self.world.lock().unwrap().login.clone().map_or(Ok(()), Err)
+    }
+}
+
+impl Fake {
+    fn repo(&self, name: &str, days: i64, private: bool) -> Value {
+        json!({"name": name, "isPrivate": private, "isArchived": false, "isFork": false,
+            "pushedAt": iso(self.start - days * 86_400), "createdAt": iso(self.start - 90 * 86_400)})
+    }
+
+    fn pulse(&self, query: &str, world: &World) -> Value {
+        let mut answer = json!({
+            "rateLimit": {"remaining": 4990, "resetAt": iso(self.start)},
+            "viewer": {"login": world.me, "repositories": {"nodes": []}},
+        });
+        if world.created {
+            answer["viewer"]["repositories"]["nodes"] =
+                json!([{"nameWithOwner": "ana/recien", "createdAt": iso(self.start + 100)}]);
+        }
+        for n in 0..20 {
+            let Some((_, rest)) = query.split_once(&format!("r{n}:repository(")) else { break };
+            let asked = rest.split(')').next().unwrap();
+            if asked.contains("\"perdido\"") {
+                continue;
+            }
+            let with_pr = asked.contains("\"faro\"");
+            let open = |number: &i64| {
+                json!({"number": number, "isDraft": false, "mergeable": "MERGEABLE", "statusCheckRollup": {
+                "state": world.ci, "contexts": {"checkRunCountsByState": [{"state": world.ci, "count": 1}], "statusContextCountsByState": []}}})
+            };
+            answer[format!("r{n}")] = json!({
+                "defaultBranchRef": null, "latestRelease": null, "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
+                "lastIssue": {"nodes": []}, "issues": {"totalCount": 0},
+                "lastPull": {"nodes": if with_pr { vec![json!({"updatedAt": iso(self.start + world.changed)})] } else { vec![] }},
+                "pullRequests": {"totalCount": if with_pr { world.open.len() } else { 0 }, "nodes": if with_pr { world.open.iter().map(open).collect() } else { vec![] }},
+            });
+        }
+        answer
+    }
+}
+
+impl Source for Fake {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        let mut world = self.world.lock().unwrap();
+        world.asked.push(query.into());
+        if query.contains("rateLimit") && !world.pulses.is_empty() {
+            let login = world.pulses.remove(0)?;
+            let mut answer = self.pulse(query, &world);
+            answer["viewer"]["login"] = json!(login);
+            return Ok(answer);
+        }
+        if let Some(down) = &world.down {
+            return Err(down.clone());
+        }
+        let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
+        let body = format!("Texto {}\n\n![foto]({PICTURE})", world.title);
+        Ok(if query.starts_with("{viewer{") {
+            json!({"viewer": {"login": world.me, "organizations": {"nodes": [{"login": "taller"}, {"login": "vecina"}]}}})
+        } else if query.contains("repositoryOwner") {
+            let repos = if query.contains("\"taller\"") {
+                vec![self.repo("taller-api", 2, true)]
+            } else if query.contains("\"vecina\"") {
+                vec![self.repo("telar", 2, false)]
+            } else {
+                let mut own = vec![
+                    self.repo("faro", 1, false),
+                    self.repo("brisa", 3, true),
+                    self.repo("viejo", 80, false),
+                ];
+                if world.created {
+                    let mut new = self.repo("recien", 0, false);
+                    new["createdAt"] = json!(iso(self.start + 100));
+                    own.insert(0, new);
+                }
+                own.extend((0..15).map(|n| self.repo(&format!("cajon-{n}"), 100 + n, false)));
+                own
+            };
+            json!({"repositoryOwner": {"repositories": page(repos)}})
+        } else if query.contains("rateLimit") {
+            self.pulse(query, &world)
+        } else if query.contains("search(") {
+            json!({"recent": {"nodes": []}, "open": {"nodes": []}})
+        } else if query.contains("it:") {
+            let html = format!(
+                "<img src=\"https://private-user-images.githubusercontent.com/1/2-{}.png?jwt=a\">",
+                &PICTURE[PICTURE.len() - 36..]
+            );
+            json!({"repository": {"it": {"author": {"login": "ana"}, "body": body, "bodyHTML": html,
+                "updatedAt": iso(self.start + world.changed), "additions": 4, "deletions": 1,
+                "comments": page(vec![]), "reviews": page(vec![]), "reviewThreads": page(vec![])}}})
+        } else if query.contains("pullRequests(") && query.contains("\"faro\"") {
+            let ended = |n: &i64| (!world.open.contains(n)).then(|| iso(self.start));
+            let known =
+                [7, 8].iter().filter(|n| **n == 7 || world.open.contains(n) || world.changed > 60);
+            let known = known.filter(|n| world.open.contains(n) || !query.contains("states:OPEN"));
+            json!({"repository": {"pullRequests": page(known.map(|n| json!({
+                "number": n, "closedAt": ended(n), "mergedAt": ended(n), "title": world.title, "body": body, "createdAt": iso(self.start - 7200),
+                "updatedAt": iso(self.start + world.changed), "additions": 4, "deletions": 1,
+                "author": {"login": "ana", "__typename": "User"}, "files": {"nodes": []}, "labels": {"nodes": []},
+            })).collect())}})
+        } else {
+            json!({"repository": {"pullRequests": page(vec![]), "issues": page(vec![]), "releases": page(vec![])}})
+        })
+    }
+
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        Ok("[]".into())
+    }
+
+    fn picture(&self, at: &str) -> Result<Vec<u8>, Fault> {
+        assert!(at.contains("jwt="), "{at}");
+        let mut bytes = std::io::Cursor::new(vec![]);
+        let picture = image::RgbImage::from_pixel(640, 360, image::Rgb([90, 140, 200]));
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        Ok(bytes.into_inner())
+    }
+}
+
+fn main() {
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let world = World {
+        me: "ana",
+        fault: Some(Fault::NoGh),
+        ci: "SUCCESS",
+        title: "Luz nueva",
+        open: vec![7],
+        ..World::default()
+    };
+    let world = Arc::new(Mutex::new(world));
+    let fake = Fake { world: world.clone(), start };
+    let folder = std::env::temp_dir().join(format!("atalaya-online-{}", std::process::id()));
+    let home = Home { folder: folder.clone() };
+    let open = |fake: &Fake| {
+        let (home, door) = (Home { folder: folder.clone() }, Arc::new(fake.clone()));
+        Screen::draw(1440., 900., move |window, cx| {
+            Dashboard::online(home, door, Lang::Es, window, cx)
+        })
+    };
+
+    // Without `gh`: the way to install it, and the next step comes by itself.
+    let mut s = open(&fake);
+    s.load();
+    assert_eq!(&*gpui_kit::component::locale(), "es", "also what the components say");
+    assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
+    s.capture("20-no-gh");
+    world.lock().unwrap().fault = Some(Fault::LoggedOut);
+    s.after(3100);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    s.capture("21-logged-out");
+    s.click("Entrar con GitHub");
+    s.load();
+    s.capture("22-code");
+    assert!(s.shows("Copiar código y abrir GitHub"));
+
+    // A session GitHub turns down from the start asks to log in again.
+    (world.lock().unwrap().fault, world.lock().unwrap().down) = (None, Some(Fault::LoggedOut));
+    s.after(3100);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"), "a turned down session has a way in");
+
+    // Inside: the repos in use are on the board and the list is open to change them.
+    world.lock().unwrap().down = Some(Fault::Limited);
+    s.click("Entrar con GitHub");
+    s.load();
+    world.lock().unwrap().down = None;
+    for front in [true, false, true, false] {
+        s.after(4 * 60 * 1000);
+        s.front(front);
+    }
+    s.load();
+    s.capture("23-welcome");
+    assert!(s.is_on("ana/faro") && s.is_on("ana/brisa") && !s.is_on("ana/viejo"));
+    assert!(!s.shows("taller/taller-api"), "an organization not in use stays folded");
+    assert!(s.shows("ana/cajon-6") && !s.shows("ana/cajon-7"));
+    s.click("ana: 8 más");
+    s.settle();
+    assert!(s.shows("ana/cajon-7"));
+    s.write("taller");
+    s.load();
+    s.settle();
+    s.click("taller/taller-api");
+    s.settle();
+    assert!(s.is_on("taller/taller-api"));
+    s.press("cmd-a");
+    s.write("vie");
+    s.load();
+    assert!(s.shows("ana/viejo") && !s.shows("ana/faro"));
+    s.capture("24-search");
+    world.lock().unwrap().asked.clear();
+    s.click("ana/viejo");
+    s.press("escape");
+    s.after(1000);
+    s.load();
+    let asked = |name: &str| world.lock().unwrap().asked.iter().any(|q| q.contains(name));
+    assert!(asked("\"viejo\""), "closing the list does not forget what was chosen");
+    assert!(s.shows("viejo: Histórico") && s.shows("faro: 1 PRs"));
+    s.capture("25-board");
+    assert_eq!(home.store("ana").unwrap().own().picks.len(), 2);
+
+    // Open a PR: its text and picture are read and kept.
+    s.click("faro: 1 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    s.capture("26-reading");
+    assert!(folder.join("accounts/ana/details/ana/faro/pr-7.json").exists());
+    assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
+
+    // A refresh changes the PR under the reader without closing it.
+    {
+        let mut world = world.lock().unwrap();
+        (world.changed, world.ci, world.title, world.created) =
+            (50, "FAILURE", "Luz más clara", true);
+        world.asked.clear();
+    }
+    s.click("Actualizar");
+    s.load();
+    s.capture("27-reading-after-refresh");
+    let kept =
+        std::fs::read_to_string(folder.join("accounts/ana/details/ana/faro/pr-7.json")).unwrap();
+    assert!(kept.contains("Texto Luz más clara"));
+    assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
+    s.press("escape");
+    s.press("escape");
+    s.settle();
+    assert!(s.shows("faro: 1 PR fallando"));
+
+    // The repo created meanwhile is announced and found.
+    s.click("Elegir repos");
+    s.load();
+    s.capture("28-new-repo");
+    assert!(s.shows("ana/recien") && !s.is_on("ana/recien"));
+    s.click("Elegir repos");
+    s.load();
+    assert!(!s.shows("ana/recien"), "the same button closes the list");
+    s.click("Elegir repos");
+    s.load();
+    s.click("ana/viejo");
+    s.press("escape");
+    s.after(1000);
+    s.load();
+    assert!(!s.shows("viejo: Histórico"));
+
+    // It refreshes by itself, and says when it cannot.
+    world.lock().unwrap().asked.clear();
+    s.after(5 * 60 * 1000 + 100);
+    s.load();
+    assert_eq!(world.lock().unwrap().asked.len(), 1, "nothing changed: one question");
+    world.lock().unwrap().down = Some(Fault::Limited);
+    s.click("Actualizar");
+    s.load();
+    world.lock().unwrap().down = None;
+    world.lock().unwrap().asked.clear();
+    for front in [true, false, true, false] {
+        s.after(4 * 60 * 1000);
+        s.front(front);
+    }
+    s.load();
+    assert!(asked("rateLimit"), "going from window to window does not put it off");
+    world.lock().unwrap().down = Some(Fault::Offline);
+    s.click("Actualizar");
+    s.load();
+    s.capture("29-offline");
+    assert!(s.shows("faro: 1 PR fallando"));
+
+    // A session GitHub turns down is asked for again over the board, without insisting.
+    world.lock().unwrap().down = Some(Fault::LoggedOut);
+    s.click("Actualizar");
+    s.load();
+    world.lock().unwrap().asked.clear();
+    s.after(10 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty());
+    s.click("Conectar GitHub");
+    s.load();
+    s.capture("31-refused");
+    assert!(s.shows("Entrar con GitHub") && s.shows("faro: 1 PR fallando"));
+    s.press("escape");
+    s.settle();
+    assert!(!s.shows("Entrar con GitHub"));
+    // A login that fails says why, and stays when the user comes back from the browser.
+    world.lock().unwrap().login = Some(Fault::Other("the code expired".into()));
+    s.click("Conectar GitHub");
+    s.load();
+    world.lock().unwrap().asked.clear();
+    s.click("Entrar con GitHub");
+    s.load();
+    s.capture("32-login-failed");
+    assert!(s.shows("Entrar con GitHub") && !asked("rateLimit"));
+    s.front(false);
+    s.front(true);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    assert!(
+        std::fs::read_to_string(folder.join("atalaya.log")).unwrap().contains("the code expired")
+    );
+    s.press("escape");
+    world.lock().unwrap().down = Some(Fault::Offline);
+
+    // What was chosen is there the next time, even without a network.
+    s.click("Cambiar tema");
+    s.drag_out("Cambiar el alto del tablero", 40.);
+    assert!(home.settings().split.is_some(), "a border released outside stays there");
+    drop(s);
+    let mut s = open(&fake);
+    s.load();
+    assert!(s.shows("faro: 1 PR fallando"));
+    s.capture("30-next-time");
+
+    // The PR being read is merged: the next one is still a key away.
+    let news = |changed: i64, open: &[i64]| {
+        let mut world = world.lock().unwrap();
+        (world.down, world.changed, world.open) = (None, changed, open.to_vec());
+    };
+    news(60, &[7, 8]);
+    s.click("Actualizar");
+    s.load();
+    s.click("faro: 2 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    s.press("l");
+    let (read, other) = if s.copied().ends_with("/7") { (7, 8) } else { (8, 7) };
+    news(70, &[other]);
+    s.click("Actualizar");
+    s.load();
+    s.press("l");
+    assert!(s.copied().ends_with(&format!("/{read}")), "it stays open");
+    s.press("j");
+    s.load();
+    s.press("l");
+    assert!(s.copied().ends_with(&format!("/{other}")));
+    drop(s);
+
+    // Repos of an organization only, one of them gone: it is said once and both can be taken off.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let picks =
+        vec![Pick { owner: "taller".into(), repos: vec!["taller-api".into(), "perdido".into()] }];
+    let ana = home.store("ana").unwrap();
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("Actualizar");
+    s.load();
+    let log = std::fs::read_to_string(folder.join("atalaya.log")).unwrap();
+    assert_eq!(log.matches("taller/perdido: not found").count(), 1);
+    s.click("Elegir repos");
+    s.load();
+    s.write("taller");
+    s.load();
+    s.click("taller/perdido");
+    s.settle();
+    s.click("taller/taller-api");
+    s.after(1000);
+    s.load();
+    assert!(!s.is_on("taller/taller-api") && !s.is_on("taller/perdido"));
+    drop(s);
+
+    // A repo taken off the board takes its text and its picture.
+    let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into(), "brisa".into()] }];
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("faro: 1 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    let kept = |part: &str| {
+        let part = folder.join("accounts/ana").join(part);
+        std::fs::read_dir(part).map_or(0, |inside| inside.count())
+    };
+    assert_eq!((kept("details/ana/faro"), kept("images")), (1, 1));
+    s.press("escape");
+    s.click("Elegir repos");
+    s.load();
+    s.click("ana/faro");
+    s.press("escape");
+    s.after(1000);
+    s.load();
+    assert_eq!((kept("details/ana/faro"), kept("images")), (0, 0));
+
+    // Another account in `gh`: its own board, and the first one stays as it was.
+    let before = (ana.own().picks, ana.saved().unwrap());
+    world.lock().unwrap().me = "bea";
+    s.click("Actualizar");
+    s.load();
+    s.capture("33-another-account");
+    assert!(s.is_on("bea/faro") && !s.shows("ana/brisa"), "it starts like the first time");
+    s.press("escape");
+    let bea = home.store("bea").unwrap();
+    assert_eq!(
+        (bea.own().picks[0].owner.as_str(), bea.saved().unwrap().me.as_str()),
+        ("bea", "bea")
+    );
+    assert!(before == (ana.own().picks, ana.saved().unwrap()));
+    drop(s);
+
+    // Without a session, the last one used; back in the first, hers.
+    ana.save(&before.1).unwrap();
+    world.lock().unwrap().fault = Some(Fault::LoggedOut);
+    let mut s = open(&fake);
+    s.load();
+    assert!(s.shows("faro: 1 PRs"));
+    (world.lock().unwrap().fault, world.lock().unwrap().me) = (None, "ana");
+    s.after(3100);
+    s.load();
+    assert!(!s.shows("faro: 1 PRs"));
+    s.click("Elegir repos");
+    s.load();
+    assert!(s.is_on("ana/brisa") && !s.is_on("ana/faro"));
+
+    // Changed while the list is open: it never mixes both.
+    s.press("escape");
+    world.lock().unwrap().me = "bea";
+    s.click("Elegir repos");
+    s.load();
+    assert!(s.shows("faro: 1 PRs") && !s.shows("ana/brisa"));
+    assert_eq!(ana.own().picks, before.0);
+
+    // A refresh of the first that ends after the change says nothing about the second. Several
+    // times, because which of both ends first changes.
+    for _ in 0..8 {
+        world.lock().unwrap().me = "ana";
+        s.click("Actualizar");
+        s.load();
+        assert!(!s.shows("faro: 1 PRs"), "back in the first, her board");
+        world.lock().unwrap().me = "bea";
+        world.lock().unwrap().pulses = vec![Ok("ana"), Err(Fault::Offline)];
+        s.click_both("Actualizar", "Elegir repos");
+        s.load();
+        assert!(s.shows("faro: 1 PRs"));
+        world.lock().unwrap().pulses.clear();
+    }
+    drop(s);
+
+    // Changed with an organization of both on screen.
+    for (store, own) in [(&ana, "ana"), (&bea, "bea")] {
+        let pick = |owner: &str, repos: &[&str]| Pick {
+            owner: owner.into(),
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+        };
+        let picks = vec![pick(own, &[]), pick("taller", &["faro"])];
+        store.save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0 }).unwrap();
+    }
+    let mut s = open(&fake);
+    // Each one reads it once before the changes that count.
+    for me in ["bea", "ana", "bea", "ana"] {
+        world.lock().unwrap().me = me;
+        s.click("Actualizar");
+        s.load();
+        s.click("Espacio: Personal");
+        s.settle();
+        s.click("taller");
+        s.settle();
+        assert!(s.shows("faro: 1 PRs"));
+    }
+    assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
+    std::fs::remove_dir_all(folder).unwrap();
+}

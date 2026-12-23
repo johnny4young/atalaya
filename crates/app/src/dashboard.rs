@@ -3,22 +3,43 @@ use crate::{
     frame::{CHIP, Cell, Frame, Input, Live, Mark, Row, slot},
     icons::Icon,
     library::Library,
+    online::Online,
     palette::Palette,
+    picker::Picker,
     reading::{Reading, view_of},
+    stall::{self, Waiting},
     zoom::Zoom,
 };
-use atalaya_core::{Clock, Column, Lang, Line, Since, Snapshot, Sort, Space, View};
+use atalaya_core::{Clock, Column, Lang, Line, Period, Since, Snapshot, Sort, Space, View};
 use gpui_kit::{
     base::{TestSupportExt as _, animation::cubic_bezier},
     component::{Theme, ThemeMode, TitleBar, tooltip::Tooltip},
     prelude::*,
     *,
 };
-use std::{collections::HashSet, rc::Rc, time::Duration};
+use std::{
+    collections::HashSet,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 const HEAD: f32 = 36.;
 const MARGIN: f32 = 24.;
 const INSET: f32 = 10.;
+pub(crate) const HEADER: f32 = 56.;
+/// The strip between board and panel, which drags their border.
+const SPLIT: f32 = 14.;
+/// The least the panel keeps: its header and three lines.
+const PANEL_MIN: f32 = 170.;
+/// Window width from which every period fits in the header; below it they go in a menu.
+const ALL_PERIODS: f32 = 1340.;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Menu {
+    Spaces,
+    Periods,
+    Repos,
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Selected {
@@ -58,10 +79,25 @@ pub struct Dashboard {
     /// The panel takes the whole window.
     pub(crate) big: bool,
     pub(crate) toast: Option<(&'static str, Task<()>)>,
-    menu: bool,
+    menu: Option<Menu>,
+    /// The list a press outside just closed, and where it was.
+    pub(crate) dismissed: Option<(Menu, Point<Pixels>)>,
+    /// Height the user gave to the rows; until then it follows the window.
+    split: Option<f32>,
+    /// While the border is dragged, how far the pointer is from the height it sets.
+    grab: Option<f32>,
+    /// Collaborations of the period, in what is selected.
+    pub(crate) shared: usize,
     pub(crate) pointed: bool,
     /// Repos the demo events happen in.
     pub(crate) actors: Option<Vec<usize>>,
+    /// `None` over a board that is only read from a file.
+    pub(crate) online: Option<Online>,
+    pub(crate) picker: Option<Picker>,
+    /// The repos the list had the last time, to show something at once.
+    pub(crate) listed: Option<Vec<atalaya_github::Listed>>,
+    start: Instant,
+    waiting: Waiting,
 }
 
 pub(crate) fn ease(ms: u64) -> Animation {
@@ -76,7 +112,7 @@ fn build(d: &Dashboard, before: Option<&Frame>, window: &Window) -> Frame {
     frame_of(
         &d.snapshot.spaces[d.space],
         &d.clock,
-        d.clock.from(d.since),
+        d.clock.period(d.since),
         (d.sort, d.reversed),
         d.refresh,
         before,
@@ -87,7 +123,7 @@ fn build(d: &Dashboard, before: Option<&Frame>, window: &Window) -> Frame {
 fn frame_of(
     space: &Space,
     clock: &Clock,
-    from: i64,
+    period: Period,
     (sort, reversed): (Sort, bool),
     refresh: u64,
     before: Option<&Frame>,
@@ -109,7 +145,7 @@ fn frame_of(
         let line = window.text_system().shape_line(text.to_string().into(), px(size), &[run], None);
         f32::from(line.width).ceil()
     };
-    Frame::new(Input { space, clock, from, sort, reversed, refresh, before, measure: &measure })
+    Frame::new(Input { space, clock, period, sort, reversed, refresh, before, measure: &measure })
 }
 
 impl Dashboard {
@@ -121,10 +157,11 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        gpui_kit::component::set_locale(&lang.code().to_lowercase());
         let clock = Clock::of(&snapshot, lang);
-        let from = clock.from(Since::default());
+        let period = clock.period(Since::default());
         let frame =
-            frame_of(&snapshot.spaces[0], &clock, from, (Sort::Status, false), 0, None, window);
+            frame_of(&snapshot.spaces[0], &clock, period, (Sort::Status, false), 0, None, window);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         // A text that is no longer on screen takes the keyboard with it.
@@ -154,9 +191,18 @@ impl Dashboard {
             zoom: None,
             big: false,
             toast: None,
-            menu: false,
+            menu: None,
+            dismissed: None,
+            split: None,
+            grab: None,
+            shared: 0,
             pointed: false,
             actors: None,
+            online: None,
+            picker: None,
+            listed: None,
+            start: Instant::now(),
+            waiting: Waiting::default(),
         };
         this.relist();
         this.paint_theme(window, cx);
@@ -164,6 +210,34 @@ impl Dashboard {
             crate::demo::start(window, cx);
         }
         this
+    }
+
+    /// Notes in the log whenever the window stops answering.
+    pub fn watch(&self, window: &Window, cx: &mut App) {
+        if let Some(online) = &self.online {
+            stall::watch(online.home.clone(), self.waiting.clone(), self.start, window, cx);
+        }
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        dark: Option<bool>,
+        split: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.dark, self.split) = (dark, split);
+        self.paint_theme(window, cx);
+    }
+
+    /// Whether the press of this click already closed the list, which is all it had to do.
+    pub(crate) fn just_closed(&mut self, menu: Menu, click: &ClickEvent) -> bool {
+        let ClickEvent::Mouse(click) = click else { return false };
+        self.dismissed.take() == Some((menu, click.down.position))
+    }
+
+    pub(crate) fn close_menu(&mut self) {
+        self.menu = None;
     }
 
     fn paint_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -181,11 +255,14 @@ impl Dashboard {
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.palette.card == Palette::new(true).card;
         self.dark = Some(!now);
+        self.keep(|s| s.dark = Some(!now));
         self.paint_theme(window, cx);
     }
 
     fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clock.lang = self.clock.lang.other();
+        let code = self.clock.lang.code().to_lowercase();
+        self.keep(|s| s.lang = Some(code));
         gpui_kit::component::set_locale(&self.clock.lang.code().to_lowercase());
         // Built from nothing: a translation is not a change in the data, so nothing animates.
         self.frame = build(self, None, window);
@@ -200,12 +277,12 @@ impl Dashboard {
 
     fn columns(&self, window: &Window) -> Columns {
         let width = f32::from(window.viewport_size().width) - 2. * (MARGIN + INSET);
-        Columns::fit(width, self.frame.needed, self.frame.release)
+        Columns::fit(width, self.frame.needed, self.frame.release, self.frame.spare)
     }
 
     fn place(&self, window: &Window) -> Option<[f32; 4]> {
         let row = self.frame.row_of(self.selected.repo.as_deref())?;
-        Some(self.frame.place((row, self.selected.view), &self.columns(window), self.row_h()))
+        self.frame.place((row, self.selected.view), &self.columns(window), self.row_h())
     }
 
     fn slide_to_new_place(&mut self, before: Option<[f32; 4]>, window: &Window) {
@@ -218,9 +295,9 @@ impl Dashboard {
     pub(crate) fn relist(&mut self) {
         let repo = self.selected.repo.as_deref();
         let space = &self.snapshot.spaces[self.space];
-        let from = self.clock.from(self.since);
-        let lines =
-            atalaya_core::lines(space, repo, self.selected.view, from, &self.clock, &self.flipped);
+        let (view, since) = (self.selected.view, self.since);
+        let lines = atalaya_core::lines(space, repo, view, since, &self.clock, &self.flipped);
+        self.shared = space.shared(repo, self.clock.period(since));
         self.lines = Rc::new(lines);
     }
 
@@ -257,12 +334,14 @@ impl Dashboard {
 
     fn set_since(&mut self, since: Since, window: &mut Window, cx: &mut Context<Self>) {
         self.since = since;
+        self.menu = None;
+        self.list = UniformListScrollHandle::new();
         self.update_board(window, cx);
     }
 
-    fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item(window, cx);
-        self.menu = false;
+        self.menu = None;
         self.space = space;
         self.selected = Selected::home();
         self.frame = build(self, None, window);
@@ -282,6 +361,16 @@ impl Dashboard {
             cx.stop_propagation();
             return self.picture_key(key, window, cx);
         }
+        if self.picker.is_some() {
+            // The rest is what the user types in its search.
+            if key == "escape" {
+                self.close_picker(window, cx);
+            }
+            return;
+        }
+        if key == "escape" && self.hide_connect(cx) {
+            return;
+        }
         if key == "f" {
             return self.expand(window, cx);
         }
@@ -290,8 +379,8 @@ impl Dashboard {
             return self.reading_key(key, window, cx);
         }
         let step = match key {
-            "escape" if self.menu => {
-                self.menu = false;
+            "escape" if self.menu.is_some() => {
+                self.menu = None;
                 return cx.notify();
             }
             "enter" => return self.open_first(window, cx),
@@ -321,117 +410,90 @@ impl Dashboard {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
-        let visit = format!("{} {}", lang.last_visit(), self.clock.hour(self.snapshot.last_visit));
-        let periods: [(Since, SharedString); 3] = [
-            (Since::LastVisit, visit.into()),
-            (Since::Today, lang.today().into()),
-            (Since::Week, lang.last_week().into()),
-        ];
-        let menu = self.menu.then(|| {
-            let options = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
-                div()
-                    .id(("space", i))
-                    .role(Role::MenuItem)
-                    .aria_label(s.name.clone())
-                    .px(px(12.))
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .when(i == self.space, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .hover(|d| d.bg(p.soft))
-                    .child(SharedString::from(s.name.clone()))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_space(i, window, cx)),
-                    )
-                    .test_support()
+        let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS;
+        let visit = self.clock.hour(self.snapshot.last_visit);
+        let named = move |since: Since| -> SharedString {
+            match since {
+                Since::LastVisit => format!("{} {visit}", lang.since(since)).into(),
+                _ => lang.since(since).into(),
+            }
+        };
+        let spaces = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
+            let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.open_space(i, window, cx)
             });
-            deferred(
-                div()
-                    .absolute()
-                    .top(px(38.))
-                    .left_0()
-                    .min_w(px(210.))
-                    .p(px(6.))
-                    .rounded(px(12.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .shadow_lg()
-                    .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.menu = false;
-                        cx.notify()
-                    }))
-                    .children(options),
-            )
+            self.option(("space", i), s.name.clone().into(), i == self.space).on_click(open)
         });
+        let spaces = (self.menu == Some(Menu::Spaces)).then(|| spaces.collect::<Vec<_>>());
+        let spaces = spaces.map(|options| self.menu(options, cx).left_0());
+        let periods = Since::ALL.into_iter().enumerate().map(|(i, since)| {
+            let on = since == self.since;
+            let set = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                this.set_since(since, window, cx)
+            });
+            if !wide {
+                return self.option(("since", i), named(since), on).on_click(set);
+            }
+            div()
+                .id(("since", i))
+                .role(Role::Button)
+                .aria_label(named(since))
+                .aria_selected(on)
+                .flex()
+                .items_center()
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .map(|d| match on {
+                    true => d.bg(p.card).font_weight(FontWeight::SEMIBOLD),
+                    false => d.text_color(p.mid).hover(|d| d.text_color(p.ink)),
+                })
+                .child(named(since))
+                .on_click(set)
+        });
+        let periods: Vec<_> = periods.collect();
+        let periods = if wide {
+            div().flex().gap(px(2.)).children(periods.into_iter().map(|d| d.test_support()))
+        } else {
+            let open = self.menu == Some(Menu::Periods);
+            let label = format!("{}: {}", lang.period(), named(self.since));
+            div()
+                .relative()
+                .child(
+                    self.opener("periods", label, named(self.since), Menu::Periods, cx)
+                        .test_support(),
+                )
+                .children(open.then(|| self.menu(periods, cx).right_0()))
+        };
         TitleBar::new()
-            .h(px(56.))
+            .h(px(HEADER))
             .bg(p.bg)
             .border_0()
             .child(
                 div()
                     .relative()
                     .child(
-                        div()
-                            .id("spaces")
-                            .role(Role::Button)
-                            .aria_label(format!("{}: {}", lang.space(), space.name))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .h(px(34.))
-                            .px(px(10.))
-                            .rounded(px(9.))
-                            .cursor_pointer()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .hover(|d| d.bg(p.card))
-                            .child(SharedString::from(space.name.clone()))
-                            .child(Icon::Open.draw(14., p.mid))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.menu = !this.menu;
-                                cx.notify()
-                            }))
-                            .test_support(),
-                    )
-                    .children(menu),
-            )
-            .child(div().text_color(p.mid).child(lang.repos(space.repos.len())))
-            .child(div().flex_1())
-            .child(div().flex().gap(px(2.)).children(periods.into_iter().enumerate().map(
-                |(i, (since, text))| {
-                    let on = since == self.since;
-                    div()
-                        .id(("since", i))
-                        .role(Role::Button)
-                        .aria_label(text.clone())
-                        .aria_selected(on)
-                        .flex()
-                        .items_center()
-                        .h(px(30.))
-                        .px(px(12.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .map(|d| match on {
-                            true => d.bg(p.card).font_weight(FontWeight::SEMIBOLD),
-                            false => d.text_color(p.mid).hover(|d| d.text_color(p.ink)),
-                        })
-                        .child(text)
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.set_since(since, window, cx)
-                            }),
+                        self.opener(
+                            "spaces",
+                            format!("{}: {}", lang.space(), space.name),
+                            space.name.clone().into(),
+                            Menu::Spaces,
+                            cx,
                         )
-                        .test_support()
-                },
-            )))
+                        .text_size(px(17.))
+                        .test_support(),
+                    )
+                    .children(spaces),
+            )
+            .child(self.repos_button(cx))
+            .child(div().flex_1())
+            .child(periods)
+            .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
                 div()
                     .id("language")
@@ -470,14 +532,164 @@ impl Dashboard {
             )
     }
 
+    fn opener(
+        &self,
+        id: &'static str,
+        label: String,
+        text: SharedString,
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(self.menu == Some(menu))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .h(px(34.))
+            .px(px(10.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|d| d.bg(p.card))
+            .child(text)
+            .child(Icon::Open.draw(14., p.mid))
+            .on_click(cx.listener(move |this, click, _, cx| {
+                let close = this.just_closed(menu, click) || this.menu == Some(menu);
+                this.menu = if close { None } else { Some(menu) };
+                cx.notify()
+            }))
+    }
+
+    fn option(&self, id: (&'static str, usize), text: SharedString, on: bool) -> Stateful<Div> {
+        let p = self.palette;
+        div()
+            .id(id)
+            .role(Role::MenuItem)
+            .aria_label(text.clone())
+            .aria_selected(on)
+            .px(px(12.))
+            .h(px(34.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .hover(|d| d.bg(p.soft))
+            .child(text)
+    }
+
+    fn menu(&self, options: Vec<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let list = div()
+            .min_w(px(210.))
+            .p(px(6.))
+            .rounded(px(12.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
+                this.dismissed = this.menu.take().map(|menu| (menu, press.position));
+                cx.notify()
+            }))
+            .children(options.into_iter().map(|o| o.test_support()));
+        div().absolute().top(px(38.)).child(deferred(list))
+    }
+
+    /// Height of the visible rows: what the user chose, or half the window when nothing was.
+    fn rows_h(&self, window: &Window) -> f32 {
+        let row_h = self.row_h();
+        let body = self.frame.rows.len() as f32 * row_h;
+        let height = f32::from(window.viewport_size().height);
+        let most = height - HEADER - HEAD - 4. - SPLIT - 20. - PANEL_MIN;
+        let wanted = self.split.unwrap_or_else(|| {
+            // Ends on half a row when it does not fit, so it is plain that there is more below.
+            (((height * 0.52 - HEAD) / row_h - 0.5).floor() + 0.5) * row_h
+        });
+        wanted.clamp(2. * row_h, most.max(2. * row_h)).min(body)
+    }
+
+    /// Drags the border between board and panel; a double click gives it back to the window.
+    fn splitter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let on = self.grab.is_some();
+        div()
+            .id("split")
+            .group("split")
+            .role(Role::Splitter)
+            .aria_label(self.clock.lang.resize())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(SPLIT))
+            .cursor(CursorStyle::ResizeRow)
+            .child(
+                div()
+                    .w(px(44.))
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(if on { p.mid } else { p.line })
+                    .group_hover("split", |d| d.bg(p.mid)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    if e.click_count == 2 {
+                        this.split = None;
+                        this.keep(|s| s.split = None);
+                    } else {
+                        this.grab = Some(f32::from(e.position.y) - this.rows_h(window));
+                    }
+                    cx.notify()
+                }),
+            )
+            .test_support()
+    }
+
+    /// Covers the window during the drag, so nothing else reacts and the cursor stays.
+    fn dragging(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let grab = self.grab?;
+        let cover = div()
+            .id("dragging")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .cursor(CursorStyle::ResizeRow)
+            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
+                if e.pressed_button == Some(MouseButton::Left) {
+                    this.split = Some(f32::from(e.position.y) - grab);
+                    // Kept inside its limits, so the border follows as soon as it turns back.
+                    this.split = Some(this.rows_h(window));
+                } else {
+                    // Released outside the window.
+                    this.drop_border(cx);
+                }
+                cx.notify()
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_border(cx)));
+        Some(deferred(cover).with_priority(4).into_any_element())
+    }
+
+    fn drop_border(&mut self, cx: &mut Context<Self>) {
+        self.grab = None;
+        let split = self.split;
+        self.keep(|s| s.split = split);
+        cx.notify()
+    }
+
     fn board(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let row_h = self.row_h();
         let columns = self.columns(window);
         let body_h = self.frame.rows.len() as f32 * row_h;
-        // Ends on half a row when it does not fit, so it is plain that there is more below.
-        let limit = f32::from(window.viewport_size().height) * 0.52 - HEAD;
-        let limit = ((limit / row_h - 0.5).floor() + 0.5) * row_h;
         div()
             .id("board")
             .role(Role::Table)
@@ -490,7 +702,7 @@ impl Dashboard {
             .on_hover(cx.listener(|this, over, _, _| this.pointed = *over))
             .child(self.titles(&columns, cx))
             .child(
-                div().id("rows").h(px(body_h.min(limit))).overflow_y_scroll().child(
+                div().id("rows").h(px(self.rows_h(window))).overflow_y_scroll().child(
                     div()
                         .relative()
                         .w_full()
@@ -595,7 +807,8 @@ impl Dashboard {
             }))
             .child(self.chips(row, cx).left(x(2) + px(self.frame.widths.cell(Column::Prs) + 4.)))
             .when(columns.shows_release, |d| {
-                let left = x(6) + px(self.frame.widths.cell(Column::Unreleased) + 4.);
+                let left = x(2 + slot(Column::Unreleased))
+                    + px(self.frame.widths.cell(Column::Unreleased) + 4.);
                 let tag = self.caption(row.release.clone()).left(left);
                 d.child(tag.text_color(p.tone(row.release_tone)))
             })
@@ -680,16 +893,24 @@ impl Dashboard {
         let on = self.is_on(row, View::Status);
         let label = format!("{}: {}", row.name, row.all_reasons);
         let reasons = row.all_reasons.clone();
+        let room = room - 8.;
+        // When the column is cut short, the reason keeps the room that is left.
+        let whole = row.status_w <= room;
         self.hit(row, View::Status, row.status_w.min(room), self.row_h().min(40.) - 4., label, cx)
             .pl(px(if row.mark.is_some() { 8. } else { 34. }))
             .gap(px(8.))
             .overflow_hidden()
             .text_size(px(14.))
             .children(row.mark.as_ref().map(|m| self.mark(m, on)))
-            .child(slide_in(&row.reason).when(!on, |d| d.text_color(p.tone(row.tone))))
+            .child(
+                slide_in(&row.reason)
+                    .min_w_0()
+                    .truncate()
+                    .when(!on, |d| d.text_color(p.tone(row.tone))),
+            )
             .when(!row.more.value.is_empty(), |d| {
-                let more = slide_in(&row.more).text_size(px(13.));
-                d.child(more.when(!on, |d| d.text_color(p.mid)))
+                let more = slide_in(&row.more).flex_none().text_size(px(13.));
+                d.when(whole, |d| d.child(more.when(!on, |d| d.text_color(p.mid))))
                     .tooltip(move |window, cx| Tooltip::new(reasons.clone()).build(window, cx))
             })
     }
@@ -740,15 +961,19 @@ impl Dashboard {
         } else {
             hit.group(group)
         };
-        hit.gap(px(6.)).child(pill).when(column != Column::Done, |d| {
+        hit.gap(px(6.)).child(pill).when(!matches!(column, Column::Commits | Column::Merged), |d| {
             d.child(
                 div()
                     .flex()
                     .text_size(px(13.))
-                    .child(delta(&cell.opened, widths.opened).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        delta(&cell.opened, widths.opened[slot(column)])
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .when(column != Column::Unreleased, |d| {
                         d.child(
-                            delta(&cell.closed, widths.closed).when(!on, |d| d.text_color(p.mid)),
+                            delta(&cell.closed, widths.closed[slot(column)])
+                                .when(!on, |d| d.text_color(p.mid)),
                         )
                     }),
             )
@@ -758,7 +983,7 @@ impl Dashboard {
     /// Opens one PR of a row, next to the other PRs of its repo.
     fn open_pr(&mut self, repo: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let space = &self.snapshot.spaces[self.space];
-        let Some(at) = space.find(repo, id) else { return };
+        let Some(at) = space.find(&space.owner, repo, id) else { return };
         let view = view_of(&space.repos[at.0].items[at.1]);
         self.select(Selected { repo: Some(repo.to_string().into()), view }, window, cx);
         self.open_item(at, window, cx);
@@ -852,6 +1077,9 @@ impl Render for Dashboard {
             .id("dashboard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(
+                cx.listener(|this, _, window, _| this.waiting.clicked(this.start, window)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -861,23 +1089,24 @@ impl Render for Dashboard {
             .font_features(tabular())
             .text_size(px(15.))
             .line_height(px(22.))
-            .child(self.header(cx))
+            .child(self.header(window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
                     .px(px(MARGIN))
                     .pb(px(20.))
                     .map(|d| match self.big {
-                        true => d.child(self.strip(cx)),
-                        false => d.child(self.board(window, cx)),
+                        true => d.child(self.strip(cx)).child(div().flex_none().h(px(SPLIT))),
+                        false => d.child(self.board(window, cx)).child(self.splitter(cx)),
                     })
                     .child(self.panel(cx)),
             )
+            .children(self.connect_card(cx))
             .children(picture)
+            .children(self.dragging(cx))
             .children(self.toast())
     }
 }
