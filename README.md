@@ -27,10 +27,10 @@ Atalaya, Spanish for *watchtower*, puts them all in one window. You open it, loo
 | What is broken right now? | **Status** puts first what fails, then what needs a look, and says why |
 | Which PRs can I merge, and in what order? | Each PR with its CI and conflicts, and a suggested order for those that share files |
 | What happened while I was away? | Everything since your last visit, today, this week, this month or the ones before |
-| Is it time for a release? | The commits waiting since the last one. Amber means there are features or fixes to release, once the usual time of that project went by |
-| Who else is working with me? | What others did in your repositories, and what you did in theirs |
+| Is it time for a release? | The commits waiting since the last one. Amber means there are features or fixes to release, once the usual time of that project went by, if it is known |
+| Who else is working with me? | PRs and issues from others in your repositories, and yours in public repositories of others |
 
-Every number, icon and column explains itself when you rest the pointer on it.
+In the table, every column title, count and state icon explains itself when you rest the pointer on it.
 
 ![The PRs column explained: what it counts, over which period, and what each icon means](docs/images/explained.png)
 
@@ -54,12 +54,12 @@ Download it from [Releases](https://github.com/johnny4young/atalaya/releases):
 |---|---|
 | macOS, Apple Silicon or Intel | `Atalaya-<version>-macos.dmg` |
 | Windows 10 or 11 | `Atalaya-<version>-windows-x86_64-setup.exe`, or the `.zip` to run it without installing |
-| Debian or Ubuntu 22.04 or later | `atalaya_<version>_amd64.deb` or `arm64` |
-| Other Linux | `atalaya-<version>-linux-<processor>.tar.gz` |
+| Debian 12 or later, Ubuntu 22.04 or later | `atalaya_<version>_amd64.deb` or `arm64` |
+| Other Linux with glibc 2.35 or later | `atalaya-<version>-linux-<processor>.tar.gz` |
 
 On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as in a virtual machine.
 
-You also need [GitHub CLI](https://cli.github.com). If it is missing, or has no session, the window guides you.
+You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, or has no session, the window guides you.
 
 While the packages are not signed, the system asks before opening them the first time. On macOS, open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
 
@@ -116,7 +116,7 @@ cargo test --workspace
 
 The window tests drive the real one off screen, so nothing opens, over an invented board and an invented GitHub. Set `CAPTURES=<folder>` to keep a PNG of each state. `cargo bench` reports how long a frame takes to build.
 
-To publish a version, change it in `Cargo.toml`, merge, and push the tag `v<version>`: the packages are built, tried and published from there.
+To publish a version, change it in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, merge both, and push the tag `v<version>`: the packages are built, tried and published from there.
 
 ## Credits
 
