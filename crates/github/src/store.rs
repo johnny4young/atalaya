@@ -27,6 +27,17 @@ pub struct Settings {
     pub split: Option<f32>,
 }
 
+impl Settings {
+    /// What a board says about how it was set up.
+    fn of(board: &Snapshot) -> Self {
+        let picks = board.spaces.iter().map(|s| Pick {
+            owner: s.owner.clone(),
+            repos: s.own().iter().map(|r| r.name.clone()).collect(),
+        });
+        Self { picks: picks.collect(), repos_seen: board.now, ..Self::default() }
+    }
+}
+
 /// The folder where the app keeps what it knows between runs.
 #[derive(Clone)]
 pub struct Home {
@@ -42,7 +53,7 @@ fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
     read.ok()
 }
 
-/// Through a second file, so a cut never leaves half of one.
+/// Through a second file, so closing the app halfway never leaves half of one.
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let half = path.with_extension("part");
@@ -67,7 +78,17 @@ impl Home {
     }
 
     pub fn settings(&self) -> Settings {
-        read(&self.settings_file()).unwrap_or_default()
+        let file = self.settings_file();
+        if let Some(settings) = read(&file) {
+            return settings;
+        }
+        // Kept aside, because the next save takes its place.
+        if fs::rename(&file, file.with_extension("broken.json")).is_err() {
+            return Settings::default();
+        }
+        // The board still knows which repos were chosen.
+        let board = self.saved().map(|saved| saved.board);
+        board.map(|b| Settings::of(&b)).unwrap_or_default()
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -94,16 +115,9 @@ impl Home {
             }
         }
         let board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
-        let picks = board.spaces.iter().map(|s| Pick {
-            owner: s.owner.clone(),
-            repos: s.own().iter().map(|r| r.name.clone()).collect(),
-        });
-        let settings = Settings {
-            picks: picks.collect(),
-            last_visit: board.last_visit,
-            repos_seen: board.now,
-            ..self.settings()
-        };
+        let Settings { picks, repos_seen, .. } = Settings::of(&board);
+        let last_visit = board.last_visit;
+        let settings = Settings { picks, repos_seen, last_visit, ..self.settings() };
         self.save_settings(&settings)?;
         self.save(&Saved::adopted(board))
     }

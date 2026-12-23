@@ -120,6 +120,11 @@ fn main() {
     small.click(&button);
     small.settle();
     small.capture("19-period-menu");
+    small.click(&button);
+    small.settle();
+    assert!(!small.shows("Mes anterior"), "the same button closes the list");
+    small.click(&button);
+    small.settle();
     small.click("Mes anterior");
     small.settle();
     assert!(small.shows("Periodo: Mes anterior") && !small.shows("Hoy"));

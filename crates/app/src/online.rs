@@ -8,7 +8,7 @@ use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, component::tooltip::Tooltip, prelude::*, *};
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const IN_VIEW: i64 = 60;
@@ -37,6 +37,10 @@ pub(crate) struct Online {
     busy: Option<usize>,
     again: bool,
     fault: Option<Fault>,
+    /// When it was last asked. The wait counts from here, not from when it is set again.
+    tried: Option<Instant>,
+    /// Repos on the board that GitHub no longer has.
+    gone: Vec<String>,
     /// When the board was last known to be right.
     at: i64,
     /// Too few requests are left until then.
@@ -46,6 +50,8 @@ pub(crate) struct Online {
     created: Vec<(String, i64)>,
     timer: Task<()>,
     work: Task<()>,
+    /// The refresh after choosing repos, which goes on when the list closes.
+    pub chosen: Task<()>,
     pub connect: crate::connect::Connect,
 }
 
@@ -105,12 +111,15 @@ impl Dashboard {
             busy: None,
             again: false,
             fault: None,
+            tried: None,
+            gone: vec![],
             at,
             pause: 0,
             refused: false,
             created: vec![],
             timer: Task::ready(()),
             work: Task::ready(()),
+            chosen: Task::ready(()),
             connect: Default::default(),
         };
         let (dark, split) = (online.settings.dark, online.settings.split);
@@ -150,6 +159,12 @@ impl Dashboard {
         self.keep(|_| {});
     }
 
+    pub(crate) fn note(&self, fault: &Fault) {
+        if let Some(online) = &self.online {
+            online.home.log(&format!("{} {fault}", now()));
+        }
+    }
+
     pub(crate) fn keep(&mut self, change: impl FnOnce(&mut Settings)) {
         let Some(online) = &mut self.online else { return };
         change(&mut online.settings);
@@ -179,8 +194,12 @@ impl Dashboard {
         let Some(online) = &mut self.online else { return };
         match opened {
             Ok(source) => {
-                online.connect = Default::default();
-                online.refused = false;
+                // After a refusal the card stays until GitHub takes the session.
+                if std::mem::take(&mut online.refused) {
+                    online.connect.asked();
+                } else {
+                    online.connect = Default::default();
+                }
                 online.access = Access::Open(source);
                 if online.settings.picks.is_empty() {
                     self.welcome(window, cx);
@@ -225,6 +244,7 @@ impl Dashboard {
                         this.sync(window, cx);
                     }
                     Err(fault) => {
+                        online.tried = Some(cx.background_executor().now());
                         online.failed(fault);
                         this.schedule(window, cx);
                     }
@@ -246,12 +266,12 @@ impl Dashboard {
     pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &mut self.online else { return };
         let Access::Open(source) = &online.access else { return self.knock(window, cx) };
-        if online.settings.picks.is_empty() {
-            return self.welcome(window, cx);
-        }
         if online.busy.is_some() {
             online.again = true;
             return;
+        }
+        if online.settings.picks.is_empty() {
+            return self.welcome(window, cx);
         }
         online.busy = Some(0);
         online.timer = Task::ready(());
@@ -305,16 +325,24 @@ impl Dashboard {
     ) {
         let Some(online) = &mut self.online else { return };
         online.busy = None;
+        online.tried = Some(cx.background_executor().now());
         let again = std::mem::take(&mut online.again) || !current;
         match done {
             Ok((board, me, report)) => {
+                online.connect = Default::default();
                 online.me = me;
                 online.created = report.created;
                 online.pause = if report.left < RESERVE { report.resets } else { 0 };
-                for (repo, fault) in &report.failed {
-                    online.home.log(&format!("{} {repo}: {fault}", board.now));
+                let (gone, failed): (Vec<_>, Vec<_>) =
+                    report.failed.into_iter().partition(|(_, fault)| *fault == Fault::Gone);
+                let known = std::mem::take(&mut online.gone);
+                for (repo, fault) in gone.iter().chain(&failed) {
+                    if !known.contains(repo) {
+                        online.home.log(&format!("{} {repo}: {fault}", board.now));
+                    }
                 }
-                online.fault = report.failed.into_iter().next().map(|(_, fault)| fault);
+                online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
+                online.fault = failed.into_iter().next().map(|(_, fault)| fault);
                 if online.fault.is_none() {
                     online.at = board.now;
                 }
@@ -347,10 +375,12 @@ impl Dashboard {
             return;
         }
         let every = if window.is_window_active() { IN_VIEW } else { OUT_OF_VIEW };
+        let clock = cx.background_executor().now();
+        let waited = online.tried.map_or(0, |tried| (clock - tried).as_secs() as i64);
         let wait = match &online.fault {
-            Some(Fault::Limited) => AFTER_A_LIMIT,
-            Some(Fault::Offline) => AFTER_TROUBLE.max(every / 3),
-            Some(_) => every,
+            Some(Fault::Limited) => AFTER_A_LIMIT - waited,
+            Some(Fault::Offline) => AFTER_TROUBLE.max(every / 3) - waited,
+            Some(_) => every - waited,
             None => online.at + every - now(),
         };
         let wait = wait.max(online.pause - now()).max(0) as u64;
@@ -368,6 +398,7 @@ impl Dashboard {
             (space.owner_of(r).to_string(), repo.name.clone(), repo.items[i].key())
         };
         let (space, old) = (self.space, &self.snapshot);
+        let place = self.reading.as_ref().and_then(|r| self.position(r.at));
         let places = self.reading.as_ref().map(|r| (r.at, r.trail.clone()));
         let places = places.map(|(at, trail)| {
             let trail: Vec<_> = trail.into_iter().map(|at| name(old, space, at)).collect();
@@ -400,6 +431,7 @@ impl Dashboard {
             Some((Some(at), trail)) if found.is_some() => {
                 if let Some(reading) = &mut self.reading {
                     (reading.at, reading.trail) = (at, trail);
+                    reading.place = place.or(reading.place);
                 }
             }
             Some(_) => self.close_item(window, cx),
@@ -449,6 +481,7 @@ impl Dashboard {
         if let Some(Fault::Other(why)) = &online.fault {
             details.push(why.clone());
         }
+        details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
         let details = details.join(". ");
         let label = if closed { lang.connect() } else { lang.refresh() };
         let chip = div()

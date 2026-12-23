@@ -12,6 +12,8 @@ use std::{
 const AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(90);
 const HOPS: usize = 4;
+/// Said each time, because `GH_HOST` may point `gh` to another server.
+const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -21,6 +23,8 @@ pub enum Fault {
     Offline,
     /// GitHub asked to slow down.
     Limited,
+    /// It was deleted, or the user can no longer see it.
+    Gone,
     Other(String),
 }
 
@@ -31,6 +35,7 @@ impl fmt::Display for Fault {
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
             Fault::Limited => f.write_str("rate limited"),
+            Fault::Gone => f.write_str("not found"),
             Fault::Other(text) => f.write_str(text),
         }
     }
@@ -169,16 +174,19 @@ fn fault(said: &str) -> Fault {
         "connection re",
     ]) {
         Fault::Offline
+    } else if has(&["http 404"]) {
+        Fault::Gone
     } else {
         Fault::Other(said.trim().lines().next().unwrap_or("gh failed").to_string())
     }
 }
 
-/// Why a picture did not come. Without a connection it is worth asking again.
+/// Why a picture did not come. `Offline` is worth asking again, also when a server stumbled.
 fn lost(error: ureq::Error) -> Fault {
-    use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
+    use ureq::Error::{ConnectionFailed, HostNotFound, Io, StatusCode, Timeout};
     match error {
         Io(_) | Timeout(_) | HostNotFound | ConnectionFailed => Fault::Offline,
+        StatusCode(429 | 500..) => Fault::Offline,
         error => Fault::Other(error.to_string()),
     }
 }
@@ -186,7 +194,7 @@ fn lost(error: ureq::Error) -> Fault {
 impl Source for Gh {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let body = json!({ "query": query }).to_string();
-        let (_, out, err) = self.ask(&["api", "graphql", "--input", "-"], Some(&body))?;
+        let (_, out, err) = self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body))?;
         let mut answer: Value = serde_json::from_slice(&out).unwrap_or_default();
         // A repo that is gone fails the command but still brings the others.
         match answer.get_mut("data").map(Value::take) {
@@ -196,7 +204,7 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", path], None)?;
+        let (done, out, err) = self.ask(&["api", HOST, path], None)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
@@ -249,7 +257,7 @@ impl Door for GhDoor {
 fn access() -> Result<Gh, Fault> {
     let gh = Gh::find()?;
     // The token goes nowhere: only whether there is one matters.
-    let mut asks = gh.command(&["auth", "token", "--hostname", "github.com"]);
+    let mut asks = gh.command(&["auth", "token", HOST]);
     let status = asks.stdout(Stdio::null()).stderr(Stdio::null()).status();
     match status {
         Ok(status) if status.success() => Ok(gh),
@@ -288,16 +296,11 @@ fn code(line: &str) -> Option<&str> {
 /// Starts `gh`'s own login and waits until the user finishes it. `say` gets the code to type.
 pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
-    let args = [
-        "auth",
-        "login",
-        "--hostname",
-        "github.com",
-        "--git-protocol",
-        "https",
-        "--web",
-        "--skip-ssh-key",
-    ];
+    // The login writes a protocol for every account of the host: the one it had stays.
+    let had = gh.run(&["config", "get", "git_protocol", "--host", "github.com"], None);
+    let ssh = had.is_ok_and(|(done, out, _)| done && out.trim_ascii() == b"ssh");
+    let protocol = if ssh { "ssh" } else { "https" };
+    let args = ["auth", "login", HOST, "--git-protocol", protocol, "--web", "--skip-ssh-key"];
     let mut command = gh.command(&args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
     let mut said = String::new();
@@ -327,10 +330,8 @@ mod tests {
         assert_eq!(fault("gh: Bad credentials (HTTP 401)"), Fault::LoggedOut);
         assert_eq!(fault("error connecting to api.github.com"), Fault::Offline);
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
-        assert_eq!(
-            fault("gh: Not Found (HTTP 404)"),
-            Fault::Other("gh: Not Found (HTTP 404)".into())
-        );
+        assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
+        assert_eq!(fault("gh: HTTP 502"), Fault::Other("gh: HTTP 502".into()));
     }
 
     #[test]
@@ -340,6 +341,7 @@ mod tests {
             lost(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()),
             Fault::Offline
         );
+        assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
     }
 }

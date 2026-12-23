@@ -23,6 +23,11 @@ impl Connect {
     pub(crate) fn is_busy(&self) -> bool {
         self.login.is_some()
     }
+
+    /// The code was used, or is of no use any more.
+    pub(crate) fn asked(&mut self) {
+        (self.login, self.code) = (None, None);
+    }
 }
 
 impl Dashboard {
@@ -61,10 +66,12 @@ impl Dashboard {
             }
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
+                // Knocking now would find the session that was there, and hide why this failed.
                 if let (Err(fault), Some(online)) = (&done, &mut this.online) {
                     online.connect.trouble = Some(fault.to_string());
-                    online.connect.login = None;
-                    cx.notify();
+                    online.connect.asked();
+                    this.note(fault);
+                    return cx.notify();
                 }
                 this.knock(window, cx);
             })

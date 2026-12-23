@@ -1,5 +1,5 @@
 use atalaya_core::{Ci, Item, Kind, Snapshot, iso};
-use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
+use atalaya_github::{Fault, Home, Pick, Saved, Settings, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -186,7 +186,7 @@ fn a_forced_push_reads_the_history_again() {
     let (fake, mut saved) = first();
     let fake = fake
         .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
-        .fails("compare/aaaaaaa1", Fault::Other("Not Found (HTTP 404)".into()))
+        .fails("compare/aaaaaaa1", Fault::Gone)
         .says("history(", json!({"repository": {"defaultBranchRef": {"target": {"history": {"pageInfo": {"hasNextPage": false}, "nodes": [{"oid": "ddddddd4", "messageHeadline": "feat: again", "committedDate": iso(NOW), "author": {"name": "Me", "user": null}}]}}}}}));
     assert!(refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap().failed.is_empty());
     let commits = saved.board.spaces[0].repos[0].items.iter().filter(|i| i.kind == Kind::Commit);
@@ -216,6 +216,100 @@ fn a_history_cut_halfway_is_read_whole_the_next_time() {
     let fake = fake.says("after:\"p2\"", page(NOW - 30 * 86_400, false));
     assert!(refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap().failed.is_empty());
     assert_eq!(from(&fake), cut, "the older half is asked for again");
+}
+
+/// Refreshes with an answer that must fail, and checks nothing was lost or taken as known.
+fn fails_and_keeps(fake: &Fake, saved: &mut Saved) {
+    let before = saved.clone();
+    let report = refresh(fake, saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(saved.board.spaces, before.board.spaces);
+    assert_eq!(saved.marks, before.marks);
+}
+
+#[test]
+fn an_answer_in_part_is_not_an_empty_one() {
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW + 50, vec![checks(1, "SUCCESS", "SUCCESS")]))
+        .says("pullRequests(first:40", json!({"repository": {"pullRequests": null}}));
+    fails_and_keeps(&fake, &mut saved);
+
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
+        .fails("compare/aaaaaaa1", Fault::Gone)
+        .says("history(", json!({"repository": null}));
+    fails_and_keeps(&fake, &mut saved);
+}
+
+#[test]
+fn a_stumble_of_the_comparison_is_not_a_forced_push() {
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
+        .fails("compare/aaaaaaa1", Fault::Other("gh: HTTP 502".into()));
+    fails_and_keeps(&fake, &mut saved);
+    assert!(!fake.asked().iter().any(|q| q.contains("history(")));
+}
+
+#[test]
+fn a_repo_that_is_gone_does_not_stop_the_others() {
+    let (fake, mut saved) = first();
+    let mut chosen = picks();
+    chosen[0].repos.push("gone".into());
+    chosen.push(Pick { owner: "team".into(), repos: vec!["web".into()] });
+    saved.arrange(&chosen);
+    let report = refresh(&fake, &mut saved, NOW + 3600, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed[0], ("me/gone".to_string(), Fault::Gone));
+    let asked = fake.asked();
+    let search = asked.iter().find(|q| q.contains("search(")).expect("my work elsewhere");
+    assert!(search.contains("-repo:team/web") && !search.contains("-user:team"));
+}
+
+#[test]
+fn an_old_release_still_brings_all_that_waits_and_the_usual_time() {
+    let (fake, _) = first();
+    let day = 86_400;
+    let mut old = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    let released = NOW - 150 * day;
+    old["r0"]["latestRelease"]["publishedAt"] = json!(iso(released));
+    let release = |tag: &str, days: i64| json!({"tagName": tag, "name": "", "publishedAt": iso(NOW - days * day), "isDraft": false, "author": null});
+    let mut newer = page("releases", vec![release("v3", 40), release("v2", 70)]);
+    newer["repository"]["releases"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "p2"});
+    let mut fake = fake.says("rateLimit", old).says("releases(", newer);
+    fake.answers.insert(0, ("after:\"p2\"", Ok(page("releases", vec![release("v1", 100)]))));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    let asked = fake.asked();
+    assert!(asked.iter().any(|q| q.contains("history(") && q.contains(&iso(released))));
+    find(&saved, Kind::Release, "v1");
+}
+
+#[test]
+fn the_checks_of_every_open_pr_are_read() {
+    let (fake, mut saved) = first();
+    let mut many = pulse("aaaaaaa1", NOW - 100, vec![checks(2, "SUCCESS", "SUCCESS")]);
+    many["r0"]["pullRequests"]["totalCount"] = json!(31);
+    let mut fake = fake.says("rateLimit", many);
+    let all = page("pullRequests", vec![checks(1, "FAILURE", "FAILURE")]);
+    fake.answers.insert(0, ("pullRequests(states:OPEN,first:50", Ok(all)));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+}
+
+#[test]
+fn settings_that_cannot_be_read_are_kept_and_the_repos_stay() {
+    let folder = std::env::temp_dir().join(format!("atalaya-settings-{}", std::process::id()));
+    let home = Home { folder: folder.clone() };
+    assert_eq!(home.settings(), Settings::default());
+    let (_, saved) = first();
+    home.save(&saved).unwrap();
+    std::fs::write(folder.join("settings.json"), r#"{"picks": [], "dark": "yes"}"#).unwrap();
+    assert_eq!(home.settings().picks, picks());
+    assert!(folder.join("settings.broken.json").exists());
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -289,6 +383,8 @@ fn a_text_brings_comments_changes_and_the_failure() {
     assert_eq!(comments, [("Nice", None), ("Here", Some("a.rs"))]);
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);
     assert_eq!(detail.files[0].patch, "+a");
+    let asked = fake.asked().remove(0);
+    assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
 }
 
 #[test]

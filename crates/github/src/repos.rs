@@ -1,8 +1,8 @@
-use crate::{Fault, Pick, Source, nodes, text, when};
+use crate::{Fault, Pick, Source, incomplete, nodes, text, when};
 use serde_json::Value;
 
 /// A repo that can be put on the board.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Listed {
     pub owner: String,
     pub name: String,
@@ -20,6 +20,9 @@ const FIELDS: &str =
 pub fn list(source: &dyn Source) -> Result<(String, Vec<Listed>), Fault> {
     let viewer = source.graphql("{viewer{login organizations(first:100){nodes{login}}}}")?;
     let me = text(&viewer, "/viewer/login").to_string();
+    if me.is_empty() {
+        return Err(incomplete());
+    }
     let mut owners = vec![me.clone()];
     owners.extend(nodes(&viewer, "/viewer/organizations/nodes").map(|o| text(o, "/login").into()));
     // One question per owner, all at once: together GitHub takes too long and gives up.
@@ -47,7 +50,8 @@ fn repos_of(source: &dyn Source, owner: &str) -> Result<Vec<Listed>, Fault> {
         let answer = source.graphql(&format!(
             "{{repositoryOwner(login:\"{owner}\"){{repositories(first:100,ownerAffiliations:[OWNER],orderBy:{{field:PUSHED_AT,direction:DESC}}{after}){{{FIELDS}}}}}}}"
         ))?;
-        let found = answer.pointer("/repositoryOwner/repositories").unwrap_or(&Value::Null);
+        let found = answer.pointer("/repositoryOwner/repositories").filter(|r| !r.is_null());
+        let found = found.ok_or_else(incomplete)?;
         let flag = |r: &Value, name: &str| r[name].as_bool().unwrap_or(false);
         all.extend(nodes(found, "/nodes").map(|r| Listed {
             owner: owner.into(),

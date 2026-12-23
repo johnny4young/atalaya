@@ -3,7 +3,7 @@ mod screen;
 
 use atalaya::Dashboard;
 use atalaya_core::{Lang, iso};
-use atalaya_github::{Door, Fault, Home, Source};
+use atalaya_github::{Door, Fault, Home, Pick, Settings, Source};
 use screen::Screen;
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +24,10 @@ struct World {
     ci: &'static str,
     title: &'static str,
     created: bool,
+    /// PRs of faro still open.
+    open: Vec<i64>,
+    /// What the login ends with.
+    login: Option<Fault>,
     asked: Vec<String>,
 }
 
@@ -44,7 +48,7 @@ impl Door for Fake {
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault> {
         say("1A2B-C3D4".into());
         // The user is still in GitHub: nothing changes until the test says so.
-        Ok(())
+        self.world.lock().unwrap().login.clone().map_or(Ok(()), Err)
     }
 }
 
@@ -65,14 +69,20 @@ impl Fake {
         }
         for n in 0..20 {
             let Some((_, rest)) = query.split_once(&format!("r{n}:repository(")) else { break };
-            let with_pr = rest.split(')').next().unwrap().contains("\"faro\"");
-            let open = json!({"number": 7, "isDraft": false, "mergeable": "MERGEABLE", "statusCheckRollup": {
-                "state": world.ci, "contexts": {"checkRunCountsByState": [{"state": world.ci, "count": 1}], "statusContextCountsByState": []}}});
+            let asked = rest.split(')').next().unwrap();
+            if asked.contains("\"perdido\"") {
+                continue;
+            }
+            let with_pr = asked.contains("\"faro\"");
+            let open = |number: &i64| {
+                json!({"number": number, "isDraft": false, "mergeable": "MERGEABLE", "statusCheckRollup": {
+                "state": world.ci, "contexts": {"checkRunCountsByState": [{"state": world.ci, "count": 1}], "statusContextCountsByState": []}}})
+            };
             answer[format!("r{n}")] = json!({
                 "defaultBranchRef": null, "latestRelease": null, "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
                 "lastIssue": {"nodes": []}, "issues": {"totalCount": 0},
                 "lastPull": {"nodes": if with_pr { vec![json!({"updatedAt": iso(self.start + world.changed)})] } else { vec![] }},
-                "pullRequests": {"totalCount": i32::from(with_pr), "nodes": if with_pr { vec![open] } else { vec![] }},
+                "pullRequests": {"totalCount": if with_pr { world.open.len() } else { 0 }, "nodes": if with_pr { world.open.iter().map(open).collect() } else { vec![] }},
             });
         }
         answer
@@ -123,11 +133,15 @@ impl Source for Fake {
                 "updatedAt": iso(self.start + world.changed), "additions": 4, "deletions": 1,
                 "comments": page(vec![]), "reviews": page(vec![]), "reviewThreads": page(vec![])}}})
         } else if query.contains("pullRequests(") && query.contains("\"faro\"") {
-            json!({"repository": {"pullRequests": page(vec![json!({
-                "number": 7, "title": world.title, "body": body, "createdAt": iso(self.start - 7200),
+            let ended = |n: &i64| (!world.open.contains(n)).then(|| iso(self.start));
+            let known =
+                [7, 8].iter().filter(|n| **n == 7 || world.open.contains(n) || world.changed > 60);
+            let known = known.filter(|n| world.open.contains(n) || !query.contains("states:OPEN"));
+            json!({"repository": {"pullRequests": page(known.map(|n| json!({
+                "number": n, "closedAt": ended(n), "mergedAt": ended(n), "title": world.title, "body": body, "createdAt": iso(self.start - 7200),
                 "updatedAt": iso(self.start + world.changed), "additions": 4, "deletions": 1,
                 "author": {"login": "ana", "__typename": "User"}, "files": {"nodes": []}, "labels": {"nodes": []},
-            })])}})
+            })).collect())}})
         } else {
             json!({"repository": {"pullRequests": page(vec![]), "issues": page(vec![]), "releases": page(vec![])}})
         })
@@ -148,8 +162,13 @@ impl Source for Fake {
 
 fn main() {
     let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    let world =
-        World { fault: Some(Fault::NoGh), ci: "SUCCESS", title: "Luz nueva", ..World::default() };
+    let world = World {
+        fault: Some(Fault::NoGh),
+        ci: "SUCCESS",
+        title: "Luz nueva",
+        open: vec![7],
+        ..World::default()
+    };
     let world = Arc::new(Mutex::new(world));
     let fake = Fake { world: world.clone(), start };
     let folder = std::env::temp_dir().join(format!("atalaya-online-{}", std::process::id()));
@@ -164,6 +183,7 @@ fn main() {
     // Without `gh`: the way to install it, and the next step comes by itself.
     let mut s = open(&fake);
     s.load();
+    assert_eq!(&*gpui_kit::component::locale(), "es", "also what the components say");
     assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
     s.capture("20-no-gh");
     world.lock().unwrap().fault = Some(Fault::LoggedOut);
@@ -204,10 +224,13 @@ fn main() {
     s.load();
     assert!(s.shows("ana/viejo") && !s.shows("ana/faro"));
     s.capture("24-search");
+    world.lock().unwrap().asked.clear();
     s.click("ana/viejo");
     s.press("escape");
     s.after(1000);
     s.load();
+    let asked = |name: &str| world.lock().unwrap().asked.iter().any(|q| q.contains(name));
+    assert!(asked("\"viejo\""), "closing the list does not forget what was chosen");
     assert!(s.shows("viejo: Histórico") && s.shows("faro: 1 PRs"));
     s.capture("25-board");
     assert_eq!(home.settings().picks.len(), 2);
@@ -244,6 +267,11 @@ fn main() {
     s.load();
     s.capture("28-new-repo");
     assert!(s.shows("ana/recien") && !s.is_on("ana/recien"));
+    s.click("Elegir repos");
+    s.load();
+    assert!(!s.shows("ana/recien"), "the same button closes the list");
+    s.click("Elegir repos");
+    s.load();
     s.click("ana/viejo");
     s.press("escape");
     s.after(1000);
@@ -255,6 +283,17 @@ fn main() {
     s.after(5 * 60 * 1000 + 100);
     s.load();
     assert_eq!(world.lock().unwrap().asked.len(), 1, "nothing changed: one question");
+    world.lock().unwrap().down = Some(Fault::Limited);
+    s.click("Actualizar");
+    s.load();
+    world.lock().unwrap().down = None;
+    world.lock().unwrap().asked.clear();
+    for front in [false, true, false, true] {
+        s.after(4 * 60 * 1000);
+        s.front(front);
+    }
+    s.load();
+    assert!(asked("rateLimit"), "going from window to window does not put it off");
     world.lock().unwrap().down = Some(Fault::Offline);
     s.click("Actualizar");
     s.load();
@@ -276,14 +315,80 @@ fn main() {
     s.press("escape");
     s.settle();
     assert!(!s.shows("Entrar con GitHub"));
+    // A login that fails says why, and stays when the user comes back from the browser.
+    world.lock().unwrap().login = Some(Fault::Other("the code expired".into()));
+    s.click("Conectar GitHub");
+    s.load();
+    world.lock().unwrap().asked.clear();
+    s.click("Entrar con GitHub");
+    s.load();
+    s.capture("32-login-failed");
+    assert!(s.shows("Entrar con GitHub") && !asked("rateLimit"));
+    s.front(false);
+    s.front(true);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    assert!(
+        std::fs::read_to_string(folder.join("atalaya.log")).unwrap().contains("the code expired")
+    );
+    s.press("escape");
     world.lock().unwrap().down = Some(Fault::Offline);
 
     // What was chosen is there the next time, even without a network.
     s.click("Cambiar tema");
+    s.drag_out("Cambiar el alto del tablero", 40.);
+    assert!(home.settings().split.is_some(), "a border released outside stays there");
     drop(s);
     let mut s = open(&fake);
     s.load();
     assert!(s.shows("faro: 1 PR fallando"));
     s.capture("30-next-time");
+
+    // The PR being read is merged: the next one is still a key away.
+    let news = |changed: i64, open: &[i64]| {
+        let mut world = world.lock().unwrap();
+        (world.down, world.changed, world.open) = (None, changed, open.to_vec());
+    };
+    news(60, &[7, 8]);
+    s.click("Actualizar");
+    s.load();
+    s.click("faro: 2 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    s.press("l");
+    let (read, other) = if s.copied().ends_with("/7") { (7, 8) } else { (8, 7) };
+    news(70, &[other]);
+    s.click("Actualizar");
+    s.load();
+    s.press("l");
+    assert!(s.copied().ends_with(&format!("/{read}")), "it stays open");
+    s.press("j");
+    s.load();
+    s.press("l");
+    assert!(s.copied().ends_with(&format!("/{other}")));
+    drop(s);
+
+    // Repos of an organization only, one of them gone: it is said once and both can be taken off.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let picks =
+        vec![Pick { owner: "taller".into(), repos: vec!["taller-api".into(), "perdido".into()] }];
+    home.save_settings(&Settings { picks, ..Settings::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("Actualizar");
+    s.load();
+    let log = std::fs::read_to_string(folder.join("atalaya.log")).unwrap();
+    assert_eq!(log.matches("taller/perdido: not found").count(), 1);
+    s.click("Elegir repos");
+    s.load();
+    s.write("taller");
+    s.load();
+    s.click("taller/perdido");
+    s.settle();
+    s.click("taller/taller-api");
+    s.after(1000);
+    s.load();
+    assert!(!s.is_on("taller/taller-api") && !s.is_on("taller/perdido"));
     std::fs::remove_dir_all(folder).unwrap();
 }

@@ -248,7 +248,7 @@ impl Repo {
             Column::Commits => item.kind == Kind::Commit && period.holds(item.opened),
             Column::Merged => item.merged && item.closed.is_some_and(|t| period.holds(t)),
             Column::Unreleased => {
-                item.kind == Kind::Commit && self.released_at.is_none_or(|t| item.touched > t)
+                item.kind == Kind::Commit && self.released_at.is_some_and(|t| item.touched > t)
             }
         }
     }

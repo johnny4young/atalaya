@@ -24,6 +24,11 @@ fn number(node: &Value, path: &str) -> usize {
     node.pointer(path).and_then(Value::as_u64).unwrap_or_default() as usize
 }
 
+/// GitHub leaves as null what it could not answer. That is not an empty list.
+fn incomplete() -> Fault {
+    Fault::Other("GitHub left part of the answer out".into())
+}
+
 fn when(node: &Value, path: &str) -> Option<i64> {
     epoch(text(node, path))
 }

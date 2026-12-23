@@ -38,6 +38,7 @@ const ALL_PERIODS: f32 = 1340.;
 pub(crate) enum Menu {
     Spaces,
     Periods,
+    Repos,
 }
 
 #[derive(Clone, PartialEq)]
@@ -79,6 +80,8 @@ pub struct Dashboard {
     pub(crate) big: bool,
     pub(crate) toast: Option<(&'static str, Task<()>)>,
     menu: Option<Menu>,
+    /// The list a press outside just closed, and where it was.
+    pub(crate) dismissed: Option<(Menu, Point<Pixels>)>,
     /// Height the user gave to the rows; until then it follows the window.
     split: Option<f32>,
     /// While the border is dragged, how far the pointer is from the height it sets.
@@ -154,6 +157,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        gpui_kit::component::set_locale(&lang.code().to_lowercase());
         let clock = Clock::of(&snapshot, lang);
         let period = clock.period(Since::default());
         let frame =
@@ -188,6 +192,7 @@ impl Dashboard {
             big: false,
             toast: None,
             menu: None,
+            dismissed: None,
             split: None,
             grab: None,
             shared: 0,
@@ -223,6 +228,12 @@ impl Dashboard {
     ) {
         (self.dark, self.split) = (dark, split);
         self.paint_theme(window, cx);
+    }
+
+    /// Whether the press of this click already closed the list, which is all it had to do.
+    pub(crate) fn just_closed(&mut self, menu: Menu, click: &ClickEvent) -> bool {
+        let ClickEvent::Mouse(click) = click else { return false };
+        self.dismissed.take() == Some((menu, click.down.position))
     }
 
     pub(crate) fn close_menu(&mut self) {
@@ -546,8 +557,9 @@ impl Dashboard {
             .hover(|d| d.bg(p.card))
             .child(text)
             .child(Icon::Open.draw(14., p.mid))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.menu = if this.menu == Some(menu) { None } else { Some(menu) };
+            .on_click(cx.listener(move |this, click, _, cx| {
+                let close = this.just_closed(menu, click) || this.menu == Some(menu);
+                this.menu = if close { None } else { Some(menu) };
                 cx.notify()
             }))
     }
@@ -581,8 +593,8 @@ impl Dashboard {
             .border_color(p.line)
             .shadow_lg()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.menu = None;
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
+                this.dismissed = this.menu.take().map(|menu| (menu, press.position));
                 cx.notify()
             }))
             .children(options.into_iter().map(|o| o.test_support()));
@@ -657,20 +669,20 @@ impl Dashboard {
                     // Kept inside its limits, so the border follows as soon as it turns back.
                     this.split = Some(this.rows_h(window));
                 } else {
-                    this.grab = None;
+                    // Released outside the window.
+                    this.drop_border(cx);
                 }
                 cx.notify()
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.grab = None;
-                    let split = this.split;
-                    this.keep(|s| s.split = split);
-                    cx.notify()
-                }),
-            );
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_border(cx)));
         Some(deferred(cover).with_priority(4).into_any_element())
+    }
+
+    fn drop_border(&mut self, cx: &mut Context<Self>) {
+        self.grab = None;
+        let split = self.split;
+        self.keep(|s| s.split = split);
+        cx.notify()
     }
 
     fn board(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

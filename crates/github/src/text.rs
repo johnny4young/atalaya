@@ -38,6 +38,9 @@ pub fn fetch(
             );
             let answer = source.graphql(&query)?;
             let release = &answer["repository"]["release"];
+            if release.is_null() {
+                return Err(Fault::Gone);
+            }
             detail.author = login(&release["author"]);
             detail.body = text(release, "/description").into();
             sources(text(release, "/descriptionHTML"), &mut pictures);
@@ -48,7 +51,7 @@ pub fn fetch(
                 Kind::Pr => (
                     "pullRequest",
                     format!(
-                        "additions deletions reviews(first:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(first:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
+                        "additions deletions reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
                     ),
                 ),
                 _ => ("issue", String::new()),
@@ -60,7 +63,7 @@ pub fn fetch(
             let answer = source.graphql(&query)?;
             let it = &answer["repository"]["it"];
             if it.is_null() {
-                return Err(Fault::Other("not found".into()));
+                return Err(Fault::Gone);
             }
             detail.as_of = when(it, "/updatedAt").unwrap_or(now);
             detail.author = login(&it["author"]);

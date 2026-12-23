@@ -1,6 +1,6 @@
 //! The list to put repos on the board and take them off.
 use crate::{
-    dashboard::Dashboard,
+    dashboard::{Dashboard, Menu},
     icons::Icon,
     online::{Access, now, said},
 };
@@ -37,7 +37,6 @@ pub(crate) struct Picker {
     /// Repos created after this are marked as new.
     seen: i64,
     trouble: Option<Fault>,
-    sync: Task<()>,
     _load: Task<()>,
     _typed: Subscription,
 }
@@ -48,8 +47,24 @@ enum PickRow {
     More { owner: String, left: usize },
 }
 
+/// A repo that was deleted or renamed is no longer in GitHub's list, but can be taken off.
+fn with_chosen(mut all: Vec<Listed>, picks: &[Pick]) -> Vec<Listed> {
+    for Pick { owner, repos } in picks {
+        for name in repos {
+            if !all.iter().any(|r| r.owner == *owner && r.name == *name) {
+                let (owner, name) = (owner.clone(), name.clone());
+                all.push(Listed { owner, name, ..Listed::default() });
+            }
+        }
+    }
+    all
+}
+
 impl Dashboard {
-    pub(crate) fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_picker(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.just_closed(Menu::Repos, click) {
+            return;
+        }
         if self.picker.is_some() {
             self.close_picker(window, cx);
         } else {
@@ -93,9 +108,14 @@ impl Dashboard {
             cx.spawn(async move |this, cx| {
                 let all = all.await;
                 this.update(cx, |this, cx| {
-                    let Some(picker) = &mut this.picker else { return };
+                    if let Err(fault) = &all {
+                        this.note(fault);
+                    }
+                    let (Some(picker), Some(online)) = (&mut this.picker, &this.online) else {
+                        return;
+                    };
                     match all {
-                        Ok((_, all)) => picker.all = Some(all),
+                        Ok((_, all)) => picker.all = Some(with_chosen(all, &online.settings.picks)),
                         Err(fault) => picker.trouble = Some(fault),
                     }
                     this.fill_picker(cx);
@@ -115,7 +135,6 @@ impl Dashboard {
             list: UniformListScrollHandle::new(),
             seen: online.settings.repos_seen,
             trouble: None,
-            sync: Task::ready(()),
             _load: load,
             _typed: typed,
         });
@@ -207,6 +226,10 @@ impl Dashboard {
                 picks[at].repos.push(name);
             }
             picks.retain(|p| p.owner == me || !p.repos.is_empty());
+            // The board always has a space to show.
+            if picks.is_empty() {
+                picks.push(Pick { owner: me, repos: vec![] });
+            }
         });
         self.arrange(window, cx);
         self.fill_picker(cx);
@@ -215,8 +238,8 @@ impl Dashboard {
             cx.background_executor().timer(Duration::from_millis(900)).await;
             this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
         });
-        if let Some(picker) = &mut self.picker {
-            picker.sync = wait;
+        if let Some(online) = &mut self.online {
+            online.chosen = wait;
         }
     }
 
@@ -248,7 +271,11 @@ impl Dashboard {
                     .child(count)
                     .when(new > 0, |d| d.child(self.pill(lang.new_repos(new))))
                     .child(Icon::Open.draw(14., p.mid))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)))
+                    .on_click(
+                        cx.listener(|this, click, window, cx| {
+                            this.toggle_picker(click, window, cx)
+                        }),
+                    )
                     .test_support(),
             )
             .children(self.picker_list(cx))
@@ -296,7 +323,10 @@ impl Dashboard {
             .border_color(p.line)
             .shadow_lg()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
+                this.dismissed = Some((Menu::Repos, press.position));
+                this.close_picker(window, cx)
+            }))
             .child(
                 div()
                     .flex()

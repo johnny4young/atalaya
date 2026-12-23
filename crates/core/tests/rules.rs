@@ -69,6 +69,17 @@ fn a_repo_climbs_when_it_breaks() {
 }
 
 #[test]
+fn without_a_release_nothing_waits_for_one() {
+    let commit =
+        json!([{"kind": "commit", "id": "a", "title": "a", "opened": NOW, "touched": NOW}]);
+    let mut r = repo("a", commit);
+    let waits = |r: &Repo| r.holds(&r.items[0], Column::Unreleased, clock().period(Since::Today));
+    assert!(waits(&r));
+    r.released_at = None;
+    assert!(!waits(&r), "its number says nothing either");
+}
+
+#[test]
 fn periods_follow_the_calendar_and_do_not_overlap() {
     let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second();
     let bogota = TimeZone::fixed(jiff::tz::offset(-5));

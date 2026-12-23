@@ -104,8 +104,42 @@ impl Screen {
         self.after(1);
     }
 
+    /// Another window takes the front, or gives it back.
+    pub fn front(&mut self, front: bool) {
+        if front {
+            self.with(|window, _| window.activate_window());
+        } else {
+            let options = WindowOptions { focus: false, show: false, ..Default::default() };
+            let other = self.cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Empty)));
+            self.cx.run_until_parked();
+            let other = ready(other).unwrap();
+            self.cx.update_window(other.into(), |_, window, _| window.activate_window()).unwrap();
+        }
+        self.cx.run_until_parked();
+    }
+
     /// Drags an element up or down by its middle.
     pub fn drag(&mut self, label: &str, by: f32) {
+        let position = self.pull(label, by);
+        let up = MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        self.with(|window, cx| window.dispatch_event(up.to_platform_input(), cx));
+        self.after(1);
+    }
+
+    /// Drags an element and releases it where the window does not notice.
+    pub fn drag_out(&mut self, label: &str, by: f32) {
+        let position = self.pull(label, by);
+        let back = MouseMoveEvent { position, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(back.to_platform_input(), cx));
+        self.after(1);
+    }
+
+    fn pull(&mut self, label: &str, by: f32) -> Point<Pixels> {
         let start = self.with(|window, _| window.find_by_label(label).bounds().center());
         let button = MouseButton::Left;
         let down = MouseDownEvent { position: start, button, click_count: 1, ..Default::default() };
@@ -118,10 +152,7 @@ impl Screen {
             self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
             self.after(1);
         }
-        let position = start + point(px(0.), px(by));
-        let up = MouseUpEvent { position, button, click_count: 1, ..Default::default() };
-        self.with(|window, cx| window.dispatch_event(up.to_platform_input(), cx));
-        self.after(1);
+        start + point(px(0.), px(by))
     }
 
     pub fn double_click(&mut self, label: &str) {

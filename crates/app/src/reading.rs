@@ -56,6 +56,8 @@ pub(crate) struct Reading {
     pub at: (usize, usize),
     /// `None` until the stored text is read.
     pub page: Option<Page>,
+    /// Where it was in the list, for when a refresh takes it out.
+    pub place: Option<usize>,
     /// Items whose links led here, the latest last.
     pub trail: Vec<(usize, usize)>,
     scroll: ScrollHandle,
@@ -165,6 +167,7 @@ impl Dashboard {
         self.reading = Some(Reading {
             at,
             page: None,
+            place: None,
             trail: vec![],
             scroll: ScrollHandle::new(),
             flipped: HashSet::new(),
@@ -302,6 +305,7 @@ impl Dashboard {
             let done = done.await;
             this.update(cx, |this, cx| {
                 let Err(fault) = done else { return };
+                this.note(&fault);
                 let lang = this.clock.lang;
                 let Some(reading) = &mut this.reading else { return };
                 // The next refresh of the board tries again.
@@ -366,13 +370,26 @@ impl Dashboard {
         })
     }
 
-    fn position(&self, at: (usize, usize)) -> Option<usize> {
+    /// Says which item it is also after a refresh moves it to another place.
+    fn full_name(&self, at: (usize, usize)) -> String {
+        let space = &self.snapshot.spaces[self.space];
+        let repo = &space.repos[at.0];
+        format!("{}/{}/{}", space.owner_of(at.0), repo.name, repo.items[at.1].key())
+    }
+
+    pub(crate) fn position(&self, at: (usize, usize)) -> Option<usize> {
         self.items().position(|i| i == at)
     }
 
     fn neighbour(&self, by: isize) -> Option<(usize, usize)> {
-        let now = self.position(self.reading.as_ref()?.at)?;
-        self.items().nth(now.checked_add_signed(by)?)
+        let reading = self.reading.as_ref()?;
+        let next = match (self.position(reading.at), reading.place) {
+            (Some(now), _) => now.checked_add_signed(by)?,
+            // The next one took its place.
+            (None, Some(left)) if by > 0 => left,
+            (None, left) => left?.checked_sub(1)?,
+        };
+        self.items().nth(next)
     }
 
     pub(crate) fn open_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -557,10 +574,7 @@ impl Dashboard {
             )
             .child(self.expand_button(cx));
         let (x, y) = reading.from;
-        // By name: a refresh moves the item to another place, and that is not opening it.
-        let repo = &self.snapshot.spaces[self.space].repos[reading.at.0];
-        let key = repo.items[reading.at.1].key();
-        let shown = SharedString::from(format!("reading/{}/{}/{key}", self.space, repo.name));
+        let shown = SharedString::from(format!("reading/{}", self.full_name(reading.at)));
         let aside = self.aside(reading, cx);
         let two = !aside.is_empty();
         let body = div()
@@ -725,7 +739,7 @@ impl Dashboard {
                     let pictures = page.pictures.clone();
                     let view = cx.weak_entity();
                     // The text keeps its own state, so its id has to say which item it is.
-                    let key = SharedString::from(format!("{}/{:?}/{id}", self.space, reading.at));
+                    let key = SharedString::from(format!("{}/{id}", self.full_name(reading.at)));
                     TextView::markdown(key, text.clone())
                         .style(text_style(p, !framed))
                         .blockquote_style(

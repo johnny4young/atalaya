@@ -16,7 +16,7 @@ fn gh(name: &str, script: &str) -> Gh {
 fn a_query_goes_in_by_its_input_and_a_missing_repo_does_not_spoil_it() {
     let gh = gh(
         "query",
-        r#"[ "$*" = "api graphql --input -" ] || exit 9
+        r#"[ "$*" = "api graphql --hostname=github.com --input -" ] || exit 9
 grep -q '"query":"{a}"' || exit 8
 echo '{"data":{"a":1,"b":null},"errors":[{"type":"NOT_FOUND"}]}'; echo 'gh: not found' >&2; exit 1"#,
     );
@@ -43,7 +43,9 @@ touch "$0.once"; echo 'gh: HTTP 502' >&2; exit 1"#,
 fn logging_in_shows_the_code_and_waits() {
     let gh = gh(
         "login",
-        r#"[ "$1 $2" = "auth login" ] || exit 9
+        r#"[ "$1" = config ] && { echo ssh; exit 0; }
+[ "$1 $2" = "auth login" ] || exit 9
+case "$*" in *"--git-protocol ssh"*) ;; *) exit 8;; esac
 echo '! First copy your one-time code: 1A2B-C3D4' >&2
 echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2"#,
     );
