@@ -197,6 +197,11 @@ fn main() {
     assert_eq!(&*gpui_kit::component::locale(), "es", "also what the components say");
     assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
     s.capture("20-no-gh");
+    world.lock().unwrap().fault = Some(Fault::Outdated);
+    s.after(3100);
+    s.load();
+    assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
+    s.capture("20-old-gh");
     world.lock().unwrap().fault = Some(Fault::LoggedOut);
     s.after(3100);
     s.load();
@@ -212,6 +217,17 @@ fn main() {
     s.after(3100);
     s.load();
     assert!(s.shows("Entrar con GitHub"), "a turned down session has a way in");
+
+    // The old `gh` that had it cannot renew it. Back in the window, it is looked at again.
+    world.lock().unwrap().login = Some(Fault::Outdated);
+    s.click("Entrar con GitHub");
+    s.load();
+    assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
+    world.lock().unwrap().login = None;
+    s.front(false);
+    s.front(true);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
 
     // Inside: the repos in use are on the board and the list is open to change them.
     world.lock().unwrap().down = Some(Fault::Limited);

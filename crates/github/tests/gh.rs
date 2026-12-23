@@ -1,6 +1,6 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
-use atalaya_github::{Fault, Gh, Source, log_in};
+use atalaya_github::{Fault, Gh, Source, access, log_in};
 use std::{os::unix::fs::PermissionsExt, sync::Mutex};
 
 fn gh(name: &str, script: &str) -> Gh {
@@ -69,4 +69,44 @@ echo 'Open this URL to continue in your web browser: https://github.com/login/de
     let said = Mutex::new(vec![]);
     log_in(&gh, |code| said.lock().unwrap().push(code)).unwrap();
     assert_eq!(*said.lock().unwrap(), ["1A2B-C3D4"]);
+}
+
+#[test]
+fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
+    let gh = gh(
+        "old-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
+[ "$*" = "auth token --hostname=github.com" ]"#,
+    );
+    assert_eq!(access(&gh), Ok(()));
+    let folder = format!("atalaya-{}-old-session", std::process::id());
+    assert!(!std::env::temp_dir().join(folder).join("gh.asked").exists());
+}
+
+#[test]
+fn without_a_session_only_a_gh_known_to_be_old_has_to_be_updated() {
+    for (version, expected) in [
+        ("2.4.0+dfsg1 (2022-03-23 Ubuntu 2.4.0+dfsg1-2)", Fault::Outdated),
+        ("2.47.0 (2024-04-03)", Fault::Outdated),
+        ("2.48.0 (2024-04-17)", Fault::LoggedOut),
+        ("DEV", Fault::LoggedOut),
+    ] {
+        let script = format!("[ \"$1\" = --version ] && echo 'gh version {version}' || exit 1");
+        let gh = gh(&format!("version-{}", &version[..3]), &script);
+        assert_eq!(access(&gh), Err(expected), "{version}");
+    }
+}
+
+#[test]
+fn a_login_an_old_gh_does_not_know_asks_for_an_update() {
+    let script = |version| {
+        format!(
+            "[ \"$1\" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
+echo 'unknown flag: --skip-ssh-key' >&2; exit 1"
+        )
+    };
+    let login = |name, version| log_in(&gh(name, &script(version)), |_| {});
+    assert_eq!(login("login-old", "2.47.0"), Err(Fault::Outdated));
+    let other = Fault::Other("unknown flag: --skip-ssh-key".into());
+    assert_eq!(login("login-dev", "DEV"), Err(other));
 }

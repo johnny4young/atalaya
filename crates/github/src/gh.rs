@@ -15,10 +15,14 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
+/// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
+pub const NEEDED: (u32, u32) = (2, 48);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
     NoGh,
+    /// Older than `NEEDED`, and what was asked of it did not work.
+    Outdated,
     LoggedOut,
     Offline,
     /// GitHub asked to slow down.
@@ -34,6 +38,9 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Fault::NoGh => f.write_str("gh is not installed"),
+            Fault::Outdated => {
+                write!(f, "gh is too old: {}.{} or later is needed", NEEDED.0, NEEDED.1)
+            }
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
             Fault::Limited => f.write_str("rate limited"),
@@ -86,6 +93,14 @@ impl Gh {
 
     pub fn at(program: PathBuf) -> Self {
         Self { program }
+    }
+
+    /// An old `gh` fails without saying that its age is why. Only asked then, so what works
+    /// costs nothing more.
+    fn blame(&self, fault: Fault) -> Fault {
+        let said = self.run(&["--version"], None);
+        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
+        if version.is_some_and(|version| version < NEEDED) { Fault::Outdated } else { fault }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -159,6 +174,13 @@ fn wait(child: &mut Child) -> std::io::Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// `None` for a development build, which names no version or a commit after a dash.
+fn version(said: &str) -> Option<(u32, u32)> {
+    let number = said.strip_prefix("gh version ")?.split_whitespace().next()?;
+    let mut parts = number.split('.').filter(|_| !number.contains('-'));
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 fn fault(said: &str) -> Fault {
@@ -264,7 +286,9 @@ pub struct GhDoor;
 
 impl Door for GhDoor {
     fn open(&self) -> Result<Arc<dyn Source>, Fault> {
-        Ok(Arc::new(access()?))
+        let gh = Gh::find()?;
+        access(&gh)?;
+        Ok(Arc::new(gh))
     }
 
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault> {
@@ -272,15 +296,14 @@ impl Door for GhDoor {
     }
 }
 
-/// Whether `gh` is there and has a session. It asks nothing to GitHub.
-fn access() -> Result<Gh, Fault> {
-    let gh = Gh::find()?;
+/// Whether `gh` has a session. It asks nothing to GitHub.
+pub fn access(gh: &Gh) -> Result<(), Fault> {
     // The token goes nowhere: only whether there is one matters.
     let mut asks = gh.command(&["auth", "token", HOST]);
     let status = asks.stdout(Stdio::null()).stderr(Stdio::null()).status();
     match status {
-        Ok(status) if status.success() => Ok(gh),
-        Ok(_) => Err(Fault::LoggedOut),
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err(gh.blame(Fault::LoggedOut)),
         Err(e) => Err(Fault::Other(format!("gh: {e}"))),
     }
 }
@@ -330,7 +353,7 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
         said += &line;
         said.push('\n');
     }
-    if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(fault(&said)) }
+    if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(gh.blame(fault(&said))) }
 }
 
 #[cfg(test)]
@@ -342,6 +365,16 @@ mod tests {
         let line = "! First copy your one-time code: 1A2B-C3D4";
         assert_eq!(code(line), Some("1A2B-C3D4"));
         assert_eq!(code("Open this one-time URL: https://github.com/login/device"), None);
+    }
+
+    #[test]
+    fn only_a_released_gh_has_a_version() {
+        assert_eq!(version("gh version 2.108.0 (2026-12-16)\nhttps://github.com"), Some((2, 108)));
+        assert_eq!(version("gh version 2.4.0+dfsg1 (2022-03-23 Ubuntu)"), Some((2, 4)));
+        for build in ["DEV", "2.0.0-20240102030405-abcdef123456", "2.40.1-12-gabcdef1"] {
+            assert_eq!(version(&format!("gh version {build}\n")), None, "{build}");
+        }
+        assert_eq!(version(""), None);
     }
 
     #[test]

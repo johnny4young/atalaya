@@ -1,10 +1,10 @@
-//! Guides whoever has no `gh`, or no session in it, until the board can be read.
+//! Guides whoever has no `gh`, an old one, or no session in it, until the board can be read.
 use crate::{
     dashboard::Dashboard,
     icons::Icon,
     online::{Access, Online},
 };
-use atalaya_github::{Fault, install};
+use atalaya_github::{Fault, NEEDED, install};
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, component::ActiveTheme as _, prelude::*, *};
 
@@ -68,8 +68,12 @@ impl Dashboard {
             this.update_in(cx, |this, window, cx| {
                 // Knocking now would find the session that was there, and hide why this failed.
                 if let (Err(fault), Some(online)) = (&done, &mut this.online) {
-                    online.connect.trouble = Some(fault.to_string());
                     online.connect.asked();
+                    if *fault == Fault::Outdated {
+                        online.access = Access::Closed(fault.clone());
+                    } else {
+                        online.connect.trouble = Some(fault.to_string());
+                    }
                     this.note(fault);
                     return cx.notify();
                 }
@@ -106,7 +110,8 @@ impl Dashboard {
         };
         let card = div().flex().flex_col().gap(px(16.)).w(px(420.)).p(px(26.));
         let card = match (fault, &connect.code) {
-            (Fault::NoGh, _) => {
+            (Fault::NoGh | Fault::Outdated, _) => {
+                let old = *fault == Fault::Outdated;
                 let way = install();
                 let said = match way.command {
                     Some(_) => lang.paste_in_terminal(),
@@ -123,7 +128,8 @@ impl Dashboard {
                         .act("open-page", lang.open_page())
                         .on_click(move |_, _, cx| cx.open_url(way.url)),
                 };
-                card.child(title(lang.install_gh()))
+                card.child(title(if old { lang.update_gh() } else { lang.install_gh() }))
+                    .when(old, |d| d.child(lang.gh_too_old(NEEDED)))
                     .children(way.command.map(|command| mono(command.into(), 15.)))
                     .child(div().text_color(p.mid).child(said))
                     .child(act.test_support())
