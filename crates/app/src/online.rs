@@ -49,6 +49,19 @@ pub(crate) struct Online {
     pub connect: crate::connect::Connect,
 }
 
+impl Online {
+    /// Notes why GitHub did not answer. A session it turned down has to be renewed by the user.
+    fn failed(&mut self, fault: Fault) {
+        if matches!(fault, Fault::NoGh | Fault::LoggedOut) {
+            self.refused = true;
+            self.access = Access::Closed(fault);
+        } else {
+            self.home.log(&format!("{} {fault}", now()));
+            self.fault = Some(fault);
+        }
+    }
+}
+
 pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -212,7 +225,7 @@ impl Dashboard {
                         this.sync(window, cx);
                     }
                     Err(fault) => {
-                        online.fault = Some(fault);
+                        online.failed(fault);
                         this.schedule(window, cx);
                     }
                 }
@@ -309,14 +322,11 @@ impl Dashboard {
                     self.replace(board, window, cx);
                 }
             }
-            Err(fault @ (Fault::NoGh | Fault::LoggedOut)) => {
-                online.refused = true;
-                online.access = Access::Closed(fault);
-                return cx.notify();
-            }
             Err(fault) => {
-                online.home.log(&format!("{} {fault}", now()));
-                online.fault = Some(fault);
+                online.failed(fault);
+                if online.refused {
+                    return cx.notify();
+                }
             }
         }
         if window.is_window_active() {

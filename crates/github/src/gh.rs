@@ -174,6 +174,15 @@ fn fault(said: &str) -> Fault {
     }
 }
 
+/// Why a picture did not come. Without a connection it is worth asking again.
+fn lost(error: ureq::Error) -> Fault {
+    use ureq::Error::{ConnectionFailed, HostNotFound, Io, Timeout};
+    match error {
+        Io(_) | Timeout(_) | HostNotFound | ConnectionFailed => Fault::Offline,
+        error => Fault::Other(error.to_string()),
+    }
+}
+
 impl Source for Gh {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let body = json!({ "query": query }).to_string();
@@ -200,17 +209,16 @@ impl Source for Gh {
             .user_agent("atalaya")
             .build()
             .into();
-        let other = |e: ureq::Error| Fault::Other(e.to_string());
         let mut at = url.to_string();
         // By hand, so no step leaves GitHub.
         for _ in 0..HOPS {
             if picture_host(&at).is_none() {
                 break;
             }
-            let mut answer = agent.get(&at).call().map_err(other)?;
+            let mut answer = agent.get(&at).call().map_err(lost)?;
             if !answer.status().is_redirection() {
                 let body = answer.body_mut().with_config().limit(LARGEST_PICTURE);
-                return body.read_to_vec().map_err(other);
+                return body.read_to_vec().map_err(lost);
             }
             let to = answer.headers().get("location").and_then(|to| to.to_str().ok());
             at = to.unwrap_or_default().to_string();
@@ -323,5 +331,15 @@ mod tests {
             fault("gh: Not Found (HTTP 404)"),
             Fault::Other("gh: Not Found (HTTP 404)".into())
         );
+    }
+
+    #[test]
+    fn a_picture_without_a_connection_is_not_a_missing_one() {
+        assert_eq!(lost(ureq::Error::HostNotFound), Fault::Offline);
+        assert_eq!(
+            lost(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()),
+            Fault::Offline
+        );
+        assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
     }
 }

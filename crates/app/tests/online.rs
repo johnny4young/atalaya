@@ -176,9 +176,15 @@ fn main() {
     s.capture("22-code");
     assert!(s.shows("Copiar código y abrir GitHub"));
 
-    // Inside: the repos in use are on the board and the list is open to change them.
-    world.lock().unwrap().fault = None;
+    // A session GitHub turns down from the start asks to log in again.
+    (world.lock().unwrap().fault, world.lock().unwrap().down) = (None, Some(Fault::LoggedOut));
     s.after(3100);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"), "a turned down session has a way in");
+
+    // Inside: the repos in use are on the board and the list is open to change them.
+    world.lock().unwrap().down = None;
+    s.click("Entrar con GitHub");
     s.load();
     s.capture("23-welcome");
     assert!(s.is_on("ana/faro") && s.is_on("ana/brisa") && !s.is_on("ana/viejo"));

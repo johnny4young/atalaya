@@ -194,6 +194,31 @@ fn a_forced_push_reads_the_history_again() {
 }
 
 #[test]
+fn a_history_cut_halfway_is_read_whole_the_next_time() {
+    let (mut fake, _) = first();
+    let page = |at: i64, more: bool| {
+        json!({"repository": {"defaultBranchRef": {"target": {"history": {
+            "pageInfo": {"hasNextPage": more, "endCursor": "p2"},
+            "nodes": [{"oid": format!("{at}"), "messageHeadline": "feat: one", "committedDate": iso(at), "author": {"name": "Me", "user": null}}],
+        }}}}})
+    };
+    // Ahead of the first page, whose question it also holds.
+    fake.answers.insert(0, ("after:\"p2\"", Err(Fault::Offline)));
+    let fake = fake.says("history(", page(NOW - 40_000, true));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    let from = |fake: &Fake| {
+        let first = fake.asked().into_iter().find(|q| q.contains("history(")).unwrap();
+        first.split("since:").nth(1).unwrap()[..22].to_string()
+    };
+    assert_eq!(refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap().failed.len(), 1);
+    let cut = from(&fake);
+    let fake = fake.says("after:\"p2\"", page(NOW - 30 * 86_400, false));
+    assert!(refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap().failed.is_empty());
+    assert_eq!(from(&fake), cut, "the older half is asked for again");
+}
+
+#[test]
 fn a_pr_that_left_without_a_trace_leaves_the_board() {
     let (fake, mut saved) = first();
     let fake = fake

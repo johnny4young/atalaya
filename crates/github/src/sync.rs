@@ -411,25 +411,27 @@ impl Reader<'_> {
         // Without a known head, an adopted board still knows its last two weeks are missing some.
         let known = repo.items.iter().filter(|i| i.kind == Kind::Commit).map(|i| i.touched).max();
         let from = known.map_or(self.since, |t| (t - 14 * DAY).max(self.since));
-        let rewritten = !mark.head.is_empty();
-        if rewritten {
-            repo.items.retain(|i| i.kind != Kind::Commit || i.touched < from);
-        }
-        let name = repo.name.clone();
         let field = format!(
             "defaultBranchRef{{target{{... on Commit{{history(first:100,since:\"{}\"AFTER)",
             iso(from)
         );
         let fields = "pageInfo{hasNextPage endCursor} nodes{oid messageHeadline committedDate author{name user{login}}}";
-        self.pages(&name, &field, fields, |c| {
+        let mut new = vec![];
+        self.pages(&repo.name, &field, fields, |c| {
             let by = match text(c, "/author/user/login") {
                 "" => text(c, "/author/name"),
                 login => login,
             };
             let at = when(c, "/committedDate").unwrap_or(self.now);
-            put(repo, commit(text(c, "/oid"), text(c, "/messageHeadline"), at, by, self.me));
+            new.push(commit(text(c, "/oid"), text(c, "/messageHeadline"), at, by, self.me));
             true
-        })
+        })?;
+        // Only when all of it came: the next try starts from the latest commit it finds.
+        if !mark.head.is_empty() {
+            repo.items.retain(|i| i.kind != Kind::Commit || i.touched < from);
+        }
+        new.into_iter().for_each(|c| put(repo, c));
+        Ok(())
     }
 
     fn releases(&self, repo: &mut Repo) -> Result<(), Fault> {
