@@ -1,0 +1,5 @@
+# Real snapshots hold private titles: never commit them.
+/data/
+/target/
+/dist/
+.DS_Store

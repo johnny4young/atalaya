@@ -1,0 +1,69 @@
+use atalaya_core::*;
+use jiff::tz::TimeZone;
+use serde_json::json;
+
+const NOW: i64 = 1_797_979_578;
+
+fn repo(name: &str, items: serde_json::Value) -> Repo {
+    serde_json::from_value(json!({
+        "name": name, "main_failing": false, "release": "v1", "released_at": NOW - 1000, "ahead": 0,
+        "release_pending": false, "last_commit": NOW, "ready": [], "alerts_on": true, "alerts": [],
+        "batches": [], "items": items,
+    }))
+    .unwrap()
+}
+
+fn pr(id: &str, ci: &str, size: usize, files: &[&str]) -> serde_json::Value {
+    json!({"kind": "pr", "id": id, "title": id, "opened": NOW, "touched": NOW, "ci": ci, "size": size, "files": files})
+}
+
+fn clock() -> Clock {
+    Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC)
+}
+
+#[test]
+fn a_repo_without_signals_is_good() {
+    let r = repo("a", json!([pr("1", "success", 1, &["x.rs"])]));
+    assert_eq!(Level::of(&r.signals(&clock())), Level::Good);
+}
+
+#[test]
+fn a_cancelled_run_is_not_a_failure() {
+    let r = repo("a", json!([pr("1", "cancelled", 1, &[])]));
+    assert_eq!(r.failing_prs().count(), 0);
+}
+
+#[test]
+fn merge_order_puts_green_and_small_first() {
+    let r = repo(
+        "a",
+        json!([
+            pr("red", "failure", 1, &["x.rs"]),
+            pr("big", "success", 90, &["x.rs"]),
+            pr("small", "success", 5, &["x.rs"]),
+            pr("alone", "success", 1, &["y.rs"]),
+        ]),
+    );
+    let ids: Vec<_> = r.merge_order().iter().map(|p| p.0.id.as_str()).collect();
+    assert_eq!(ids, ["small", "big", "red"]);
+}
+
+#[test]
+fn shared_changelogs_and_lockfiles_do_not_clash() {
+    let files = ["CHANGELOG.md", "pnpm-lock.yaml", "docs/a.md"];
+    let r = repo("a", json!([pr("1", "success", 1, &files), pr("2", "success", 1, &files)]));
+    assert!(r.clashes().is_empty());
+}
+
+#[test]
+fn a_repo_climbs_when_it_breaks() {
+    let mut s = Space {
+        name: "s".into(),
+        owner: "s".into(),
+        repos: vec![repo("a", json!([])), repo("b", json!([pr("1", "success", 1, &[])]))],
+    };
+    let order = |s: &Space| s.order(Sort::Status, false, &clock(), 0);
+    assert_eq!(order(&s), [0, 1]);
+    s.repos[1].items[0].ci = Some(Ci::Failure);
+    assert_eq!(order(&s), [1, 0]);
+}

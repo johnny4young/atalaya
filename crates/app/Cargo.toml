@@ -1,0 +1,25 @@
+[package]
+name = "atalaya"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+atalaya-core = { path = "../core" }
+gpui-kit = "1.1"
+serde_json = "1"
+anyhow = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Draws real pixels off screen, so it needs the main thread and its own harness.
+[[test]]
+name = "render"
+harness = false
+
+[[bench]]
+name = "frames"
+harness = false
