@@ -27,7 +27,7 @@ Atalaya, Spanish for *watchtower*, puts them all in one window. You open it, loo
 | What is broken right now? | **Status** puts first what fails, then what needs a look, and says why |
 | Which PRs can I merge, and in what order? | Each PR with its CI and conflicts, and a suggested order for those that share files |
 | What happened while I was away? | Everything since your last visit, today, this week, this month or the ones before |
-| Is it time for a release? | The commits waiting since the last one. Amber means it is taking longer than usual in that project |
+| Is it time for a release? | The commits waiting since the last one. Amber means there are features or fixes to release, once the usual time of that project went by |
 | Who else is working with me? | What others did in your repositories, and what you did in theirs |
 
 Every number, icon and column explains itself when you rest the pointer on it.
