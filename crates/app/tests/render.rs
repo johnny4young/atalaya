@@ -22,6 +22,12 @@ fn main() {
     s.capture("33-status-explained");
     s.point("huerto: Sin avisos");
     s.capture("34-no-warnings-explained");
+    for (n, title) in
+        ["Estado", "PRs", "Issues", "Sin publicar", "Último commit"].iter().enumerate()
+    {
+        s.point(&format!("Ordenar por {title}"));
+        s.capture(&format!("{}-title-explained", 35 + n));
+    }
 
     s.click("almacen: 2 CI falló");
     s.settle();

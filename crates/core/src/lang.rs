@@ -108,6 +108,33 @@ words! {
     also_in_issues: "Also counted in Issues", "También cuentan en Issues";
     no_releases: "No releases yet", "Aún no hay releases";
     release_due: "It usually gets a release sooner", "Suele publicarse más seguido";
+    // Explanations of a column
+    about_project: "Click a name to see its history", "Haz clic en un nombre para ver su histórico";
+    about_status: "What needs a look, the most urgent first",
+        "Lo que hay que mirar, primero lo más urgente";
+    status_bad: "main or a PR is failing", "main o un PR está fallando";
+    status_attention:
+        "Security alerts, PRs that change the same files, a release later than usual, issues over 30 days, or 14 days without commits",
+        "Alertas de seguridad, PRs que cambian los mismos archivos, un release más tarde de lo usual, issues de +30 días o 14 días sin commits";
+    status_good: "None of that. There can still be open issues",
+        "Nada de lo anterior. Puede haber issues abiertos";
+    about_prs: "Open pull requests", "Pull requests abiertos";
+    closed_has_merged: "Closed includes merged", "Cerrados incluye los mergeados";
+    no_checks: "No checks", "Sin CI";
+    about_issues: "Open issues, bugs included", "Issues abiertos, con los bugs incluidos";
+    old_is_warning: "Over 30 days they become a warning", "Con más de 30 días pasan a ser aviso";
+    about_bugs: "Open issues with the bug label", "Issues abiertos con la etiqueta bug";
+    about_commits: "Commits in the main branch", "Commits en la rama principal";
+    about_merged: "Merged PRs", "PRs mergeados";
+    also_closed: "They also count as closed in PRs", "También cuentan como cerrados en PRs";
+    about_unreleased: "Commits in the main branch after the latest release",
+        "Commits en la rama principal después del último release";
+    amber_release: "Amber: it is taking longer than usual, and there are feat or fix commits",
+        "Ámbar: tarda más de lo usual y hay commits feat o fix";
+    dash_release: "–: no releases yet", "–: aún no hay releases";
+    about_last_commit: "Time since the last commit in the main branch",
+        "Tiempo desde el último commit en la rama principal";
+    asleep_is_warning: "Over 14 days it becomes a warning", "Con más de 14 días pasa a ser aviso";
     // Panel
     close: "Close", "Cerrar";
     nothing_here: "Nothing here", "Nada por aquí";
@@ -271,6 +298,12 @@ impl Lang {
         }
     }
 
+    /// What the small numbers of a column mean.
+    pub fn moves(self, closes: bool) -> String {
+        let new = format!("+ {}", self.opened_in_period());
+        if closes { format!("{new}, − {}", self.closed_in_it()) } else { new }
+    }
+
     pub(crate) fn since_moment(self, moment: &str) -> String {
         match self {
             Lang::En => format!("Since {moment}"),
@@ -359,14 +392,19 @@ impl Lang {
             Kind::Issue => ("Open issue", "Issue abierto"),
             Kind::Pr if item.merged => ("Merged PR", "PR mergeado"),
             Kind::Pr if item.closed.is_some() => ("Closed PR", "PR cerrado"),
-            Kind::Pr => match item.ci {
-                Some(Ci::Failure) => ("CI failed", "CI falló"),
-                _ if item.conflict => ("Conflicts with main", "Conflicto con main"),
-                Some(Ci::Pending) => ("CI running", "CI corriendo"),
-                Some(Ci::Cancelled) => ("CI cancelled", "CI cancelado"),
-                Some(Ci::Success) => ("CI passed", "CI en verde"),
-                None => ("Open PR", "PR abierto"),
-            },
+            Kind::Pr => return self.standing_of(item.ci, item.conflict),
+        };
+        if self == Lang::En { en } else { es }
+    }
+
+    pub fn standing_of(self, ci: Option<Ci>, conflict: bool) -> &'static str {
+        let (en, es) = match ci {
+            Some(Ci::Failure) => ("CI failed", "CI falló"),
+            _ if conflict => ("Conflicts with main", "Conflicto con main"),
+            Some(Ci::Pending) => ("CI running", "CI corriendo"),
+            Some(Ci::Cancelled) => ("CI cancelled", "CI cancelado"),
+            Some(Ci::Success) => ("CI passed", "CI en verde"),
+            None => ("Open PR", "PR abierto"),
         };
         if self == Lang::En { en } else { es }
     }

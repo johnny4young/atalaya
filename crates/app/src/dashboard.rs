@@ -734,6 +734,7 @@ impl Dashboard {
             titles.into_iter().enumerate().map(|(i, (sort, title))| {
                 let on = self.sort == sort;
                 let arrow = if self.reversed { Icon::Up } else { Icon::Down };
+                let dashboard = cx.entity().downgrade();
                 div()
                     .absolute()
                     .top(px(4.))
@@ -758,6 +759,12 @@ impl Dashboard {
                             .hover(|d| d.text_color(p.ink))
                             .child(if sort == Sort::LastCommit { lang.last() } else { title })
                             .when(on, |d| d.child(arrow.draw(14., p.ink)))
+                            .tooltip_show_delay(HELP_AFTER)
+                            .tooltip(move |window, cx| {
+                                help_card(&dashboard, window, cx, |d| {
+                                    help::title(sort, d.since, &d.clock)
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.sort_by(sort, window, cx)
                             }))
