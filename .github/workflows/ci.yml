@@ -51,9 +51,10 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
         env:
-          CAPTURES: ${{ runner.temp }}/captures
+          # GPUI cannot draw off screen on Windows: there the tests run without pictures.
+          CAPTURES: ${{ runner.os != 'Windows' && format('{0}/captures', runner.temp) || '' }}
       - name: Keep the drawn windows
-        if: always()
+        if: always() && runner.os != 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: captures-${{ matrix.system }}
