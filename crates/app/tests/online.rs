@@ -236,7 +236,7 @@ fn main() {
     s.click("taller/taller-api");
     s.settle();
     assert!(s.is_on("taller/taller-api"));
-    s.press("cmd-a");
+    s.press("secondary-a");
     s.write("vie");
     s.load();
     assert!(s.shows("ana/viejo") && !s.shows("ana/faro"));

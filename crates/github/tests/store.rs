@@ -4,7 +4,7 @@ use atalaya_github::{Home, Own, Pick, Saved, Settings, picture_file};
 use std::{
     fs,
     io::{BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -221,7 +221,7 @@ fn settings_that_cannot_be_read_are_kept_and_the_repos_stay() {
 #[cfg(unix)]
 #[test]
 fn only_the_user_can_read_it() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, path::Path};
     fn open_to_others(path: &Path) -> Vec<PathBuf> {
         let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let right = if path.is_dir() { 0o700 } else { 0o600 };
