@@ -11,7 +11,9 @@ out="dist/release"
 rm -rf "$out"
 mkdir -p "$out"
 # The licenses of what the binary carries, which have to travel with it.
-cargo about generate --locked --fail packaging/licenses.hbs -o dist/THIRD-PARTY.html
+cargo about generate --locked --fail packaging/licenses.hbs |
+  sed -e '/^LUCIDE/r crates/app/LICENSE-LUCIDE' -e '/^LUCIDE/d' > dist/THIRD-PARTY.html
+grep -q 'Lucide Icons and Contributors' dist/THIRD-PARTY.html || { echo "no Lucide license" >&2; exit 1; }
 
 target="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
 
@@ -51,10 +53,12 @@ case "$(uname -s)" in
     linked="$(cd dist && dpkg-shlibdeps -O linux/usr/bin/atalaya | sed -n 's/^shlibs:Depends=//p')"
     [ -n "$linked" ] || { echo "no libraries found for the .deb" >&2; exit 1; }
     arch="$(dpkg --print-architecture)"
+    # With a hyphen, Debian takes 0.1.0-rc.1 for newer than 0.1.0.
+    debian="$(echo "$version" | tr - '~')"
     mkdir -p "$root/DEBIAN"
     cat > "$root/DEBIAN/control" <<C
 Package: atalaya
-Version: $version
+Version: $debian
 Architecture: $arch
 Maintainer: johnny4young <johnny4young@users.noreply.github.com>
 Section: devel
