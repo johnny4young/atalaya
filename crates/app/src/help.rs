@@ -72,21 +72,33 @@ pub fn title(sort: Sort, since: Since, clock: &Clock) -> Help {
         ),
         Sort::Column(column) => {
             let notes = match column {
-                Column::Prs => vec![
-                    say(lang.about_prs()),
-                    moves(true),
-                    quiet(lang.closed_has_merged().into()),
-                    sign(Icon::Bad, Tone::Bad, lang.standing_of(Some(Ci::Failure), false)),
-                    sign(Icon::Running, Tone::Running, lang.standing_of(Some(Ci::Pending), false)),
-                    sign(Icon::Conflict, Tone::Attention, lang.standing_of(None, true)),
-                    sign(
-                        Icon::Cancelled,
-                        Tone::Muted,
-                        lang.standing_of(Some(Ci::Cancelled), false),
-                    ),
-                    sign(Icon::PrOpen, Tone::Muted, lang.no_checks()),
-                    sign(Icon::Ok, Tone::Ok, lang.standing_of(Some(Ci::Success), false)),
-                ],
+                Column::Prs => {
+                    let mut notes = vec![
+                        say(lang.about_prs()),
+                        moves(true),
+                        quiet(lang.closed_has_merged().into()),
+                    ];
+                    // In the order of `frame::STATES`.
+                    notes.extend(
+                        [
+                            (Some(Ci::Failure), false),
+                            (Some(Ci::Pending), false),
+                            (None, true),
+                            (Some(Ci::Cancelled), false),
+                            (None, false),
+                            (Some(Ci::Success), false),
+                        ]
+                        .map(|(ci, conflict)| {
+                            let (icon, tone) = Icon::of_pr(ci, conflict);
+                            let text = match (ci, conflict) {
+                                (None, false) => lang.no_checks(),
+                                _ => lang.standing_of(ci, conflict),
+                            };
+                            sign(icon, tone, text)
+                        }),
+                    );
+                    notes
+                }
                 Column::Issues => {
                     vec![say(lang.about_issues()), moves(true), warn(lang.old_is_warning())]
                 }
@@ -483,6 +495,8 @@ mod tests {
         }
         let issues = say(Some(title(Sort::Column(Column::Issues), Since::ThisWeek, &clock)));
         assert_eq!(issues[2], "This week: + new, − closed");
+        let status = say(Some(title(Sort::Status, Since::ThisWeek, &clock)));
+        assert!(status.contains(&"Not read yet".into()), "{status:?}");
     }
 
     #[test]

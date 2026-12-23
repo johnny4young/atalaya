@@ -89,14 +89,19 @@ impl Icon {
             Kind::Issue => (Icon::IssueOpen, Tone::Muted),
             Kind::Pr if item.merged => (Icon::PrMerged, Tone::Muted),
             Kind::Pr if item.closed.is_some() => (Icon::PrClosed, Tone::Muted),
-            Kind::Pr => match item.ci {
-                Some(Ci::Failure) => (Icon::Bad, Tone::Bad),
-                _ if item.conflict => (Icon::Conflict, Tone::Attention),
-                Some(Ci::Pending) => (Icon::Running, Tone::Running),
-                Some(Ci::Cancelled) => (Icon::Cancelled, Tone::Muted),
-                Some(Ci::Success) => (Icon::Ok, Tone::Ok),
-                None => (Icon::PrOpen, Tone::Muted),
-            },
+            Kind::Pr => Icon::of_pr(item.ci, item.conflict),
+        }
+    }
+
+    /// The state of an open PR.
+    pub fn of_pr(ci: Option<Ci>, conflict: bool) -> (Icon, Tone) {
+        match ci {
+            Some(Ci::Failure) => (Icon::Bad, Tone::Bad),
+            _ if conflict => (Icon::Conflict, Tone::Attention),
+            Some(Ci::Pending) => (Icon::Running, Tone::Running),
+            Some(Ci::Cancelled) => (Icon::Cancelled, Tone::Muted),
+            Some(Ci::Success) => (Icon::Ok, Tone::Ok),
+            None => (Icon::PrOpen, Tone::Muted),
         }
     }
 }

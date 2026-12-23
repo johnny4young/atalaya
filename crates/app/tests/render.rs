@@ -26,6 +26,7 @@ fn main() {
         ["Estado", "PRs", "Issues", "Sin publicar", "Último commit"].iter().enumerate()
     {
         s.point(&format!("Ordenar por {title}"));
+        assert!(s.explains(title), "{title} explains itself");
         s.capture(&format!("{}-title-explained", 35 + n));
     }
 

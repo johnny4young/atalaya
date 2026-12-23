@@ -119,8 +119,8 @@ words! {
     status_attention:
         "Security alerts, PRs that change the same files, features or fixes to release, issues over 30 days, or 14 days without commits",
         "Alertas de seguridad, PRs que cambian los mismos archivos, features o fixes por publicar, issues de +30 días o 14 días sin commits";
-    status_good: "None of that. There can still be open issues",
-        "Nada de lo anterior. Puede haber issues abiertos";
+    status_good: "No warnings. There can still be open issues",
+        "Sin avisos. Puede haber issues abiertos";
     about_prs: "Open pull requests", "Pull requests abiertos";
     closed_has_merged: "Closed includes merged", "Cerrados incluye los mergeados";
     no_checks: "No checks", "Sin CI";

@@ -227,6 +227,13 @@ impl Screen {
         self.with(|window, _| window.try_find_by_label(label).is_some())
     }
 
+    /// The card over a column title, which is named after it.
+    pub fn explains(&mut self, title: &str) -> bool {
+        self.with(|window, _| {
+            window.find_all_by_role(Role::Tooltip).iter().any(|e| e.label() == Some(title))
+        })
+    }
+
     pub fn simulate(&mut self, step: usize) {
         let view = self.view.clone();
         self.with(|window, cx| view.update(cx, |d, cx| d.simulate(step, window, cx)));
