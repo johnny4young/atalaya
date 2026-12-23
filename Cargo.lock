@@ -590,6 +590,7 @@ name = "atalaya"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-lock",
  "atalaya-core",
  "atalaya-github",
  "futures",

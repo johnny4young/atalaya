@@ -174,18 +174,36 @@ fn sources(html: &str, out: &mut HashMap<String, String>) {
         };
         let canonical = value("data-canonical-src");
         let Some(at) = value(" src").or_else(|| value("src")) else { continue };
-        let host = at.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or("");
-        if host != "github.com" && !host.ends_with(".githubusercontent.com") {
-            continue;
-        }
+        let Some(host) = picture_host(&at) else { continue };
         let file = at.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
         // `123-<uuid>.png`, where the text only says `.../assets/<uuid>`.
-        if let Some(id) = stem.get(stem.len().saturating_sub(36)..).filter(|id| id.len() == 36) {
-            out.insert(id.into(), at.clone());
+        // Only GitHub names those files; elsewhere a comment could take the place of a picture.
+        if host == "private-user-images.githubusercontent.com"
+            && let Some(id) = stem.get(stem.len().saturating_sub(36)..).filter(|id| is_uuid(id))
+        {
+            out.entry(id.into()).or_insert_with(|| at.clone());
         }
-        out.insert(canonical.unwrap_or_else(|| at.clone()), at);
+        out.entry(canonical.unwrap_or_else(|| at.clone())).or_insert(at);
     }
+}
+
+fn is_uuid(id: &str) -> bool {
+    let part = |(n, c): (usize, char)| match n {
+        8 | 13 | 18 | 23 => c == '-',
+        _ => c.is_ascii_hexdigit(),
+    };
+    id.len() == 36 && id.chars().enumerate().all(part)
+}
+
+/// The host of a picture GitHub serves; none for any other address.
+pub(crate) fn picture_host(url: &str) -> Option<String> {
+    let uri: ureq::http::Uri = url.parse().ok()?;
+    let host = uri.host()?.to_ascii_lowercase();
+    // Without a user or a port, what is compared is all there is.
+    let plain = uri.authority()?.as_str().eq_ignore_ascii_case(&host);
+    let ours = host == "github.com" || host.ends_with(".githubusercontent.com");
+    (uri.scheme_str() == Some("https") && plain && ours).then_some(host)
 }
 
 /// Where to read a picture of a text, given what `fetch` found.
@@ -224,6 +242,44 @@ mod tests {
             "https://camo.githubusercontent.com/f/6"
         );
         assert_eq!(at("https://evil.example/p.png"), None);
+    }
+
+    #[test]
+    fn a_comment_cannot_take_the_place_of_a_picture() {
+        let id = "0b1c2d3e-0000-4000-8000-123456789abc";
+        let theirs = format!(
+            r#"<img src="https://raw.githubusercontent.com/x/y/{id}.png">
+            <img src="https://private-user-images.githubusercontent.com/9/9-{id}.png?jwt=late">"#
+        );
+        let ours = format!(
+            r#"<img src="https://private-user-images.githubusercontent.com/1/2-{id}.png?jwt=ours">"#
+        );
+        let mut found = HashMap::new();
+        sources(&ours, &mut found);
+        sources(&theirs, &mut found);
+        assert!(found[id].ends_with("jwt=ours"));
+        let mut alone = HashMap::new();
+        sources(&theirs[..theirs.find('\n').unwrap()], &mut alone);
+        assert_eq!(alone.get(id), None);
+    }
+
+    #[test]
+    fn pictures_only_come_from_github() {
+        for good in ["https://github.com/a.png", "https://camo.githubusercontent.com/f/6?x=1"] {
+            assert!(picture_host(good).is_some(), "{good}");
+        }
+        for bad in [
+            "http://github.com/a.png",
+            "https://evil.example?.githubusercontent.com/a.png",
+            "https://evil.example#.githubusercontent.com/a.png",
+            "https://evil.example\\.githubusercontent.com/a.png",
+            "https://github.com@evil.example/a.png",
+            "https://x@camo.githubusercontent.com/a.png",
+            "https://camo.githubusercontent.com:8443/a.png",
+            "https://githubusercontent.com.evil.example/a.png",
+        ] {
+            assert_eq!(picture_host(bad), None, "{bad}");
+        }
     }
 
     #[test]

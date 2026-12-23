@@ -1,3 +1,4 @@
+use crate::text::picture_host;
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -10,6 +11,7 @@ use std::{
 
 const AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(90);
+const HOPS: usize = 4;
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -193,13 +195,27 @@ impl Source for Gh {
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
+            .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(40)))
             .user_agent("atalaya")
             .build()
             .into();
         let other = |e: ureq::Error| Fault::Other(e.to_string());
-        let mut answer = agent.get(url).call().map_err(other)?;
-        answer.body_mut().with_config().limit(LARGEST_PICTURE).read_to_vec().map_err(other)
+        let mut at = url.to_string();
+        // By hand, so no step leaves GitHub.
+        for _ in 0..HOPS {
+            if picture_host(&at).is_none() {
+                break;
+            }
+            let mut answer = agent.get(&at).call().map_err(other)?;
+            if !answer.status().is_redirection() {
+                let body = answer.body_mut().with_config().limit(LARGEST_PICTURE);
+                return body.read_to_vec().map_err(other);
+            }
+            let to = answer.headers().get("location").and_then(|to| to.to_str().ok());
+            at = to.unwrap_or_default().to_string();
+        }
+        Err(Fault::Other("the picture is not in GitHub".into()))
     }
 }
 

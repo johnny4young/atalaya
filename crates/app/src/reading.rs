@@ -1,7 +1,7 @@
 use crate::{
     dashboard::{Dashboard, Selected, ease},
     icons::Icon,
-    library::{Picture, Pictures, decode},
+    library::{DECODING, Picture, Pictures, decode},
     online::{Access, now},
     palette::{Palette, Tone},
 };
@@ -218,7 +218,10 @@ impl Dashboard {
         }
         pictures.set(&url, Picture::Loading);
         cx.spawn(async move |this, cx| {
-            let ready = cx.background_spawn(async move { decode(&library, &file, false) });
+            let ready = cx.background_spawn(async move {
+                let _turn = DECODING.acquire().await;
+                decode(&library, &file, false)
+            });
             pictures.set(&url, ready.await.unwrap_or(Picture::Missing));
             this.update(cx, |_, cx| cx.notify()).ok();
         })
