@@ -52,6 +52,11 @@ impl Repo {
         self.open_prs().filter(|p| p.ci == Some(Ci::Failure))
     }
 
+    /// Nobody can tell whether it has alerts.
+    pub fn hides_alerts(&self) -> bool {
+        self.alerts_hidden && self.alerts.is_empty() && !self.unread
+    }
+
     pub fn old_issues(&self, clock: &Clock) -> Vec<&Item> {
         let mut old: Vec<_> = self
             .items

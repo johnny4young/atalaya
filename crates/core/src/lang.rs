@@ -103,12 +103,13 @@ words! {
     no_old_issues: "no issues over 30 days", "sin issues de +30 días";
     no_alerts: "no security alerts", "sin alertas de seguridad";
     security_off: "Security alerts are off", "Alertas de seguridad apagadas";
-    alerts_hidden: "No permission to see security alerts",
-        "Sin permiso para ver alertas de seguridad";
+    alerts_hidden: "Security alerts not visible", "Alertas de seguridad no visibles";
+    not_read: "Not read yet", "Aún sin leer";
     not_checked: "not checked", "no se revisan";
     no_changes: "no changes", "sin cambios";
     also_in_issues: "Also counted in Issues", "También cuentan en Issues";
     no_releases: "No releases yet", "Aún no hay releases";
+    worth_releasing: "With features or fixes to release", "Con features o fixes por publicar";
     release_due: "It usually gets a release sooner", "Suele publicarse más seguido";
     // Explanations of a column
     about_project: "Click a name to see its history", "Haz clic en un nombre para ver su histórico";
@@ -116,8 +117,8 @@ words! {
         "Lo que hay que mirar, primero lo más urgente";
     status_bad: "main or a PR is failing", "main o un PR está fallando";
     status_attention:
-        "Security alerts, PRs that change the same files, a release later than usual, issues over 30 days, or 14 days without commits",
-        "Alertas de seguridad, PRs que cambian los mismos archivos, un release más tarde de lo usual, issues de +30 días o 14 días sin commits";
+        "Security alerts, PRs that change the same files, features or fixes to release, issues over 30 days, or 14 days without commits",
+        "Alertas de seguridad, PRs que cambian los mismos archivos, features o fixes por publicar, issues de +30 días o 14 días sin commits";
     status_good: "None of that. There can still be open issues",
         "Nada de lo anterior. Puede haber issues abiertos";
     about_prs: "Open pull requests", "Pull requests abiertos";
@@ -131,9 +132,9 @@ words! {
     also_closed: "They also count as closed in PRs", "También cuentan como cerrados en PRs";
     about_unreleased: "Commits in the main branch after the latest release",
         "Commits en la rama principal después del último release";
-    amber_release: "Amber: it is taking longer than usual, and there are feat or fix commits",
-        "Ámbar: tarda más de lo usual y hay commits feat o fix";
-    dash_release: "–: no releases yet", "–: aún no hay releases";
+    amber_release: "Features or fixes to release, once the usual time of the project went by, if it is known",
+        "Features o fixes por publicar, pasado el tiempo usual del proyecto, si se conoce";
+    dash_release: "–: no release known", "–: ningún release conocido";
     about_last_commit: "Time since the last commit in the main branch",
         "Tiempo desde el último commit en la rama principal";
     asleep_is_warning: "Over 14 days it becomes a warning", "Con más de 14 días pasa a ser aviso";

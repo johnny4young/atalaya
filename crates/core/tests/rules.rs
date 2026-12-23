@@ -97,6 +97,52 @@ fn periods_follow_the_calendar_and_do_not_overlap() {
 }
 
 #[test]
+fn a_date_of_another_year_says_which() {
+    let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second();
+    let now = at("2027-01-01T12:00:00Z");
+    let clock = Clock::new(now, at("2026-12-30T09:05:00Z"), TimeZone::UTC, Lang::En);
+    assert_eq!(clock.day(at("2023-12-03T12:00:00Z")), "Sun Dec 3 2023");
+    assert_eq!(clock.since_visit(), "Since Wed Dec 30 2026 09:05");
+    assert_eq!(clock.day(now - 86_400), "Yesterday, Thu Dec 31");
+    assert_eq!(clock.day(at("2027-01-05T12:00:00Z")), "Tue Jan 5");
+}
+
+#[test]
+fn the_panel_does_not_deny_the_warning_of_the_row() {
+    let say = |repo: Repo| -> Vec<String> {
+        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+        let view = View::Status;
+        let all = lines(&space, Some("a"), view, Since::LastVisit, &clock(), &Default::default());
+        let text = |line| match line {
+            Line::Note(text) => text,
+            other => panic!("{other:?}"),
+        };
+        all.into_iter().map(text).collect()
+    };
+    let calm = Repo { alerts_hidden: false, ..repo("a", json!([])) };
+    let failing = Repo { main_failing: true, release_pending: true, ahead: 2, ..calm.clone() };
+    assert_eq!(say(calm.clone()), ["Sin avisos"]);
+    assert_eq!(say(failing), ["Main está fallando", "2 sin publicar"]);
+    assert_eq!(say(Repo { alerts_hidden: true, ..calm }), ["Alertas de seguridad no visibles"]);
+    assert_eq!(say(Repo::empty("a")), ["Aún sin leer"]);
+}
+
+#[test]
+fn a_board_from_before_does_not_say_there_are_no_alerts() {
+    assert!(repo("a", json!([])).hides_alerts());
+}
+
+#[test]
+fn the_usual_time_between_releases_needs_three() {
+    let release = |days: i64| {
+        let at = NOW - days * 86_400;
+        json!({"kind": "release", "id": days.to_string(), "title": "v", "opened": at, "touched": at})
+    };
+    assert_eq!(repo("a", json!([release(1), release(9)])).usual_days(), None);
+    assert_eq!(repo("a", json!([release(1), release(9), release(19)])).usual_days(), Some(10));
+}
+
+#[test]
 fn the_last_visit_says_its_day() {
     let at = |hours: i64, lang| {
         Clock::new(NOW, NOW - hours * 3600, TimeZone::UTC, lang).named(Since::LastVisit)

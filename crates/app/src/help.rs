@@ -62,6 +62,7 @@ pub fn title(sort: Sort, since: Since, clock: &Clock) -> Help {
                 warn(lang.status_attention()),
                 sign(Icon::Running, Tone::Running, lang.ci_running()),
                 sign(Icon::Ok, Tone::Ok, lang.status_good()),
+                sign(Icon::Cancelled, Tone::Muted, lang.not_read()),
             ];
             (lang.status(), notes)
         }
@@ -167,7 +168,10 @@ impl<'a> Teller<'a> {
         let mut notes = vec![];
         if self.all {
             for level in [Level::Bad, Level::Attention, Level::Good] {
-                let of = |r: &&&Repo| Level::of(&r.signals(self.clock)) == level;
+                let of = |r: &&&Repo| {
+                    Level::of(&r.signals(self.clock)) == level
+                        && !(level == Level::Good && r.unread)
+                };
                 let names: Vec<_> = self.repos.iter().filter(of).map(|r| r.name.clone()).collect();
                 let what = match (level, names.len()) {
                     (_, 0) => continue,
@@ -191,7 +195,10 @@ impl<'a> Teller<'a> {
                 let mark = Some((Icon::Running, Tone::Running));
                 notes.push(Note { mark, text: lang.ci_running().into(), quiet: false });
             }
-            if self.repos[0].signals(self.clock).is_empty() {
+            if self.repos[0].unread {
+                let mark = Some((Icon::Cancelled, Tone::Muted));
+                notes.push(Note { mark, text: lang.not_read().into(), quiet: false });
+            } else if self.repos[0].signals(self.clock).is_empty() {
                 notes.push(Note {
                     mark: Some(mark(Level::Good)),
                     text: self.checked(),
@@ -205,8 +212,11 @@ impl<'a> Teller<'a> {
             self.repos.iter().filter(|r| unread(r)).map(|r| r.name.clone()).collect()
         };
         let off = named(|r| !r.alerts_on && !r.alerts_hidden);
-        let hidden = named(|r| r.alerts_hidden);
-        for (names, what) in [(off, lang.security_off()), (hidden, lang.alerts_hidden())] {
+        let hidden = named(Repo::hides_alerts);
+        let unread = if self.all { named(|r| r.unread) } else { vec![] };
+        for (names, what) in
+            [(unread, lang.not_read()), (off, lang.security_off()), (hidden, lang.alerts_hidden())]
+        {
             if names.is_empty() {
                 continue;
             }
@@ -251,6 +261,9 @@ impl<'a> Teller<'a> {
 
     fn column(&self, column: Column) -> Help {
         let lang = self.clock.lang;
+        if !self.all && self.repos[0].unread {
+            return Help { title: lang.not_read().into(), notes: vec![] };
+        }
         let period = self.clock.period(self.since);
         let sum = |f: &dyn Fn(&Repo) -> usize| self.repos.iter().map(|r| f(r)).sum::<usize>();
         let count = sum(&|r| r.count(column, period));
@@ -321,7 +334,9 @@ impl<'a> Teller<'a> {
                     notes.push(plain(lang.latest_release(version, &day)));
                     if repo.release_pending {
                         let mark = Some((Icon::Attention, Tone::Attention));
-                        notes.push(Note { mark, text: lang.release_due().into(), quiet: false });
+                        let known = repo.usual_days().is_some();
+                        let text = if known { lang.release_due() } else { lang.worth_releasing() };
+                        notes.push(Note { mark, text: text.into(), quiet: false });
                     }
                 }
                 lang.commits_unreleased(count)
@@ -394,7 +409,7 @@ impl Help {
 mod tests {
     use super::{Help, Since, Sort, View, cell, state, title};
     use crate::icons::Icon;
-    use atalaya_core::{Clock, Column, Lang, Snapshot};
+    use atalaya_core::{Clock, Column, Item, Kind, Lang, Repo, Snapshot};
 
     fn board(lang: Lang) -> (Snapshot, Clock) {
         let text = include_str!("../../../fixtures/board.json");
@@ -443,7 +458,7 @@ mod tests {
         let huerto = board.spaces[0].repos.iter().position(|r| r.name == "huerto").unwrap();
         board.spaces[0].repos[huerto].alerts_hidden = true;
         let checked = "No failing checks, no overlapping PRs, no issues over 30 days";
-        let unseen = "No permission to see security alerts: not checked";
+        let unseen = "Security alerts not visible: not checked";
         let status = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
         let reader = status(Some("huerto"));
         assert_eq!((reader[1].as_str(), reader.last().unwrap().as_str()), (checked, unseen));
@@ -468,6 +483,37 @@ mod tests {
         }
         let issues = say(Some(title(Sort::Column(Column::Issues), Since::ThisWeek, &clock)));
         assert_eq!(issues[2], "This week: + new, − closed");
+    }
+
+    #[test]
+    fn a_repo_still_not_read_is_not_said_to_be_checked() {
+        let (mut board, clock) = board(Lang::En);
+        board.spaces[0].repos.insert(0, Repo::empty("nuevo"));
+        let of = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
+        assert_eq!(of(Some("nuevo")), ["nuevo", "Not read yet"]);
+        let ahead = View::Column(Column::Unreleased);
+        let ahead = cell(&board.spaces[0], Some("nuevo"), ahead, Since::Today, &clock);
+        assert_eq!(say(ahead), ["Not read yet"]);
+        let all = of(None);
+        assert!(all.contains(&"Not read yet: nuevo".into()), "{all:?}");
+        assert!(all.iter().all(|s| !s.contains("no warnings: nuevo")), "{all:?}");
+    }
+
+    #[test]
+    fn only_a_repo_with_a_rhythm_is_late() {
+        let (mut board, clock) = board(Lang::En);
+        let of = |board: &Snapshot| {
+            let view = View::Column(Column::Unreleased);
+            say(cell(&board.spaces[0], Some("cometa"), view, Since::Today, &clock)).pop().unwrap()
+        };
+        assert_eq!(of(&board), "With features or fixes to release");
+        let cometa = board.spaces[0].repos.iter_mut().find(|r| r.name == "cometa").unwrap();
+        let last = cometa.items.iter().find(|i| i.kind == Kind::Release).unwrap().clone();
+        for days in [7, 14] {
+            let touched = last.touched - days * 86_400;
+            cometa.items.push(Item { id: format!("{days}"), touched, ..last.clone() });
+        }
+        assert_eq!(of(&board), "It usually gets a release sooner");
     }
 
     #[test]
