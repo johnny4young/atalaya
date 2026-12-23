@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds dist/Atalaya.app for this Mac. Usage: scripts/bundle.sh [board.json]
 # A board given here is what the app shows the first time, before GitHub answers.
-# With UNIVERSAL=1 it runs on Apple Silicon and Intel. SIGN_IDENTITY signs it for others.
+# With UNIVERSAL=1 it runs on Apple Silicon and Intel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 data="${1:-}"
@@ -49,9 +49,5 @@ cat > "$app/Contents/Info.plist" <<P
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
-if [ -n "${SIGN_IDENTITY:-}" ]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app"
-else
-  codesign --force --sign - "$app"
-fi
+codesign --force --sign - "$app"
 echo "$app"
