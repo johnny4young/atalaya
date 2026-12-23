@@ -1,14 +1,18 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
 use atalaya_github::{Fault, Gh, Source, access, log_in};
-use std::{os::unix::fs::PermissionsExt, sync::Mutex};
+use std::{process::Command, sync::Mutex};
 
 fn gh(name: &str, script: &str) -> Gh {
     let folder = std::env::temp_dir().join(format!("atalaya-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("gh");
-    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Another program writes it: a file open here would also be open in what the other tests
+    // start meanwhile, and Linux does not run a file that someone can still write.
+    let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
+    let mut writer = Command::new("sh");
+    writer.args(["-c", write, "sh"]).arg(&file).arg(script);
+    assert!(writer.status().unwrap().success());
     Gh::at(file)
 }
 
