@@ -57,6 +57,8 @@ Download it from [Releases](https://github.com/johnny4young/atalaya/releases):
 | Debian or Ubuntu 22.04 or later | `atalaya_<version>_amd64.deb` or `arm64` |
 | Other Linux | `atalaya-<version>-linux-<processor>.tar.gz` |
 
+On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as in a virtual machine.
+
 You also need [GitHub CLI](https://cli.github.com). If it is missing, or has no session, the window guides you.
 
 While the packages are not signed, the system asks before opening them the first time. On macOS, open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
