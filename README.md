@@ -1,36 +1,78 @@
-# Atalaya
+<div align="center">
+  <img src="assets/icon.svg" width="112" alt="">
+  <h1>Atalaya</h1>
+  <p><strong>All your GitHub repositories on one board, and at a glance the one that needs you.</strong></p>
+  <p>
+    <a href="https://github.com/johnny4young/atalaya/actions/workflows/ci.yml"><img src="https://github.com/johnny4young/atalaya/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+    <a href="https://github.com/johnny4young/atalaya/releases"><img src="https://img.shields.io/github/v/release/johnny4young/atalaya?include_prereleases&label=release" alt="Latest release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  </p>
+</div>
 
-A native desktop board for all your GitHub repositories at once: open PRs with their CI, issues, bugs, commits, merged PRs, unreleased work and what changed since your last visit, today, this week, this month or the ones before. It also gathers what others did in your repositories and what you did in theirs. PRs and issues open right there, with their Markdown, comments, screenshots and diffs. Written in Rust with [GPUI Kit](https://crates.io/crates/gpui-kit), with no web view.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+  <img src="docs/images/board.png" alt="The board: nine projects with their status, PRs, issues, bugs, commits and unreleased work, and below, the PRs that fail">
+</picture>
 
-*Atalaya* is Spanish for watchtower.
+## Why
 
-> **Early stage.** It reads GitHub and changes nothing there.
+GitHub shows one repository at a time. With ten of them, knowing where you stand means opening ten pages, and what matters hides in between: a PR that has been red since yesterday, two PRs that change the same file, forty commits nobody released, a security alert in the project you do not look at.
 
-The interface is in English and Spanish. It starts in the language of your system.
+Atalaya, Spanish for *watchtower*, puts them all in one window. You open it, look for red and amber, and know where to go next.
 
-## Run it
+## What it answers
+
+| You ask | Where it is |
+|---|---|
+| What is broken right now? | **Status** puts first what fails, then what needs a look, and says why |
+| Which PRs can I merge, and in what order? | Each PR with its CI and conflicts, and a suggested order for those that share files |
+| What happened while I was away? | Everything since your last visit, today, this week, this month or the ones before |
+| Is it time for a release? | The commits waiting since the last one. Amber means there are features or fixes to release, once the usual time of that project went by, if it is known |
+| Who else is working with me? | PRs and issues from others in your repositories, and yours in public repositories of others |
+
+In the table, every column title, count and state icon explains itself when you rest the pointer on it.
+
+![The PRs column explained: what it counts, over which period, and what each icon means](docs/images/explained.png)
+
+PRs and issues open right there, with their text, screenshots, comments, diffs and the error of the check that failed. One click copies the content as Markdown, ready for an issue, a chat or an agent.
+
+![A PR open in the app: its text and tables on one side, screenshots, the failed check and the diff on the other](docs/images/reading.png)
+
+## Yours, and light
+
+- **It only reads.** Nothing changes on GitHub.
+- **It never sees your key.** Every question goes through [GitHub CLI](https://cli.github.com), with the session you already have. Pictures are downloaded from GitHub without it.
+- **What it reads stays on your computer.** There is no server and no telemetry.
+- **It is native.** Written in Rust and drawn by the graphics card with [GPUI Kit](https://crates.io/crates/gpui-kit), with no browser inside.
+- **It speaks English and Spanish**, in light and dark.
+
+## Install
+
+Download it from [Releases](https://github.com/johnny4young/atalaya/releases):
+
+| System | File |
+|---|---|
+| macOS, Apple Silicon or Intel | `Atalaya-<version>-macos.dmg` |
+| Windows 10 or 11 | `Atalaya-<version>-windows-x86_64-setup.exe`, or the `.zip` to run it without installing |
+| Debian 12 or later, Ubuntu 22.04 or later | `atalaya_<version>_amd64.deb` or `arm64` |
+| Other Linux with glibc 2.35 or later | `atalaya-<version>-linux-<processor>.tar.gz` |
+
+On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as in a virtual machine.
+
+You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, or has no session, the window guides you.
+
+While the packages are not signed, the system asks before opening them the first time. On macOS, open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
+
+To try it with an invented board, without a connection or an account:
 
 ```bash
-cargo run --release
-```
-
-It uses the session of [GitHub CLI](https://cli.github.com). Without `gh`, or without a session in it, the window guides you through both. Atalaya never sees nor stores your key: every question to GitHub goes through `gh`.
-
-The first time it takes your repos with recent work and opens the list to change them. The number of repos in the header opens it again, with every repo of yours and of your organizations, and says when you created a new one.
-
-It refreshes every minute while the window is in front, every five when it is not, and when you click the time in the header. One question tells which repos changed, and only those are read. With few requests left it waits for the limit to reset.
-
-What it knows lives in the folder your system gives to apps (`~/Library/Application Support/Atalaya` on macOS), or in `ATALAYA_HOME`, and on macOS and Linux only you can read it. Each `gh` account has its own board, repos, texts and pictures in `accounts/<name>`; theme, language and height are shared. A repo you take off the board takes its texts and pictures with it at the next refresh. `atalaya.log` keeps the errors, and the times the window stopped answering.
-
-Only one copy of Atalaya can be open with the same folder: a second one says so in the terminal and ends. A board given as a file is only read, so it can always be opened.
-
-To look at an invented board without a connection:
-
-```bash
+git clone https://github.com/johnny4young/atalaya && cd atalaya
 cargo run --release -- --demo fixtures/board.json
 ```
 
-`--demo` plays made-up events so you can see how the board reacts. On macOS, `scripts/bundle.sh` builds `dist/Atalaya.app`.
+## Use it
+
+The first time it takes your repositories with recent work and opens the list so you can change them. The number of repos in the header opens it again.
 
 | Key | On the board | Reading | In a screenshot |
 |---|---|---|---|
@@ -44,14 +86,29 @@ cargo run --release -- --demo fixtures/board.json
 
 Drag the border between the board and the panel to share the window between them; a double click resets it.
 
-## Layout
+<details>
+<summary><strong>How often it asks GitHub, and where it keeps things</strong></summary>
+
+It refreshes every minute while the window is in front, every five when it is not, and when you click the time in the header. One question tells which repos changed, and only those are read. With few requests left it waits for the limit to reset.
+
+What it knows lives in the folder your system gives to apps (`~/Library/Application Support/Atalaya` on macOS), or in `ATALAYA_HOME`, and on macOS and Linux only you can read it. Each `gh` account has its own board, repos, texts and pictures in `accounts/<name>`; theme, language and height are shared. A repo you take off the board takes its texts and pictures with it at the next refresh. `atalaya.log` keeps the errors, and the times the window stopped answering.
+
+Only one copy of Atalaya can be open with the same folder. A board given as a file is only read, so it can always be opened.
+
+</details>
+
+## Build it
+
+```bash
+cargo run --release
+```
+
+On Debian and Ubuntu, `scripts/linux-libraries.sh` installs what it needs first. On macOS, `scripts/bundle.sh` builds `dist/Atalaya.app`.
 
 - `crates/core`: the model and every rule (status, periods, order, lists). No UI and no network.
 - `crates/github`: reads GitHub through `gh` and keeps what it read on disk.
 - `crates/app`: the window.
 - `fixtures/`: an invented board with its texts and pictures, written by `scripts/fixture.py`.
-
-## Test
 
 ```bash
 cargo test --workspace
@@ -59,10 +116,12 @@ cargo test --workspace
 
 The window tests drive the real one off screen, so nothing opens, over an invented board and an invented GitHub. Set `CAPTURES=<folder>` to keep a PNG of each state. `cargo bench` reports how long a frame takes to build.
 
+To publish a version, change it in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, merge both, and push the tag `v<version>`: the packages are built, tried and published from there.
+
 ## Credits
 
 Outline icons come from [Lucide](https://lucide.dev) under the ISC license, in `crates/app/LICENSE-LUCIDE`.
 
 ## License
 
-MIT, in `LICENSE`.
+[MIT](LICENSE)
