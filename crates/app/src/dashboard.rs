@@ -339,7 +339,7 @@ impl Dashboard {
         self.update_board(window, cx);
     }
 
-    fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item(window, cx);
         self.menu = None;
         self.space = space;

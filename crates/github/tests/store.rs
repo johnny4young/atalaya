@@ -52,7 +52,9 @@ fn board(repos: &[&str]) -> Snapshot {
 }
 
 fn saved(me: &str, repos: &[&str]) -> Saved {
-    Saved { me: me.into(), board: board(repos), ..Saved::new(100) }
+    let mut board = board(repos);
+    board.spaces[0].owner = me.into();
+    Saved { me: me.into(), board, ..Saved::new(100) }
 }
 
 fn item() -> Item {
@@ -155,6 +157,40 @@ fn the_board_of_before_goes_to_its_account() {
     assert!(other.saved().is_none() && other.own() == Own::default());
     home.update().unwrap();
     assert_eq!(home.store("ME").unwrap().own().picks, picks("Me", &["app"]));
+}
+
+#[test]
+fn a_board_another_account_refreshed_stays_with_its_owner() {
+    let folder = Folder::new("refreshed");
+    let home = folder.home();
+    let board = Saved { me: "other".into(), ..saved("me", &["app"]) };
+    folder.put("board.json", &serde_json::to_string(&board).unwrap());
+    folder.put("settings.json", r#"{"picks":[{"owner":"me","repos":["app"]}]}"#);
+    home.update().unwrap();
+    assert_eq!(home.settings().account, "me");
+    assert_eq!(home.store("me").unwrap().own().picks, picks("me", &["app"]));
+    assert!(folder.has("accounts/me/board.json") && !folder.has("accounts/other"));
+}
+
+#[test]
+fn what_is_in_both_places_stays_in_both() {
+    let folder = Folder::new("both");
+    let home = folder.home();
+    folder.put("board.json", &serde_json::to_string(&saved("me", &["app"])).unwrap());
+    folder.put("accounts/me/settings.json", r#"{"last_visit":5}"#);
+    folder.put("settings.json", r#"{"picks":[{"owner":"me","repos":["app"]}]}"#);
+    folder.put("details/me/app/pr-7.json", "old");
+    folder.put("details/me/app/pr-8.json", "only old");
+    folder.put("accounts/me/details/me/app/pr-7.json", "new");
+    folder.put("images/abc", "png");
+    home.update().unwrap();
+    let text = |file: &str| fs::read_to_string(folder.0.join(file)).unwrap();
+    assert_eq!(text("details/me/app/pr-7.json"), "old");
+    assert_eq!(text("accounts/me/details/me/app/pr-7.json"), "new");
+    assert_eq!(text("accounts/me/details/me/app/pr-8.json"), "only old");
+    assert!(folder.has("accounts/me/images/abc") && !folder.has("images"));
+    assert_eq!(home.store("me").unwrap().saved().unwrap(), saved("me", &["app"]));
+    assert_eq!(home.store("me").unwrap().own().picks, picks("me", &["app"]));
 }
 
 #[test]

@@ -37,7 +37,9 @@ fn main() -> Result<()> {
         let folder = home.folder.display();
         _lock = home.lock().with_context(|| format!("cannot use {folder}"))?;
         anyhow::ensure!(_lock.is_some(), "Atalaya is already open");
-        home.update().with_context(|| format!("cannot update {folder}"))?;
+        if let Err(error) = home.update() {
+            home.log(&format!("cannot update {folder}: {error}"));
+        }
         if let Some(bundled) = bundled() {
             home.adopt(&bundled).with_context(|| format!("cannot use {}", bundled.display()))?;
         }

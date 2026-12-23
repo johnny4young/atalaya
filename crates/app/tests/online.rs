@@ -19,6 +19,8 @@ struct World {
     fault: Option<Fault>,
     /// The account of the session.
     me: &'static str,
+    /// What the next refreshes find, before `me` and `down`.
+    pulses: Vec<Result<&'static str, Fault>>,
     /// Fails every question from now on.
     down: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
@@ -95,6 +97,12 @@ impl Source for Fake {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let mut world = self.world.lock().unwrap();
         world.asked.push(query.into());
+        if query.contains("rateLimit") && !world.pulses.is_empty() {
+            let login = world.pulses.remove(0)?;
+            let mut answer = self.pulse(query, &world);
+            answer["viewer"]["login"] = json!(login);
+            return Ok(answer);
+        }
         if let Some(down) = &world.down {
             return Err(down.clone());
         }
@@ -463,5 +471,44 @@ fn main() {
     s.load();
     assert!(s.shows("faro: 1 PRs") && !s.shows("ana/brisa"));
     assert_eq!(ana.own().picks, before.0);
+
+    // A refresh of the first that ends after the change says nothing about the second. Several
+    // times, because which of both ends first changes.
+    for _ in 0..8 {
+        world.lock().unwrap().me = "ana";
+        s.click("Actualizar");
+        s.load();
+        assert!(!s.shows("faro: 1 PRs"), "back in the first, her board");
+        world.lock().unwrap().me = "bea";
+        world.lock().unwrap().pulses = vec![Ok("ana"), Err(Fault::Offline)];
+        s.click_both("Actualizar", "Elegir repos");
+        s.load();
+        assert!(s.shows("faro: 1 PRs"));
+        world.lock().unwrap().pulses.clear();
+    }
+    drop(s);
+
+    // Changed with an organization of both on screen.
+    for (store, own) in [(&ana, "ana"), (&bea, "bea")] {
+        let pick = |owner: &str, repos: &[&str]| Pick {
+            owner: owner.into(),
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+        };
+        let picks = vec![pick(own, &[]), pick("taller", &["faro"])];
+        store.save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0 }).unwrap();
+    }
+    let mut s = open(&fake);
+    // Each one reads it once before the changes that count.
+    for me in ["bea", "ana", "bea", "ana"] {
+        world.lock().unwrap().me = me;
+        s.click("Actualizar");
+        s.load();
+        s.click("Espacio: Personal");
+        s.settle();
+        s.click("taller");
+        s.settle();
+        assert!(s.shows("faro: 1 PRs"));
+    }
+    assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
     std::fs::remove_dir_all(folder).unwrap();
 }

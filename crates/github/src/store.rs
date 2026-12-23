@@ -147,33 +147,40 @@ impl Home {
         }
     }
 
-    /// Brings what an earlier version kept to how it is kept now.
+    /// Brings what an earlier version kept to how it is kept now. Failing leaves the rest where
+    /// it was, for the next start.
     pub fn update(&self) -> io::Result<()> {
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The folder goes last, and says that the rest is done.
-            if fs::metadata(&self.folder).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
-                let ours = [
-                    "settings.json",
-                    "settings.broken.json",
-                    "board.json",
-                    "atalaya.log",
-                    "atalaya.old.log",
-                ];
-                for part in ours.iter().chain(&["details", "images", "accounts"]) {
-                    let part = self.folder.join(part);
-                    if part.exists() {
-                        tighten(&part)?;
-                    }
-                }
-                fs::set_permissions(&self.folder, fs::Permissions::from_mode(0o700))?;
-            }
-        }
-        self.move_to_its_account()
+        let closed = self.close_to_others();
+        #[cfg(not(unix))]
+        let closed = Ok(());
+        self.move_to_its_account().and(closed)
     }
 
-    /// There was one board for every account, which goes to the one it was read with.
+    #[cfg(unix)]
+    fn close_to_others(&self) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // The folder goes last, and says that the rest is done.
+        if fs::metadata(&self.folder).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+            let ours = [
+                "settings.json",
+                "settings.broken.json",
+                "board.json",
+                "atalaya.log",
+                "atalaya.old.log",
+            ];
+            for part in ours.iter().chain(&["details", "images", "accounts"]) {
+                let part = self.folder.join(part);
+                if part.exists() {
+                    tighten(&part)?;
+                }
+            }
+            fs::set_permissions(&self.folder, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
+    /// There was one board for every account, which goes to the one it belongs to.
     fn move_to_its_account(&self) -> io::Result<()> {
         let board = self.folder.join("board.json");
         let saved: Option<Saved> = read(&board);
@@ -183,23 +190,21 @@ impl Home {
             return Ok(());
         }
         let own = own.or_else(|| Some(Own::of(&saved.as_ref()?.board))).unwrap_or_default();
-        let me = saved.map(|s| s.me).filter(|me| !me.is_empty());
-        // The first pick is always the user's own.
-        let me = me.or_else(|| Some(own.picks.first()?.owner.clone())).unwrap_or_default();
+        // It started with the user's own repos. `me` may be another account that refreshed it.
+        let first = saved.as_ref().and_then(|s| s.board.spaces.first()).map(|s| &s.owner);
+        let first = first.or_else(|| own.picks.first().map(|p| &p.owner)).filter(|o| !o.is_empty());
+        let me = first.or(saved.as_ref().map(|s| &s.me)).cloned().unwrap_or_default();
         let Some(store) = self.store(&me).filter(|s| !s.board_file().exists()) else {
             return Ok(());
         };
-        private_folder(&store.folder)?;
-        for part in ["details", "images"] {
-            if self.folder.join(part).exists() {
-                fs::rename(self.folder.join(part), store.folder.join(part))?;
-            }
-        }
-        if !store.own_file().exists() {
+        // What was chosen goes first and the board last: until then, all of this is done again.
+        if store.own().picks.is_empty() {
             store.save_own(&own)?;
         }
         self.save_settings(&Settings { account: me, ..self.settings() })?;
-        // The board goes last: until then, all of this is done again.
+        for part in ["details", "images"] {
+            join(&self.folder.join(part), &store.folder.join(part))?;
+        }
         if board.exists() { fs::rename(board, store.board_file()) } else { Ok(()) }
     }
 
@@ -446,6 +451,19 @@ fn inside(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
 /// A text that is broken is read again from GitHub, so it holds nothing back.
 fn from_file<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     Ok(serde_json::from_slice(&fs::read(path)?).unwrap_or_default())
+}
+
+/// Moves what is not there yet. What is in both places stays in both.
+fn join(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(to).is_err() {
+        return if from.exists() { fs::rename(from, to) } else { Ok(()) };
+    }
+    for entry in inside(from)? {
+        join(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    // Goes only when it is empty.
+    fs::remove_dir(from).ok();
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {

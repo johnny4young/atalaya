@@ -87,7 +87,8 @@ pub(crate) fn said(fault: &Fault, lang: Lang) -> &'static str {
 fn open(store: Option<&Store>, account: &str) -> (Own, Saved) {
     let own = store.map(Store::own).unwrap_or_default();
     let mut saved = store.and_then(Store::saved).unwrap_or_else(|| Saved::new(now()));
-    if saved.me.is_empty() {
+    // An earlier version noted there whoever refreshed it last.
+    if !saved.me.eq_ignore_ascii_case(account) {
         saved.me = account.into();
     }
     if saved.board.spaces.is_empty() {
@@ -227,8 +228,10 @@ impl Dashboard {
         self.close_item(window, cx);
         self.keep(|s| s.account = me.into());
         self.note_visit();
-        self.replace(board, window, cx);
-        (self.space, self.selected) = (0, crate::dashboard::Selected::home());
+        let last_visit = self.online.as_ref().map_or(0, |online| online.own.last_visit);
+        self.snapshot = Snapshot { now: now(), last_visit, ..board };
+        self.clock = Clock::of(&self.snapshot, self.clock.lang);
+        self.open_space(0, window, cx);
         true
     }
 
@@ -343,7 +346,7 @@ impl Dashboard {
         let (source, saved, home) = (source.clone(), online.saved.clone(), online.home.clone());
         let picks = online.own.picks.clone();
         let (send, mut steps) = futures::channel::mpsc::unbounded::<(Snapshot, usize)>();
-        let chosen = picks.clone();
+        let (chosen, from) = (picks.clone(), online.saved.clone());
         let done = cx.background_spawn(async move {
             let mut saved = saved.lock().unwrap();
             saved.arrange(&picks);
@@ -364,8 +367,12 @@ impl Dashboard {
         });
         online.work = cx.spawn_in(window, async move |this, cx| {
             // What the user changed meanwhile wins over what was being read.
-            let current =
-                |this: &Self| this.online.as_ref().is_some_and(|online| online.own.picks == chosen);
+            let ours = |this: &Self| {
+                this.online.as_ref().is_some_and(|online| Arc::ptr_eq(&online.saved, &from))
+            };
+            let current = |this: &Self| {
+                ours(this) && this.online.as_ref().is_some_and(|o| o.own.picks == chosen)
+            };
             while let Some((board, left)) = steps.next().await {
                 this.update_in(cx, |this, window, cx| {
                     if current(this) {
@@ -380,8 +387,15 @@ impl Dashboard {
             }
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
-                let current = current(this);
-                this.synced(done, current, window, cx)
+                if ours(this) {
+                    let current = current(this);
+                    return this.synced(done, current, window, cx);
+                }
+                // The account changed meanwhile, and this says nothing about the new one.
+                if let Some(online) = &mut this.online {
+                    (online.busy, online.again) = (None, false);
+                }
+                this.sync(window, cx);
             })
             .ok();
         });
@@ -422,7 +436,7 @@ impl Dashboard {
                     self.replace(board, window, cx);
                 }
             }
-            Err(Fault::Switched(me)) => {
+            Err(Fault::Switched(me)) if !online.me.eq_ignore_ascii_case(&me) => {
                 if self.enter(&me, window, cx) {
                     return self.sync(window, cx);
                 }

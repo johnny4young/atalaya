@@ -89,6 +89,17 @@ impl Screen {
         self.after(1);
     }
 
+    /// Two clicks before anything they start can end.
+    pub fn click_both(&mut self, first: &str, second: &str) {
+        self.with(|window, cx| {
+            for label in [first, second] {
+                let id = window.find_by_label(label).path().last().unwrap().clone();
+                window.click(id, cx);
+            }
+        });
+        self.after(1);
+    }
+
     /// Clicks a point, for text that has no label of its own.
     pub fn click_at(&mut self, x: f32, y: f32) {
         let position = point(px(x), px(y));
