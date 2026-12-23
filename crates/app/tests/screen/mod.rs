@@ -1,6 +1,7 @@
 //! The real window, drawn off screen.
 #![allow(dead_code)]
-use atalaya::{Assets, Dashboard};
+use atalaya::{Assets, Dashboard, Library};
+use atalaya_core::Lang;
 use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
     *,
@@ -22,8 +23,12 @@ fn ready<T: 'static>(task: Task<T>) -> T {
 }
 
 impl Screen {
+    /// `BOARD` draws another board than the invented one.
     pub fn open(width: f32, height: f32) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+        let invented =
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+        let path = std::env::var_os("BOARD").map_or_else(invented, PathBuf::from);
+        let library = Library::beside(&path);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let snapshot = serde_json::from_slice(&bytes).unwrap();
         let mut cx = HeadlessAppContext::with_platform(
@@ -43,7 +48,7 @@ impl Screen {
         };
         let opening = cx.update(|cx| {
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Dashboard::new(snapshot, false, window, cx))
+                cx.new(|cx| Dashboard::new(snapshot, library, Lang::Es, false, window, cx))
             })
         });
         cx.run_until_parked();
@@ -74,6 +79,41 @@ impl Screen {
             window.click(id, cx);
         });
         self.after(1);
+    }
+
+    /// Clicks a point, for text that has no label of its own.
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        let position = point(px(x), px(y));
+        let button = MouseButton::Left;
+        let down = MouseDownEvent { position, button, click_count: 1, ..Default::default() };
+        let up = MouseUpEvent { position, button, click_count: 1, ..Default::default() };
+        self.with(|window, cx| {
+            let still = MouseMoveEvent { position, ..Default::default() };
+            window.dispatch_event(still.to_platform_input(), cx);
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+        self.after(1);
+    }
+
+    pub fn press(&mut self, key: &str) {
+        self.with(|window, cx| window.press(key, cx));
+        self.after(1);
+    }
+
+    /// Waits for what is read and decoded in the background, then for the animations.
+    pub fn load(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.after(1);
+        }
+        self.settle();
+    }
+
+    /// The test platform keeps its own clipboard, not the real one.
+    pub fn copied(&mut self) -> String {
+        let item = self.with(|_, cx| cx.read_from_clipboard());
+        item.and_then(|i| i.text()).unwrap_or_default()
     }
 
     pub fn top(&mut self, label: &str) -> f32 {

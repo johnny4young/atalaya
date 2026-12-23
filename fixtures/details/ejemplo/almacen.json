@@ -1,0 +1,307 @@
+{
+ "issue/300": {
+  "author": "ejemplo",
+  "body": "Add permissions so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/301": {
+  "author": "ejemplo",
+  "body": "Fix search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/302": {
+  "author": "ejemplo",
+  "body": "Simplify notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/303": {
+  "author": "ejemplo",
+  "body": "Measure the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/304": {
+  "author": "ejemplo",
+  "body": "Document the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/305": {
+  "author": "ejemplo",
+  "body": "Review the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/306": {
+  "author": "ejemplo",
+  "body": "Add the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/307": {
+  "author": "ejemplo",
+  "body": "Fix permissions so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/308": {
+  "author": "ejemplo",
+  "body": "Simplify search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/309": {
+  "author": "ejemplo",
+  "body": "Measure notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/310": {
+  "author": "ejemplo",
+  "body": "Document the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/311": {
+  "author": "ejemplo",
+  "body": "Review the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/312": {
+  "author": "ejemplo",
+  "body": "Add the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/313": {
+  "author": "ejemplo",
+  "body": "Fix the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/210": {
+  "author": "ejemplo",
+  "body": "Add search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/211": {
+  "author": "ejemplo",
+  "body": "Fix notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/212": {
+  "author": "ejemplo",
+  "body": "Simplify the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/213": {
+  "author": "ejemplo",
+  "body": "Measure the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/214": {
+  "author": "ejemplo",
+  "body": "Document the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/12": {
+  "author": "ejemplo",
+  "body": "Add the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "pr/320": {
+  "author": "ejemplo",
+  "body": "Shelves now say how much is left before you open them. Closes #210, follows #319 and ejemplo/brujula#61.\n\n> [!IMPORTANT]\n> Run `almacen migrate` once before the first start.\n\n## What changes\n\n| Surface | Before | After |\n|---|---|---|\n| Shelf list | Name only | Name, stock and last move |\n| Empty shelf | Blank page | Says what to do next |\n| Search | 420 ms | **38 ms** |\n\n- [x] Counts match the ledger\n- [x] Works without a network\n- [ ] Try it with a real scanner\n\n```rust\n/// Stock that can still be promised to someone.\npub fn available(shelf: &Shelf) -> u32 {\n    shelf.counted.saturating_sub(shelf.reserved)\n}\n```\n\n| Before | After |\n|---|---|\n| ![Before](https://github.com/user-attachments/assets/before) | ![After](https://github.com/user-attachments/assets/after) |\n\n<details>\n<summary>How it was measured</summary>\n\nTen runs over 40,000 shelves, with `$HOME` on the same disk.\n\n1. Warm the cache.\n2. Search for a name that is not there.\n\n</details>\n\n> The old list stays behind a flag for one release.\n\n<img width=\"800\" src=\"https://github.com/user-attachments/assets/chart\" alt=\"Search time\">\n",
+  "comments": [
+   {
+    "author": "revisora",
+    "at": 1797975978,
+    "path": "src/stock.rs",
+    "body": "Should this count reserved units?\nI would show both."
+   },
+   {
+    "author": "ejemplo",
+    "at": 1797977778,
+    "body": "It does now, see #322."
+   }
+  ],
+  "added": 300,
+  "removed": 12,
+  "files": [
+   {
+    "path": "src/stock.rs",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   },
+   {
+    "path": "src/ui.rs",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   }
+  ],
+  "images": {
+   "https://github.com/user-attachments/assets/before": "before.png",
+   "https://github.com/user-attachments/assets/after": "after.png",
+   "https://github.com/user-attachments/assets/chart": "chart.png"
+  },
+  "failures": [
+   {
+    "name": "test (macos)",
+    "notes": [
+     "shelf::label: expected \"Bolts (4 left)\"\n   found \"Bolts\""
+    ]
+   }
+  ]
+ },
+ "pr/321": {
+  "author": "ejemplo",
+  "body": "Measure permissions so it is easier to follow.\n",
+  "comments": [],
+  "added": 20,
+  "removed": 12,
+  "files": [
+   {
+    "path": "Cargo.lock",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   }
+  ],
+  "failures": [
+   {
+    "name": "audit",
+    "notes": [
+     "┌───────────────┬──────────────────────┐\n│ high          │ Unchecked input      │\n├───────────────┼──────────────────────┤\n│ Package       │ yaml-lite            │\n├───────────────┼──────────────────────┤\n│ Patched in    │ >=2.1.4              │\n└───────────────┴──────────────────────┘\n1 vulnerability found"
+    ]
+   }
+  ]
+ },
+ "pr/322": {
+  "author": "ejemplo",
+  "body": "Document search so it is easier to follow.\n",
+  "comments": [],
+  "added": 80,
+  "removed": 12,
+  "files": [
+   {
+    "path": "src/stock.rs",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   }
+  ]
+ },
+ "pr/319": {
+  "author": "ejemplo",
+  "body": "Moves the ledger.\n\n- [x] Old entries open\n- [ ] Write the guide\n- [ ] Tell the warehouse\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/400": {
+  "author": "ejemplo",
+  "body": "Document notes so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/401": {
+  "author": "ejemplo",
+  "body": "Review the cache so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/402": {
+  "author": "ejemplo",
+  "body": "Add the history so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/403": {
+  "author": "ejemplo",
+  "body": "Fix the menu so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/404": {
+  "author": "ejemplo",
+  "body": "Simplify the summary so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/405": {
+  "author": "ejemplo",
+  "body": "Measure permissions so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "commit/00003e8": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003e9": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ea": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003eb": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ec": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ed": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ee": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ef": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f1": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f2": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f3": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "release/v1.8.0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ }
+}

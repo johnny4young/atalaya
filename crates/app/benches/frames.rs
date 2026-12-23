@@ -58,4 +58,20 @@ fn main() {
     }
     report("history scroll", times);
     s.capture("12-scroll");
+
+    s.click("almacen: 3 PRs");
+    s.settle();
+    s.click("#320 Simplify the summary");
+    s.load();
+    let mut times = vec![];
+    for n in 0..600 {
+        let wheel = ScrollEvent {
+            position: point(px(400.), px(750.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(if n % 60 < 30 { -60. } else { 60. }))),
+            ..Default::default()
+        };
+        s.with(|window, cx| window.dispatch_event(wheel.to_platform_input(), cx));
+        times.push(frame(&mut s));
+    }
+    report("reading scroll", times);
 }

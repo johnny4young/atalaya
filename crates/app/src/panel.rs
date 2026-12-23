@@ -16,12 +16,19 @@ fn tab_count(row: &Row, view: View) -> Option<SharedString> {
 
 impl Dashboard {
     pub(crate) fn panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let card =
+            div().flex_1().min_h_0().bg(self.palette.card).rounded(px(16.)).overflow_hidden();
+        card.child(self.reader(cx).unwrap_or_else(|| self.list(cx).into_any_element()))
+    }
+
+    fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let lang = self.clock.lang;
         let home = self.selected == Selected::home();
-        let title = self.selected.repo.clone().unwrap_or_else(|| "Todos".into());
-        let mut tabs = vec![(View::Status, "Estado")];
-        tabs.extend(Column::ALL.map(|c| (View::Column(c), c.title())));
-        tabs.push((View::History, "Histórico"));
+        let title = self.selected.repo.clone().unwrap_or_else(|| lang.all().into());
+        let mut tabs = vec![(View::Status, lang.status())];
+        tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
+        tabs.push((View::History, lang.history()));
         let list = uniform_list(
             "lines",
             self.lines.len(),
@@ -38,13 +45,9 @@ impl Dashboard {
         // The id changes with what is shown, so each new list comes in once.
         let shown = format!("{}/{title}/{:?}", self.space, self.selected.view);
         div()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .flex()
             .flex_col()
-            .bg(p.card)
-            .rounded(px(16.))
-            .overflow_hidden()
             .child(
                 div()
                     .flex_none()
@@ -99,20 +102,15 @@ impl Dashboard {
                         },
                     )))
                     .child(div().flex_1())
+                    .child(
+                        self.button("copy-list", lang.copy_list(), Icon::Copy)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_list(cx)))
+                            .test_support(),
+                    )
+                    .child(self.expand_button(cx))
                     .when(!home, |d| {
                         d.child(
-                            div()
-                                .id("close")
-                                .role(Role::Button)
-                                .aria_label("Cerrar")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(34.))
-                                .rounded(px(9.))
-                                .cursor_pointer()
-                                .hover(|d| d.bg(p.soft))
-                                .child(Icon::Cross.draw(18., p.ink))
+                            self.button("close", lang.close(), Icon::Cross)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.select(Selected::home(), window, cx)
                                 }))
@@ -164,9 +162,20 @@ impl Dashboard {
                 .children(count(n))
                 .into_any_element(),
             Line::Item { repo, item, rank, note } => {
-                let repo = &self.snapshot.spaces[self.space].repos[*repo];
-                self.item(base, &repo.name, &repo.items[*item], *rank, note).into_any_element()
+                let at = (*repo, *item);
+                let repo = &self.snapshot.spaces[self.space].repos[at.0];
+                let item = &repo.items[at.1];
+                let row = self.item(base, &repo.name, item, *rank, note);
+                self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
             }
+            Line::Link { repo, item, text } => {
+                let row = base.pl(px(38.)).child(Icon::Ok.draw(17., p.ok)).child(text.clone());
+                self.opens(row, index, text.clone(), (*repo, *item), cx)
+            }
+            Line::Fact { title, text } => base
+                .when(!title.is_empty(), |d| d.child(self.repo_name(title)))
+                .child(text.clone())
+                .into_any_element(),
             Line::Alert { title, package, urgent, detail } => base
                 .child(Icon::Attention.draw(18., if *urgent { p.bad } else { p.attention }))
                 .when(!title.is_empty(), |d| d.child(self.repo_name(title)))
@@ -175,6 +184,26 @@ impl Dashboard {
                 .into_any_element(),
             Line::Note(text) => base.text_color(p.mid).child(text.clone()).into_any_element(),
         }
+    }
+
+    fn opens(
+        &self,
+        row: Div,
+        index: usize,
+        label: String,
+        at: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        row.id(("line", index))
+            .role(Role::Button)
+            .aria_label(label)
+            .rounded(px(9.))
+            .cursor_pointer()
+            .hover(|d| d.bg(p.soft))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_item(at, window, cx)))
+            .test_support()
+            .into_any_element()
     }
 
     fn repo_name(&self, name: &str) -> Div {
@@ -190,7 +219,7 @@ impl Dashboard {
 
     fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {
         let p = self.palette;
-        let (icon, tone, _) = Icon::of(item);
+        let (icon, tone) = Icon::of(item);
         // Suggested merge orders already say the repo in their heading.
         let whose = self.selected.repo.is_none() && rank.is_none();
         let title = match (item.kind, rank) {

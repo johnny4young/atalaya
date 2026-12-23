@@ -145,10 +145,10 @@ impl Frame {
                 Column::Unreleased => release,
                 _ => 0.,
             };
-            needed[i + 2] = (widths.cell(column) + extra).max(head(column.title())) + 8.;
+            needed[i + 2] = (widths.cell(column) + extra).max(head(clock.lang.column(column))) + 8.;
         }
         needed[7] = widest(&|r| measure(&r.last_commit, 13., FontWeight::NORMAL) + 20.)
-            .max(head("Último commit"));
+            .max(head(clock.lang.last_commit()));
         Self { rows, widths, release, needed }
     }
 
@@ -207,23 +207,24 @@ fn cells(
 fn totals(input: &Input, before: Option<&Row>) -> Row {
     let Input { space, clock, from, refresh, measure, .. } = *input;
     let repos = &space.repos;
+    let lang = clock.lang;
     let levels: Vec<Level> = repos.iter().map(|r| Level::of(&r.signals(clock))).collect();
     let say = |level, text: &str| {
         let n = levels.iter().filter(|l| **l == level).count();
         (n > 0).then(|| format!("{n} {text}"))
     };
-    let parts: Vec<_> = [say(Level::Bad, "con fallas"), say(Level::Attention, "por atender")]
+    let parts: Vec<_> = [say(Level::Bad, lang.failing()), say(Level::Attention, lang.to_check())]
         .into_iter()
         .flatten()
         .collect();
-    let reason = if parts.is_empty() { "Al día".into() } else { parts.join(", ") };
+    let reason = if parts.is_empty() { lang.up_to_date().into() } else { parts.join(", ") };
     let status_w = 34. + measure(&reason, 14., FontWeight::NORMAL) + 12.;
 
-    let open: Vec<_> = repos.iter().flat_map(Repo::open_prs).map(Icon::of).collect();
+    let open: Vec<_> = repos.iter().flat_map(Repo::open_prs).map(|i| (Icon::of(i), i)).collect();
     let kinds = [Icon::Bad, Icon::Running, Icon::Conflict, Icon::Cancelled, Icon::Ok];
     let chips = kinds.into_iter().filter_map(|icon| {
-        let of: Vec<_> = open.iter().filter(|m| m.0 == icon).collect();
-        let (_, tone, label) = **of.first()?;
+        let of: Vec<_> = open.iter().filter(|m| m.0.0 == icon).collect();
+        let ((_, tone), first) = **of.first()?;
         let key: SharedString = format!("{icon:?}").into();
         let was = before.and_then(|r| r.chips.iter().find(|c| c.key == key));
         let count = Live::new(
@@ -236,13 +237,13 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
             key,
             mark: Live::new((icon, tone), was.map(|w| &w.mark), refresh, true),
             count: Some(count),
-            label: label.into(),
+            label: lang.state(first).into(),
         })
     });
     Row {
         repo: None,
-        name: "Todos".into(),
-        name_w: measure("Todos", 15., FontWeight::SEMIBOLD) + 20.,
+        name: lang.all().into(),
+        name_w: measure(lang.all(), 15., FontWeight::SEMIBOLD) + 20.,
         mark: None,
         tone: Tone::Ink,
         all_reasons: reason.clone().into(),
@@ -271,15 +272,15 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
         Level::Bad => ((Icon::Bad, Tone::Bad), Tone::Bad, ""),
         _ if repo.is_running() => {
             let tone = if level == Level::Good { Tone::Ink } else { Tone::Attention };
-            ((Icon::Running, Tone::Running), tone, "CI corriendo")
+            ((Icon::Running, Tone::Running), tone, clock.lang.ci_running())
         }
         Level::Attention => ((Icon::Attention, Tone::Attention), Tone::Attention, ""),
-        Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, "Al día"),
+        Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, clock.lang.up_to_date()),
     };
     let reason = signals.first().map_or(plain.to_string(), |s| s.1.clone());
     let more = match signals.len() {
         0 | 1 => String::new(),
-        n => format!("y {} más", n - 1),
+        n => clock.lang.more(n - 1),
     };
     let mut status_w = 8. + 18. + 8. + measure(&reason, 14., FontWeight::NORMAL) + 12.;
     if !more.is_empty() {
@@ -290,7 +291,8 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
     prs.sort_by_key(|p| p.ci);
     let chips = prs.into_iter().take(CHIPS).map(|pr| {
         let key: SharedString = pr.id.clone().into();
-        let (icon, tone, what) = Icon::of(pr);
+        let (icon, tone) = Icon::of(pr);
+        let what = clock.lang.state(pr);
         let was = before.and_then(|r| r.chips.iter().find(|c| c.key == key));
         Chip {
             mark: Live::new((icon, tone), was.map(|w| &w.mark), refresh, true),

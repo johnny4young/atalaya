@@ -21,7 +21,7 @@
        "package": "yaml-lite",
        "severity": "high",
        "fixed_in": "2.1.4",
-       "title": "Entrada sin validar en yaml-lite"
+       "title": "Unchecked input in yaml-lite"
       }
      ],
      "batches": [
@@ -49,7 +49,7 @@
       {
        "kind": "issue",
        "id": "300",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -59,7 +59,7 @@
       {
        "kind": "issue",
        "id": "301",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -69,7 +69,7 @@
       {
        "kind": "issue",
        "id": "302",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -79,7 +79,7 @@
       {
        "kind": "issue",
        "id": "303",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -89,7 +89,7 @@
       {
        "kind": "issue",
        "id": "304",
-       "title": "Documentar el historial",
+       "title": "Document the history",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -99,7 +99,7 @@
       {
        "kind": "issue",
        "id": "305",
-       "title": "Revisar el menú",
+       "title": "Review the menu",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -109,7 +109,7 @@
       {
        "kind": "issue",
        "id": "306",
-       "title": "Agregar el resumen",
+       "title": "Add the summary",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -119,7 +119,7 @@
       {
        "kind": "issue",
        "id": "307",
-       "title": "Corregir los permisos",
+       "title": "Fix permissions",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -129,7 +129,7 @@
       {
        "kind": "issue",
        "id": "308",
-       "title": "Simplificar la búsqueda",
+       "title": "Simplify search",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -139,7 +139,7 @@
       {
        "kind": "issue",
        "id": "309",
-       "title": "Medir las notas",
+       "title": "Measure notes",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -149,7 +149,7 @@
       {
        "kind": "issue",
        "id": "310",
-       "title": "Documentar la caché",
+       "title": "Document the cache",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -159,7 +159,7 @@
       {
        "kind": "issue",
        "id": "311",
-       "title": "Revisar el historial",
+       "title": "Review the history",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -169,7 +169,7 @@
       {
        "kind": "issue",
        "id": "312",
-       "title": "Agregar el menú",
+       "title": "Add the menu",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -179,7 +179,7 @@
       {
        "kind": "issue",
        "id": "313",
-       "title": "Corregir el resumen",
+       "title": "Fix the summary",
        "opened": 1797968778,
        "touched": 1797968778,
        "labels": [
@@ -189,7 +189,7 @@
       {
        "kind": "issue",
        "id": "210",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797720378,
        "touched": 1797720378,
        "labels": [
@@ -199,7 +199,7 @@
       {
        "kind": "issue",
        "id": "211",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797633978,
        "touched": 1797633978,
        "labels": [
@@ -209,7 +209,7 @@
       {
        "kind": "issue",
        "id": "212",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797547578,
        "touched": 1797547578,
        "labels": [
@@ -219,7 +219,7 @@
       {
        "kind": "issue",
        "id": "213",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797461178,
        "touched": 1797461178,
        "labels": [
@@ -229,7 +229,7 @@
       {
        "kind": "issue",
        "id": "214",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797374778,
        "touched": 1797374778,
        "labels": [
@@ -239,7 +239,7 @@
       {
        "kind": "issue",
        "id": "12",
-       "title": "Agregar el resumen",
+       "title": "Add the summary",
        "opened": 1794091578,
        "touched": 1794091578,
        "labels": [
@@ -249,7 +249,7 @@
       {
        "kind": "pr",
        "id": "320",
-       "title": "Simplificar el resumen",
+       "title": "Simplify the summary",
        "opened": 1797972378,
        "touched": 1797972378,
        "ci": "failure",
@@ -263,7 +263,7 @@
       {
        "kind": "pr",
        "id": "321",
-       "title": "Medir los permisos",
+       "title": "Measure permissions",
        "opened": 1797871578,
        "touched": 1797871578,
        "ci": "failure",
@@ -275,7 +275,7 @@
       {
        "kind": "pr",
        "id": "322",
-       "title": "Documentar la búsqueda",
+       "title": "Document search",
        "opened": 1797961578,
        "touched": 1797961578,
        "ci": "cancelled",
@@ -287,7 +287,7 @@
       {
        "kind": "pr",
        "id": "319",
-       "title": "Corregir el menú",
+       "title": "Fix the menu",
        "opened": 1797957978,
        "touched": 1797972378,
        "closed": 1797972378,
@@ -297,7 +297,7 @@
       {
        "kind": "pr",
        "id": "400",
-       "title": "Documentar las notas",
+       "title": "Document notes",
        "opened": 1797691578,
        "touched": 1797763578,
        "closed": 1797763578,
@@ -306,7 +306,7 @@
       {
        "kind": "pr",
        "id": "401",
-       "title": "Revisar la caché",
+       "title": "Review the cache",
        "opened": 1797687978,
        "touched": 1797731178,
        "closed": 1797731178,
@@ -315,7 +315,7 @@
       {
        "kind": "pr",
        "id": "402",
-       "title": "Agregar el historial",
+       "title": "Add the history",
        "opened": 1797684378,
        "touched": 1797698778,
        "closed": 1797698778,
@@ -324,7 +324,7 @@
       {
        "kind": "pr",
        "id": "403",
-       "title": "Corregir el menú",
+       "title": "Fix the menu",
        "opened": 1797680778,
        "touched": 1797666378,
        "closed": 1797666378,
@@ -333,7 +333,7 @@
       {
        "kind": "pr",
        "id": "404",
-       "title": "Simplificar el resumen",
+       "title": "Simplify the summary",
        "opened": 1797677178,
        "touched": 1797633978,
        "closed": 1797633978,
@@ -342,7 +342,7 @@
       {
        "kind": "pr",
        "id": "405",
-       "title": "Medir los permisos",
+       "title": "Measure permissions",
        "opened": 1797673578,
        "touched": 1797601578,
        "closed": 1797601578,
@@ -351,84 +351,84 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797975978,
        "touched": 1797975978
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797939978,
        "touched": 1797939978
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797921978,
        "touched": 1797921978
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797903978,
        "touched": 1797903978
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797885978,
        "touched": 1797885978
       },
       {
        "kind": "commit",
        "id": "00003ee",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797867978,
        "touched": 1797867978
       },
       {
        "kind": "commit",
        "id": "00003ef",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797849978,
        "touched": 1797849978
       },
       {
        "kind": "commit",
        "id": "00003f0",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797831978,
        "touched": 1797831978
       },
       {
        "kind": "commit",
        "id": "00003f1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797813978,
        "touched": 1797813978
       },
       {
        "kind": "commit",
        "id": "00003f2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797795978,
        "touched": 1797795978
       },
       {
        "kind": "commit",
        "id": "00003f3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797777978,
        "touched": 1797777978
       },
@@ -459,7 +459,7 @@
       {
        "kind": "issue",
        "id": "40",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797806778,
        "touched": 1797806778,
        "labels": [
@@ -469,7 +469,7 @@
       {
        "kind": "issue",
        "id": "41",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797720378,
        "touched": 1797720378,
        "labels": [
@@ -479,7 +479,7 @@
       {
        "kind": "issue",
        "id": "42",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797633978,
        "touched": 1797633978,
        "labels": [
@@ -489,7 +489,7 @@
       {
        "kind": "issue",
        "id": "43",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797547578,
        "touched": 1797547578,
        "labels": [
@@ -499,7 +499,7 @@
       {
        "kind": "issue",
        "id": "44",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797461178,
        "touched": 1797461178,
        "labels": [
@@ -509,7 +509,7 @@
       {
        "kind": "issue",
        "id": "45",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797374778,
        "touched": 1797374778,
        "labels": [
@@ -519,7 +519,7 @@
       {
        "kind": "issue",
        "id": "46",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797288378,
        "touched": 1797288378,
        "labels": [
@@ -529,7 +529,7 @@
       {
        "kind": "issue",
        "id": "47",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797201978,
        "touched": 1797201978,
        "labels": [
@@ -539,7 +539,7 @@
       {
        "kind": "pr",
        "id": "61",
-       "title": "Corregir el resumen",
+       "title": "Fix the summary",
        "opened": 1797968778,
        "touched": 1797968778,
        "ci": "failure",
@@ -551,7 +551,7 @@
       {
        "kind": "pr",
        "id": "62",
-       "title": "Simplificar los permisos",
+       "title": "Simplify permissions",
        "opened": 1797950778,
        "touched": 1797950778,
        "ci": "success",
@@ -563,7 +563,7 @@
       {
        "kind": "pr",
        "id": "63",
-       "title": "Medir la búsqueda",
+       "title": "Measure search",
        "opened": 1797947178,
        "touched": 1797947178,
        "ci": "success",
@@ -576,7 +576,7 @@
       {
        "kind": "pr",
        "id": "50",
-       "title": "Simplificar las notas",
+       "title": "Bump yaml-lite to 2.1.4",
        "opened": 1797947178,
        "touched": 1797975978,
        "closed": 1797975978,
@@ -585,7 +585,7 @@
       {
        "kind": "pr",
        "id": "51",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797943578,
        "touched": 1797972378,
        "closed": 1797972378,
@@ -594,7 +594,7 @@
       {
        "kind": "pr",
        "id": "52",
-       "title": "Documentar el historial",
+       "title": "Document the history",
        "opened": 1797939978,
        "touched": 1797968778,
        "closed": 1797968778,
@@ -603,7 +603,7 @@
       {
        "kind": "pr",
        "id": "53",
-       "title": "Revisar el menú",
+       "title": "Review the menu",
        "opened": 1797936378,
        "touched": 1797965178,
        "closed": 1797965178,
@@ -612,140 +612,140 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797975978,
        "touched": 1797975978
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797939978,
        "touched": 1797939978
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797921978,
        "touched": 1797921978
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797903978,
        "touched": 1797903978
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797885978,
        "touched": 1797885978
       },
       {
        "kind": "commit",
        "id": "00003ee",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797867978,
        "touched": 1797867978
       },
       {
        "kind": "commit",
        "id": "00003ef",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797849978,
        "touched": 1797849978
       },
       {
        "kind": "commit",
        "id": "00003f0",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797831978,
        "touched": 1797831978
       },
       {
        "kind": "commit",
        "id": "00003f1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797813978,
        "touched": 1797813978
       },
       {
        "kind": "commit",
        "id": "00003f2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797795978,
        "touched": 1797795978
       },
       {
        "kind": "commit",
        "id": "00003f3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797777978,
        "touched": 1797777978
       },
       {
        "kind": "commit",
        "id": "00003f4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797759978,
        "touched": 1797759978
       },
       {
        "kind": "commit",
        "id": "00003f5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797741978,
        "touched": 1797741978
       },
       {
        "kind": "commit",
        "id": "00003f6",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797723978,
        "touched": 1797723978
       },
       {
        "kind": "commit",
        "id": "00003f7",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797705978,
        "touched": 1797705978
       },
       {
        "kind": "commit",
        "id": "00003f8",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797687978,
        "touched": 1797687978
       },
       {
        "kind": "commit",
        "id": "00003f9",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797669978,
        "touched": 1797669978
       },
       {
        "kind": "commit",
        "id": "00003fa",
-       "title": "Documentar el historial",
+       "title": "Document the history",
        "opened": 1797651978,
        "touched": 1797651978
       },
       {
        "kind": "commit",
        "id": "00003fb",
-       "title": "Revisar el menú",
+       "title": "Review the menu",
        "opened": 1797633978,
        "touched": 1797633978
       },
@@ -774,7 +774,7 @@
       {
        "kind": "issue",
        "id": "70",
-       "title": "Documentar la búsqueda",
+       "title": "Document search",
        "opened": 1797961578,
        "touched": 1797961578,
        "labels": [
@@ -784,7 +784,7 @@
       {
        "kind": "issue",
        "id": "71",
-       "title": "Revisar las notas",
+       "title": "Review notes",
        "opened": 1797957978,
        "touched": 1797957978,
        "labels": [
@@ -794,7 +794,7 @@
       {
        "kind": "issue",
        "id": "72",
-       "title": "Agregar la caché",
+       "title": "Add the cache",
        "opened": 1797954378,
        "touched": 1797954378,
        "labels": [
@@ -804,7 +804,7 @@
       {
        "kind": "issue",
        "id": "73",
-       "title": "Corregir el historial",
+       "title": "Fix the history",
        "opened": 1797950778,
        "touched": 1797950778,
        "labels": [
@@ -814,7 +814,7 @@
       {
        "kind": "issue",
        "id": "74",
-       "title": "Simplificar el menú",
+       "title": "Simplify the menu",
        "opened": 1797947178,
        "touched": 1797947178,
        "labels": [
@@ -824,7 +824,7 @@
       {
        "kind": "issue",
        "id": "75",
-       "title": "Medir el resumen",
+       "title": "Measure the summary",
        "opened": 1797943578,
        "touched": 1797943578,
        "labels": [
@@ -834,7 +834,7 @@
       {
        "kind": "issue",
        "id": "76",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797939978,
        "touched": 1797939978,
        "labels": [
@@ -844,7 +844,7 @@
       {
        "kind": "issue",
        "id": "77",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797936378,
        "touched": 1797936378,
        "labels": [
@@ -854,7 +854,7 @@
       {
        "kind": "issue",
        "id": "78",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797932778,
        "touched": 1797932778,
        "labels": [
@@ -864,7 +864,7 @@
       {
        "kind": "issue",
        "id": "79",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797929178,
        "touched": 1797929178,
        "labels": [
@@ -874,7 +874,7 @@
       {
        "kind": "issue",
        "id": "80",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797925578,
        "touched": 1797925578,
        "labels": [
@@ -884,7 +884,7 @@
       {
        "kind": "pr",
        "id": "90",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797954378,
        "touched": 1797975978,
        "closed": 1797975978,
@@ -893,7 +893,7 @@
       {
        "kind": "pr",
        "id": "91",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797954378,
        "touched": 1797972378,
        "closed": 1797972378,
@@ -902,7 +902,7 @@
       {
        "kind": "pr",
        "id": "92",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797954378,
        "touched": 1797968778,
        "closed": 1797968778,
@@ -911,322 +911,322 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797975978,
        "touched": 1797975978
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797939978,
        "touched": 1797939978
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797921978,
        "touched": 1797921978
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797903978,
        "touched": 1797903978
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797885978,
        "touched": 1797885978
       },
       {
        "kind": "commit",
        "id": "00003ee",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797867978,
        "touched": 1797867978
       },
       {
        "kind": "commit",
        "id": "00003ef",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797849978,
        "touched": 1797849978
       },
       {
        "kind": "commit",
        "id": "00003f0",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797831978,
        "touched": 1797831978
       },
       {
        "kind": "commit",
        "id": "00003f1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797813978,
        "touched": 1797813978
       },
       {
        "kind": "commit",
        "id": "00003f2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797795978,
        "touched": 1797795978
       },
       {
        "kind": "commit",
        "id": "00003f3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797777978,
        "touched": 1797777978
       },
       {
        "kind": "commit",
        "id": "00003f4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797759978,
        "touched": 1797759978
       },
       {
        "kind": "commit",
        "id": "00003f5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797741978,
        "touched": 1797741978
       },
       {
        "kind": "commit",
        "id": "00003f6",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797723978,
        "touched": 1797723978
       },
       {
        "kind": "commit",
        "id": "00003f7",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797705978,
        "touched": 1797705978
       },
       {
        "kind": "commit",
        "id": "00003f8",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797687978,
        "touched": 1797687978
       },
       {
        "kind": "commit",
        "id": "00003f9",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797669978,
        "touched": 1797669978
       },
       {
        "kind": "commit",
        "id": "00003fa",
-       "title": "Documentar el historial",
+       "title": "Document the history",
        "opened": 1797651978,
        "touched": 1797651978
       },
       {
        "kind": "commit",
        "id": "00003fb",
-       "title": "Revisar el menú",
+       "title": "Review the menu",
        "opened": 1797633978,
        "touched": 1797633978
       },
       {
        "kind": "commit",
        "id": "00003fc",
-       "title": "Agregar el resumen",
+       "title": "Add the summary",
        "opened": 1797615978,
        "touched": 1797615978
       },
       {
        "kind": "commit",
        "id": "00003fd",
-       "title": "Corregir los permisos",
+       "title": "Fix permissions",
        "opened": 1797597978,
        "touched": 1797597978
       },
       {
        "kind": "commit",
        "id": "00003fe",
-       "title": "Simplificar la búsqueda",
+       "title": "Simplify search",
        "opened": 1797579978,
        "touched": 1797579978
       },
       {
        "kind": "commit",
        "id": "00003ff",
-       "title": "Medir las notas",
+       "title": "Measure notes",
        "opened": 1797561978,
        "touched": 1797561978
       },
       {
        "kind": "commit",
        "id": "0000400",
-       "title": "Documentar la caché",
+       "title": "Document the cache",
        "opened": 1797543978,
        "touched": 1797543978
       },
       {
        "kind": "commit",
        "id": "0000401",
-       "title": "Revisar el historial",
+       "title": "Review the history",
        "opened": 1797525978,
        "touched": 1797525978
       },
       {
        "kind": "commit",
        "id": "0000402",
-       "title": "Agregar el menú",
+       "title": "Add the menu",
        "opened": 1797507978,
        "touched": 1797507978
       },
       {
        "kind": "commit",
        "id": "0000403",
-       "title": "Corregir el resumen",
+       "title": "Fix the summary",
        "opened": 1797489978,
        "touched": 1797489978
       },
       {
        "kind": "commit",
        "id": "0000404",
-       "title": "Simplificar los permisos",
+       "title": "Simplify permissions",
        "opened": 1797471978,
        "touched": 1797471978
       },
       {
        "kind": "commit",
        "id": "0000405",
-       "title": "Medir la búsqueda",
+       "title": "Measure search",
        "opened": 1797453978,
        "touched": 1797453978
       },
       {
        "kind": "commit",
        "id": "0000406",
-       "title": "Documentar las notas",
+       "title": "Document notes",
        "opened": 1797435978,
        "touched": 1797435978
       },
       {
        "kind": "commit",
        "id": "0000407",
-       "title": "Revisar la caché",
+       "title": "Review the cache",
        "opened": 1797417978,
        "touched": 1797417978
       },
       {
        "kind": "commit",
        "id": "0000408",
-       "title": "Agregar el historial",
+       "title": "Add the history",
        "opened": 1797399978,
        "touched": 1797399978
       },
       {
        "kind": "commit",
        "id": "0000409",
-       "title": "Corregir el menú",
+       "title": "Fix the menu",
        "opened": 1797381978,
        "touched": 1797381978
       },
       {
        "kind": "commit",
        "id": "000040a",
-       "title": "Simplificar el resumen",
+       "title": "Simplify the summary",
        "opened": 1797363978,
        "touched": 1797363978
       },
       {
        "kind": "commit",
        "id": "000040b",
-       "title": "Medir los permisos",
+       "title": "Measure permissions",
        "opened": 1797345978,
        "touched": 1797345978
       },
       {
        "kind": "commit",
        "id": "000040c",
-       "title": "Documentar la búsqueda",
+       "title": "Document search",
        "opened": 1797327978,
        "touched": 1797327978
       },
       {
        "kind": "commit",
        "id": "000040d",
-       "title": "Revisar las notas",
+       "title": "Review notes",
        "opened": 1797309978,
        "touched": 1797309978
       },
       {
        "kind": "commit",
        "id": "000040e",
-       "title": "Agregar la caché",
+       "title": "Add the cache",
        "opened": 1797291978,
        "touched": 1797291978
       },
       {
        "kind": "commit",
        "id": "000040f",
-       "title": "Corregir el historial",
+       "title": "Fix the history",
        "opened": 1797273978,
        "touched": 1797273978
       },
       {
        "kind": "commit",
        "id": "0000410",
-       "title": "Simplificar el menú",
+       "title": "Simplify the menu",
        "opened": 1797255978,
        "touched": 1797255978
       },
       {
        "kind": "commit",
        "id": "0000411",
-       "title": "Medir el resumen",
+       "title": "Measure the summary",
        "opened": 1797237978,
        "touched": 1797237978
       },
       {
        "kind": "commit",
        "id": "0000412",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797219978,
        "touched": 1797219978
       },
       {
        "kind": "commit",
        "id": "0000413",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797201978,
        "touched": 1797201978
       },
       {
        "kind": "commit",
        "id": "0000414",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797183978,
        "touched": 1797183978
       },
       {
        "kind": "commit",
        "id": "0000415",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797165978,
        "touched": 1797165978
       },
@@ -1258,7 +1258,7 @@
       {
        "kind": "issue",
        "id": "20",
-       "title": "Simplificar los permisos",
+       "title": "Simplify permissions",
        "opened": 1797871578,
        "touched": 1797871578,
        "labels": [
@@ -1268,7 +1268,7 @@
       {
        "kind": "issue",
        "id": "21",
-       "title": "Medir la búsqueda",
+       "title": "Measure search",
        "opened": 1797799578,
        "touched": 1797799578,
        "labels": [
@@ -1278,7 +1278,7 @@
       {
        "kind": "issue",
        "id": "22",
-       "title": "Documentar las notas",
+       "title": "Document notes",
        "opened": 1797727578,
        "touched": 1797727578,
        "labels": [
@@ -1288,7 +1288,7 @@
       {
        "kind": "issue",
        "id": "23",
-       "title": "Revisar la caché",
+       "title": "Review the cache",
        "opened": 1797655578,
        "touched": 1797655578,
        "labels": [
@@ -1298,7 +1298,7 @@
       {
        "kind": "issue",
        "id": "24",
-       "title": "Agregar el historial",
+       "title": "Add the history",
        "opened": 1797583578,
        "touched": 1797583578,
        "labels": [
@@ -1308,7 +1308,7 @@
       {
        "kind": "issue",
        "id": "25",
-       "title": "Corregir el menú",
+       "title": "Fix the menu",
        "opened": 1797511578,
        "touched": 1797511578,
        "labels": [
@@ -1318,7 +1318,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1792795578,
        "touched": 1792795578,
        "labels": [
@@ -1328,7 +1328,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1794437178,
        "touched": 1794437178,
        "labels": [
@@ -1338,7 +1338,7 @@
       {
        "kind": "pr",
        "id": "35",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978,
        "ci": "success",
@@ -1351,7 +1351,7 @@
       {
        "kind": "pr",
        "id": "36",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797907578,
        "touched": 1797907578,
        "ci": "success",
@@ -1363,63 +1363,63 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797975978,
        "touched": 1797975978
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797939978,
        "touched": 1797939978
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797921978,
        "touched": 1797921978
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797903978,
        "touched": 1797903978
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797885978,
        "touched": 1797885978
       },
       {
        "kind": "commit",
        "id": "00003ee",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797867978,
        "touched": 1797867978
       },
       {
        "kind": "commit",
        "id": "00003ef",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797849978,
        "touched": 1797849978
       },
       {
        "kind": "commit",
        "id": "00003f0",
-       "title": "Agregar la búsqueda",
+       "title": "Add search",
        "opened": 1797831978,
        "touched": 1797831978
       },
@@ -1448,7 +1448,7 @@
       {
        "kind": "issue",
        "id": "1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797795978,
        "touched": 1797795978,
        "labels": [
@@ -1458,7 +1458,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797792378,
        "touched": 1797792378,
        "labels": [
@@ -1468,7 +1468,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797788778,
        "touched": 1797788778,
        "labels": [
@@ -1478,7 +1478,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797785178,
        "touched": 1797785178,
        "labels": [
@@ -1488,7 +1488,7 @@
       {
        "kind": "issue",
        "id": "5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797781578,
        "touched": 1797781578,
        "labels": [
@@ -1498,7 +1498,7 @@
       {
        "kind": "issue",
        "id": "6",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797777978,
        "touched": 1797777978,
        "labels": [
@@ -1508,7 +1508,7 @@
       {
        "kind": "issue",
        "id": "7",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797774378,
        "touched": 1797774378,
        "labels": [
@@ -1518,7 +1518,7 @@
       {
        "kind": "pr",
        "id": "15",
-       "title": "Medir las notas",
+       "title": "Measure notes",
        "opened": 1797885978,
        "touched": 1797885978,
        "ci": "success",
@@ -1530,56 +1530,56 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797835578,
        "touched": 1797835578
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797817578,
        "touched": 1797817578
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797799578,
        "touched": 1797799578
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797781578,
        "touched": 1797781578
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797763578,
        "touched": 1797763578
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797745578,
        "touched": 1797745578
       },
       {
        "kind": "commit",
        "id": "00003ee",
-       "title": "Documentar el resumen",
+       "title": "Document the summary",
        "opened": 1797727578,
        "touched": 1797727578
       },
       {
        "kind": "commit",
        "id": "00003ef",
-       "title": "Revisar los permisos",
+       "title": "Review permissions",
        "opened": 1797709578,
        "touched": 1797709578
       },
@@ -1608,7 +1608,7 @@
       {
        "kind": "issue",
        "id": "1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797965178,
        "touched": 1797965178,
        "labels": [
@@ -1618,7 +1618,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797961578,
        "touched": 1797961578,
        "labels": [
@@ -1628,7 +1628,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797957978,
        "touched": 1797957978,
        "labels": [
@@ -1638,7 +1638,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797954378,
        "touched": 1797954378,
        "labels": [
@@ -1663,7 +1663,7 @@
       {
        "kind": "issue",
        "id": "1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797651978,
        "touched": 1797651978,
        "labels": [
@@ -1673,7 +1673,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797648378,
        "touched": 1797648378,
        "labels": [
@@ -1683,7 +1683,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797644778,
        "touched": 1797644778,
        "labels": [
@@ -1693,7 +1693,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797641178,
        "touched": 1797641178,
        "labels": [
@@ -1703,7 +1703,7 @@
       {
        "kind": "issue",
        "id": "5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797637578,
        "touched": 1797637578,
        "labels": [
@@ -1713,7 +1713,7 @@
       {
        "kind": "issue",
        "id": "6",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797633978,
        "touched": 1797633978,
        "labels": [
@@ -1723,7 +1723,7 @@
       {
        "kind": "issue",
        "id": "7",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797630378,
        "touched": 1797630378,
        "labels": [
@@ -1733,7 +1733,7 @@
       {
        "kind": "issue",
        "id": "8",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797626778,
        "touched": 1797626778,
        "labels": [
@@ -1743,7 +1743,7 @@
       {
        "kind": "issue",
        "id": "9",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797623178,
        "touched": 1797623178,
        "labels": [
@@ -1753,7 +1753,7 @@
       {
        "kind": "pr",
        "id": "30",
-       "title": "Agregar la caché",
+       "title": "Add the cache",
        "opened": 1797727578,
        "touched": 1797799578,
        "closed": 1797799578,
@@ -1762,7 +1762,7 @@
       {
        "kind": "pr",
        "id": "31",
-       "title": "Corregir el historial",
+       "title": "Fix the history",
        "opened": 1797727578,
        "touched": 1797795978,
        "closed": 1797795978,
@@ -1771,7 +1771,7 @@
       {
        "kind": "pr",
        "id": "32",
-       "title": "Simplificar el menú",
+       "title": "Simplify the menu",
        "opened": 1797727578,
        "touched": 1797792378,
        "closed": 1797792378,
@@ -1780,7 +1780,7 @@
       {
        "kind": "pr",
        "id": "33",
-       "title": "Medir el resumen",
+       "title": "Measure the summary",
        "opened": 1797727578,
        "touched": 1797788778,
        "closed": 1797788778,
@@ -1789,7 +1789,7 @@
       {
        "kind": "pr",
        "id": "34",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797727578,
        "touched": 1797785178,
        "closed": 1797785178,
@@ -1798,35 +1798,35 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797968778,
        "touched": 1797968778
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797950778,
        "touched": 1797950778
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797932778,
        "touched": 1797932778
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797914778,
        "touched": 1797914778
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797896778,
        "touched": 1797896778
       },
@@ -1854,19 +1854,19 @@
        "package": "dom-tools",
        "severity": "high",
        "fixed_in": null,
-       "title": "Entrada sin validar en dom-tools"
+       "title": "Unchecked input in dom-tools"
       },
       {
        "package": "dom-tools",
        "severity": "moderate",
        "fixed_in": null,
-       "title": "Entrada sin validar en dom-tools"
+       "title": "Unchecked input in dom-tools"
       },
       {
        "package": "mini-http",
        "severity": "low",
        "fixed_in": "4.0.1",
-       "title": "Entrada sin validar en mini-http"
+       "title": "Unchecked input in mini-http"
       }
      ],
      "batches": [],
@@ -1874,7 +1874,7 @@
       {
        "kind": "issue",
        "id": "1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797831978,
        "touched": 1797831978,
        "labels": [
@@ -1884,7 +1884,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797828378,
        "touched": 1797828378,
        "labels": [
@@ -1894,7 +1894,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797824778,
        "touched": 1797824778,
        "labels": [
@@ -1904,7 +1904,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797821178,
        "touched": 1797821178,
        "labels": [
@@ -1914,7 +1914,7 @@
       {
        "kind": "issue",
        "id": "5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797817578,
        "touched": 1797817578,
        "labels": [
@@ -1924,7 +1924,7 @@
       {
        "kind": "pr",
        "id": "18",
-       "title": "Agregar el menú",
+       "title": "Add the menu",
        "opened": 1797875178,
        "touched": 1797875178,
        "ci": "success",
@@ -1936,21 +1936,21 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797972378,
        "touched": 1797972378
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797954378,
        "touched": 1797954378
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797936378,
        "touched": 1797936378
       },
@@ -2007,7 +2007,7 @@
       {
        "kind": "issue",
        "id": "1",
-       "title": "Corregir las notas",
+       "title": "Fix notes",
        "opened": 1797903978,
        "touched": 1797903978,
        "labels": [
@@ -2017,7 +2017,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797900378,
        "touched": 1797900378,
        "labels": [
@@ -2027,7 +2027,7 @@
       {
        "kind": "issue",
        "id": "3",
-       "title": "Medir el historial",
+       "title": "Measure the history",
        "opened": 1797896778,
        "touched": 1797896778,
        "labels": [
@@ -2037,7 +2037,7 @@
       {
        "kind": "issue",
        "id": "4",
-       "title": "Documentar el menú",
+       "title": "Document the menu",
        "opened": 1797893178,
        "touched": 1797893178,
        "labels": [
@@ -2047,7 +2047,7 @@
       {
        "kind": "issue",
        "id": "5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797889578,
        "touched": 1797889578,
        "labels": [
@@ -2057,7 +2057,7 @@
       {
        "kind": "issue",
        "id": "6",
-       "title": "Agregar los permisos",
+       "title": "Add permissions",
        "opened": 1797885978,
        "touched": 1797885978,
        "labels": [
@@ -2067,7 +2067,7 @@
       {
        "kind": "issue",
        "id": "7",
-       "title": "Corregir la búsqueda",
+       "title": "Fix search",
        "opened": 1797882378,
        "touched": 1797882378,
        "labels": [
@@ -2077,7 +2077,7 @@
       {
        "kind": "issue",
        "id": "8",
-       "title": "Simplificar las notas",
+       "title": "Simplify notes",
        "opened": 1797878778,
        "touched": 1797878778,
        "labels": [
@@ -2087,7 +2087,7 @@
       {
        "kind": "issue",
        "id": "9",
-       "title": "Medir la caché",
+       "title": "Measure the cache",
        "opened": 1797875178,
        "touched": 1797875178,
        "labels": [
@@ -2097,7 +2097,7 @@
       {
        "kind": "issue",
        "id": "10",
-       "title": "Documentar el historial",
+       "title": "Document the history",
        "opened": 1797871578,
        "touched": 1797871578,
        "labels": [
@@ -2107,7 +2107,7 @@
       {
        "kind": "issue",
        "id": "11",
-       "title": "Revisar el menú",
+       "title": "Review the menu",
        "opened": 1797867978,
        "touched": 1797867978,
        "labels": [
@@ -2117,7 +2117,7 @@
       {
        "kind": "issue",
        "id": "12",
-       "title": "Agregar el resumen",
+       "title": "Add the summary",
        "opened": 1797864378,
        "touched": 1797864378,
        "labels": [
@@ -2127,42 +2127,42 @@
       {
        "kind": "commit",
        "id": "00003e8",
-       "title": "Documentar los permisos",
+       "title": "Document permissions",
        "opened": 1797975978,
        "touched": 1797975978
       },
       {
        "kind": "commit",
        "id": "00003e9",
-       "title": "Revisar la búsqueda",
+       "title": "Review search",
        "opened": 1797957978,
        "touched": 1797957978
       },
       {
        "kind": "commit",
        "id": "00003ea",
-       "title": "Agregar las notas",
+       "title": "Add notes",
        "opened": 1797939978,
        "touched": 1797939978
       },
       {
        "kind": "commit",
        "id": "00003eb",
-       "title": "Corregir la caché",
+       "title": "Fix the cache",
        "opened": 1797921978,
        "touched": 1797921978
       },
       {
        "kind": "commit",
        "id": "00003ec",
-       "title": "Simplificar el historial",
+       "title": "Simplify the history",
        "opened": 1797903978,
        "touched": 1797903978
       },
       {
        "kind": "commit",
        "id": "00003ed",
-       "title": "Medir el menú",
+       "title": "Measure the menu",
        "opened": 1797885978,
        "touched": 1797885978
       },
@@ -2191,7 +2191,7 @@
       {
        "kind": "pr",
        "id": "5",
-       "title": "Revisar el resumen",
+       "title": "Review the summary",
        "opened": 1797975978,
        "touched": 1797975978,
        "ci": "pending",
@@ -2203,7 +2203,7 @@
       {
        "kind": "issue",
        "id": "2",
-       "title": "Simplificar la caché",
+       "title": "Simplify the cache",
        "opened": 1797727578,
        "touched": 1797727578,
        "labels": [

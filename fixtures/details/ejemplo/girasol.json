@@ -1,0 +1,22 @@
+{
+ "issue/1": {
+  "author": "ejemplo",
+  "body": "Fix notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/2": {
+  "author": "ejemplo",
+  "body": "Simplify the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/3": {
+  "author": "ejemplo",
+  "body": "Measure the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/4": {
+  "author": "ejemplo",
+  "body": "Document the menu so it is easier to follow.\n",
+  "comments": []
+ }
+}

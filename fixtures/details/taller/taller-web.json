@@ -1,0 +1,22 @@
+{
+ "pr/5": {
+  "author": "ejemplo",
+  "body": "Review the summary so it is easier to follow.\n",
+  "comments": [],
+  "added": 90,
+  "removed": 12,
+  "files": [
+   {
+    "path": "app.ts",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   }
+  ]
+ },
+ "issue/2": {
+  "author": "ejemplo",
+  "body": "Simplify the cache so it is easier to follow.\n",
+  "comments": []
+ }
+}

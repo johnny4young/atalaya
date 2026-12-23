@@ -54,6 +54,15 @@ icons! {
     Up => r##"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"##,
     Down => r##"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"##,
     Cross => r##"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"##,
+    Info => soft!(r##"<path d="M12 11.2v6M12 7h.01" stroke-width="2.8"/>"##),
+    Back => r##"<path d="m15 18-6-6 6-6"/>"##,
+    Above => r##"<path d="m18 15-6-6-6 6"/>"##,
+    Copy => r##"<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"##,
+    Link => r##"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"##,
+    Expand => r##"<path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/>"##,
+    Shrink => r##"<path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/>"##,
+    Plus => r##"<path d="M5 12h14"/><path d="M12 5v14"/>"##,
+    Minus => r##"<path d="M5 12h14"/>"##,
     Theme => r##"<circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="#000"/>"##,
 }
 
@@ -68,23 +77,21 @@ impl Icon {
         icon.with_timed_transformation(turn.with_max_fps(30.))
     }
 
-    pub fn of(item: &Item) -> (Icon, Tone, &'static str) {
+    pub fn of(item: &Item) -> (Icon, Tone) {
         match item.kind {
-            Kind::Commit => (Icon::Commit, Tone::Muted, "Commit"),
-            Kind::Release => (Icon::Release, Tone::Muted, "Release"),
-            Kind::Issue if item.closed.is_some() => {
-                (Icon::IssueClosed, Tone::Muted, "Issue cerrado")
-            }
-            Kind::Issue => (Icon::IssueOpen, Tone::Muted, "Issue abierto"),
-            Kind::Pr if item.merged => (Icon::PrMerged, Tone::Muted, "PR mergeado"),
-            Kind::Pr if item.closed.is_some() => (Icon::PrClosed, Tone::Muted, "PR cerrado"),
+            Kind::Commit => (Icon::Commit, Tone::Muted),
+            Kind::Release => (Icon::Release, Tone::Muted),
+            Kind::Issue if item.closed.is_some() => (Icon::IssueClosed, Tone::Muted),
+            Kind::Issue => (Icon::IssueOpen, Tone::Muted),
+            Kind::Pr if item.merged => (Icon::PrMerged, Tone::Muted),
+            Kind::Pr if item.closed.is_some() => (Icon::PrClosed, Tone::Muted),
             Kind::Pr => match item.ci {
-                Some(Ci::Failure) => (Icon::Bad, Tone::Bad, "CI falló"),
-                _ if item.conflict => (Icon::Conflict, Tone::Attention, "Conflicto con main"),
-                Some(Ci::Pending) => (Icon::Running, Tone::Running, "CI corriendo"),
-                Some(Ci::Cancelled) => (Icon::Cancelled, Tone::Muted, "CI cancelado"),
-                Some(Ci::Success) => (Icon::Ok, Tone::Ok, "CI en verde"),
-                None => (Icon::PrOpen, Tone::Muted, "PR abierto"),
+                Some(Ci::Failure) => (Icon::Bad, Tone::Bad),
+                _ if item.conflict => (Icon::Conflict, Tone::Attention),
+                Some(Ci::Pending) => (Icon::Running, Tone::Running),
+                Some(Ci::Cancelled) => (Icon::Cancelled, Tone::Muted),
+                Some(Ci::Success) => (Icon::Ok, Tone::Ok),
+                None => (Icon::PrOpen, Tone::Muted),
             },
         }
     }

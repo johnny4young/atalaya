@@ -1,0 +1,62 @@
+{
+ "issue/1": {
+  "author": "ejemplo",
+  "body": "Fix notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/2": {
+  "author": "ejemplo",
+  "body": "Simplify the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/3": {
+  "author": "ejemplo",
+  "body": "Measure the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/4": {
+  "author": "ejemplo",
+  "body": "Document the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/5": {
+  "author": "ejemplo",
+  "body": "Review the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "pr/18": {
+  "author": "ejemplo",
+  "body": "Add the menu so it is easier to follow.\n",
+  "comments": [],
+  "added": 12,
+  "removed": 12,
+  "files": [
+   {
+    "path": "ci.yml",
+    "added": 2,
+    "removed": 1,
+    "patch": "@@ -12,7 +12,9 @@ impl Shelf {\n     pub fn label(&self) -> String {\n-        self.name.clone()\n+        let left = self.available();\n+        format!(\"{} ({left} left)\", self.name)\n     }\n"
+   }
+  ]
+ },
+ "commit/00003e8": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003e9": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ea": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "release/v2.4.0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ }
+}

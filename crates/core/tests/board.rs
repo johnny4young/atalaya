@@ -4,7 +4,7 @@ use std::collections::HashSet;
 fn board() -> (Snapshot, Clock) {
     let board: Snapshot =
         serde_json::from_str(include_str!("../../../fixtures/board.json")).unwrap();
-    let clock = Clock::new(board.now, board.last_visit, jiff::tz::TimeZone::UTC);
+    let clock = Clock::new(board.now, board.last_visit, jiff::tz::TimeZone::UTC, Lang::Es);
     (board, clock)
 }
 

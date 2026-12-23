@@ -127,16 +127,6 @@ pub enum Column {
 impl Column {
     pub const ALL: [Column; 5] =
         [Column::Prs, Column::Issues, Column::Bugs, Column::Done, Column::Unreleased];
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Column::Prs => "PRs",
-            Column::Issues => "Issues",
-            Column::Bugs => "Bugs",
-            Column::Done => "Terminado",
-            Column::Unreleased => "Sin publicar",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

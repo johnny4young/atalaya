@@ -11,7 +11,7 @@ use screen::Screen;
 fn main() {
     let mut s = Screen::open(1440., 900.);
     s.capture("1-start");
-    assert!(s.top("almacen: histórico") < s.top("brujula: histórico"));
+    assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
 
     s.click("almacen: 20 Issues");
@@ -24,13 +24,13 @@ fn main() {
     s.settle();
     assert!(!s.is_on("almacen: 20 Issues"), "a second click closes it");
 
-    let before = s.top("cometa: histórico");
+    let before = s.top("cometa: Histórico");
     s.click("Ordenar por Sin publicar");
     s.after(60);
-    let middle = s.top("cometa: histórico");
+    let middle = s.top("cometa: Histórico");
     s.capture("4-sort-midway");
     s.settle();
-    let after = s.top("cometa: histórico");
+    let after = s.top("cometa: Histórico");
     assert!(after < middle && middle < before, "the row travels: {before} {middle} {after}");
     s.click("Ordenar por Estado");
     s.settle();
@@ -49,12 +49,12 @@ fn main() {
     s.settle();
     assert_eq!(left(&mut s), before, "a new CI state must not move the columns");
     s.capture("13-ci-running");
-    let calm = s.top("islote: histórico");
+    let calm = s.top("islote: Histórico");
     s.simulate(4);
     s.after(80);
     s.capture("5-event-midway");
     s.settle();
-    assert!(s.top("islote: histórico") < calm, "a failure climbs");
+    assert!(s.top("islote: Histórico") < calm, "a failure climbs");
     s.capture("6-event");
     s.simulate(6);
     s.settle();
@@ -74,8 +74,10 @@ fn main() {
     s.capture("9-spaces");
     s.click("taller");
     s.settle();
-    assert!(s.shows("taller-api: histórico") && !s.shows("almacen: histórico"));
+    assert!(s.shows("taller-api: Histórico") && !s.shows("almacen: Histórico"));
     s.capture("10-other-space");
+
+    reading();
 
     // Every number still fits at the smallest size the window allows.
     let mut small = Screen::open(1200., 620.);
@@ -85,4 +87,98 @@ fn main() {
     small.settle();
     small.capture("11-smallest-window");
     println!("render: ok");
+}
+
+/// Opens items in place, looks at their pictures and copies them.
+fn reading() {
+    let mut s = Screen::open(1440., 900.);
+    s.click("almacen: 3 PRs");
+    s.settle();
+    let pr = "#320 Simplify the summary";
+    s.click(pr);
+    s.after(60);
+    s.capture("20-reading-midway");
+    s.load();
+    s.capture("21-reading");
+    assert!(s.shows("How it was measured") && s.shows("src/stock.rs"));
+    assert!(s.shows("almacen: Histórico"), "the board stays in view");
+
+    // The link to #210 opens it here.
+    s.click_at(511., 670.);
+    s.load();
+    s.capture("30-link");
+    s.press("l");
+    s.press("l");
+    assert_eq!(s.copied(), "https://github.com/ejemplo/almacen/issues/210");
+    s.press("escape");
+    s.load();
+    assert!(s.shows("How it was measured"), "goes back to the PR that had the link");
+
+    s.click("Copiar enlace");
+    assert_eq!(s.copied(), "https://github.com/ejemplo/almacen/pull/320");
+    s.click("Copiar contenido");
+    let text = s.copied();
+    assert!(text.starts_with("# Simplify the summary\n") && text.contains("| Search | 420 ms |"));
+    assert!(text.contains("**revisora**") && s.shows("Contenido copiado"));
+    s.after(2000);
+    assert!(!s.shows("Contenido copiado"), "the notice leaves by itself");
+
+    s.click("Ampliar");
+    s.settle();
+    s.capture("22-expanded");
+    s.click("src/stock.rs");
+    s.settle();
+    s.capture("23-diff");
+    s.press("space");
+    s.settle();
+    s.capture("29-further");
+    s.press("home");
+    s.click("Reducir");
+    s.settle();
+
+    s.click("Imagen 1");
+    s.load();
+    s.capture("24-picture");
+    let fit = "Ajustar: ";
+    let scale =
+        |s: &mut Screen| (1..=400).find(|n| s.shows(&format!("{fit}{n} %"))).expect("a scale");
+    let whole = scale(&mut s);
+    s.press("+");
+    s.settle();
+    assert!(scale(&mut s) > whole);
+    s.capture("25-zoomed");
+    s.press("0");
+    s.settle();
+    assert_eq!(scale(&mut s), whole);
+    s.press("right");
+    s.load();
+    s.press("escape");
+    assert!(!s.shows(&format!("{fit}{whole} %")) && s.shows("Copiar enlace"), "back to the text");
+
+    s.press("j");
+    s.load();
+    s.capture("26-audit");
+    assert!(s.shows("brujula #50: Bump yaml-lite to 2.1.4"), "says who already fixed it");
+    s.press("k");
+    s.load();
+    assert!(s.shows("How it was measured"));
+    s.press("escape");
+    s.settle();
+    assert!(s.shows(pr), "back to the list");
+
+    s.click("Idioma: Español");
+    s.settle();
+    assert!(s.shows("Language: English") && s.shows("almacen: History"));
+    s.press("enter");
+    s.load();
+    s.click("Change theme");
+    s.settle();
+    s.capture("27-english-dark");
+    s.press("escape");
+    s.press("escape");
+    s.click("Last week");
+    s.settle();
+    s.capture("28-this-week");
+    s.click("Copy list");
+    assert!(s.copied().contains("## This week"), "{}", s.copied());
 }

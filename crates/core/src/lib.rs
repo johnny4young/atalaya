@@ -1,11 +1,16 @@
 //! Board model and rules. No UI and no network, so every rule can be tested alone.
 
+mod detail;
+pub mod github;
+mod lang;
 mod lines;
 mod model;
 mod status;
 mod time;
 
-pub use lines::{Line, lines};
+pub use detail::{Comment, Detail, Failure, File, happened, issue_in, lifespan};
+pub use lang::Lang;
+pub use lines::{Line, lines, list_markdown};
 pub use model::*;
 pub use status::{Clash, Level};
 pub use time::Clock;

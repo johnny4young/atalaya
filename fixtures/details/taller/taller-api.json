@@ -1,0 +1,97 @@
+{
+ "issue/1": {
+  "author": "ejemplo",
+  "body": "Fix notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/2": {
+  "author": "ejemplo",
+  "body": "Simplify the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/3": {
+  "author": "ejemplo",
+  "body": "Measure the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/4": {
+  "author": "ejemplo",
+  "body": "Document the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/5": {
+  "author": "ejemplo",
+  "body": "Review the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/6": {
+  "author": "ejemplo",
+  "body": "Add permissions so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/7": {
+  "author": "ejemplo",
+  "body": "Fix search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/8": {
+  "author": "ejemplo",
+  "body": "Simplify notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/9": {
+  "author": "ejemplo",
+  "body": "Measure the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/10": {
+  "author": "ejemplo",
+  "body": "Document the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/11": {
+  "author": "ejemplo",
+  "body": "Review the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/12": {
+  "author": "ejemplo",
+  "body": "Add the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "commit/00003e8": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003e9": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ea": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003eb": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ec": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ed": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "release/v0.3.0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ }
+}

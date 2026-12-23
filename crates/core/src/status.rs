@@ -23,10 +23,6 @@ pub struct Clash<'a> {
     pub files: usize,
 }
 
-pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// Files every PR touches; sharing them says nothing about a real conflict.
 fn is_noise(path: &str) -> bool {
     let p = path.to_lowercase();
@@ -98,35 +94,36 @@ impl Repo {
 
     /// Everything that needs a look, most urgent first.
     pub fn signals(&self, clock: &Clock) -> Vec<(Level, String)> {
+        let lang = clock.lang;
         let mut out = vec![];
         if self.main_failing {
-            out.push((Level::Bad, "main está fallando".into()));
+            out.push((Level::Bad, lang.main_failing().into()));
         }
         let failing = self.failing_prs().count();
         if failing > 0 {
-            out.push((Level::Bad, plural(failing, "PR fallando", "PRs fallando")));
+            out.push((Level::Bad, lang.prs_failing(failing)));
         }
         let high = self.alerts.iter().filter(|a| a.severity <= Severity::High).count();
         let mut attention = |text| out.push((Level::Attention, text));
         if high > 0 {
-            attention(plural(high, "alerta alta", "alertas altas"));
+            attention(lang.high_alerts(high));
         }
-        let crossing = self.merge_order().len();
-        if crossing > 0 {
-            attention(format!("{crossing} PRs se cruzan"));
+        let overlap = self.merge_order().len();
+        if overlap > 0 {
+            attention(lang.prs_overlap(overlap));
         }
         if self.release_pending {
-            attention(format!("{} sin publicar", self.ahead));
+            attention(lang.unreleased(self.ahead));
         }
         let old = self.old_issues(clock).len();
         if old > 0 {
-            attention(format!("{} de hace +30 días", plural(old, "issue", "issues")));
+            attention(lang.issues_over_30_days(old));
         }
         if self.last_commit.is_none_or(|t| clock.now - t > ASLEEP_DAYS * 86_400) {
-            attention("Dormido".into());
+            attention(lang.asleep().into());
         }
         if high == 0 && !self.alerts.is_empty() {
-            attention(plural(self.alerts.len(), "alerta", "alertas"));
+            attention(lang.alerts(self.alerts.len()));
         }
         out
     }
