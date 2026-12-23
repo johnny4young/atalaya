@@ -161,6 +161,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Self {
         gpui_kit::component::set_locale(&lang.code().to_lowercase());
+        crate::menu::write(lang, cx);
         let clock = Clock::of(&snapshot, lang);
         let period = clock.period(Since::default());
         let frame =
@@ -267,6 +268,7 @@ impl Dashboard {
         let code = self.clock.lang.code().to_lowercase();
         self.keep(|s| s.lang = Some(code));
         gpui_kit::component::set_locale(&self.clock.lang.code().to_lowercase());
+        crate::menu::write(self.clock.lang, cx);
         // Built from nothing: a translation is not a change in the data, so nothing animates.
         self.frame = build(self, None, window);
         self.slide_from = None;

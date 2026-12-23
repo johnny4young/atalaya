@@ -6,6 +6,7 @@ mod frame;
 mod help;
 mod icons;
 mod library;
+pub mod menu;
 mod online;
 mod palette;
 mod panel;
