@@ -133,7 +133,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// One question about every repo at once: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
+const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
 
 const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
@@ -507,9 +507,14 @@ impl Reader<'_> {
     fn pulse(&self, repo: &mut Repo, pulse: &Value) -> Result<(), Fault> {
         let main = text(pulse, "/defaultBranchRef/target/statusCheckRollup/state");
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
-        repo.alerts_on = pulse["hasVulnerabilityAlertsEnabled"].as_bool().unwrap_or(true);
+        let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
+        repo.alerts_on = enabled.unwrap_or(true);
         repo.alerts = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
         repo.alerts.sort_by_key(|a| a.severity);
+        // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
+        let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
+        let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
+        repo.alerts_hidden = !read && repo.alerts.is_empty();
         repo.ready.clear();
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());

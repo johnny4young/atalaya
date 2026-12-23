@@ -19,6 +19,7 @@ impl Repo {
             last_commit: None,
             ready: vec![],
             alerts_on: true,
+            alerts_hidden: false,
             alerts: vec![],
             batches: vec![],
             items: vec![],
