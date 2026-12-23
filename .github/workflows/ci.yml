@@ -49,7 +49,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
         env:
           # GPUI cannot draw off screen on Windows: there the tests run without pictures.
           CAPTURES: ${{ runner.os != 'Windows' && format('{0}/captures', runner.temp) || '' }}
