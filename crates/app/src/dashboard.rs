@@ -497,6 +497,7 @@ impl Dashboard {
             .child(self.repos_button(cx))
             .child(div().flex_1())
             .child(periods)
+            .children(self.new_version(cx).map(|d| div().ml(px(8.)).child(d)))
             .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
                 div()

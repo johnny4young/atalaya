@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 app="dist/Atalaya.app"
-[ -z "${SIGN_IDENTITY:-}" ] || codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$app"
-codesign --verify --strict "$app"
+[ -z "${SIGN_IDENTITY:-}" ] || scripts/sign.sh "$SIGN_IDENTITY" "$app"
+codesign --verify --deep --strict "$app"
 disk="$(mktemp -d)"
 trap 'rm -rf "$disk"' EXIT
 cp -R "$app" "$disk/"

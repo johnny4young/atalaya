@@ -70,6 +70,7 @@ fn start() -> Result<()> {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         atalaya::menu::init(cx);
+        let updater = board.is_none() && atalaya::updates::start(lang, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -95,8 +96,11 @@ fn start() -> Result<()> {
             cx.new(|cx| match board {
                 Some((board, library)) => Dashboard::new(board, library, lang, demo, window, cx),
                 None => {
-                    let live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
+                    let mut live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
                     live.watch(window, cx);
+                    if let Some(command) = atalaya::updates::command().filter(|_| !updater) {
+                        live.announce(command);
+                    }
                     live
                 }
             })

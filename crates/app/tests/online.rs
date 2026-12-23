@@ -33,6 +33,8 @@ struct World {
     /// What the login ends with.
     login: Option<Fault>,
     asked: Vec<String>,
+    /// The last version of Atalaya.
+    version: &'static str,
 }
 
 #[derive(Clone)]
@@ -157,7 +159,11 @@ impl Source for Fake {
         })
     }
 
-    fn rest(&self, _: &str) -> Result<String, Fault> {
+    fn rest(&self, path: &str) -> Result<String, Fault> {
+        if path.ends_with("atalaya/releases/latest") {
+            let version = self.world.lock().unwrap().version;
+            return Ok(json!({ "tag_name": version }).to_string());
+        }
         Ok("[]".into())
     }
 
@@ -511,5 +517,29 @@ fn main() {
         assert!(s.shows("faro: 1 PRs"));
     }
     assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
+    drop(s);
+
+    // Without an updater, a new version shows how to install it. It is looked for once a day.
+    let (home, door) = (Home { folder: folder.clone() }, Arc::new(fake.clone()));
+    let mut s = Screen::draw(1440., 900., move |window, cx| {
+        let mut live = Dashboard::online(home, door, Lang::Es, window, cx);
+        live.announce(|version| format!("instala {version}"));
+        live
+    });
+    let news = "Atalaya 99.1.0: Copiar el comando que la instala";
+    s.load();
+    assert!(!s.shows(news));
+    world.lock().unwrap().version = "v99.1.0";
+    s.click("Actualizar");
+    s.load();
+    assert!(!s.shows(news), "it was just looked for");
+    s.after(24 * 60 * 60 * 1000);
+    s.load();
+    s.click("Actualizar");
+    s.load();
+    s.capture("30-version");
+    s.click(news);
+    assert_eq!(s.copied(), "instala 99.1.0");
+    drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

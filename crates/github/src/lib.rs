@@ -2,12 +2,14 @@
 //! so the app never sees a token.
 
 mod gh;
+mod release;
 mod repos;
 mod store;
 mod sync;
 mod text;
 
 pub use gh::{Door, Fault, Gh, GhDoor, Install, Source, install, log_in};
+pub use release::{REPO, newer};
 pub use repos::{Listed, active, list};
 pub use store::{Home, Own, Pick, Settings, Store};
 pub use sync::{Mark, Report, Saved, arrange, refresh};
