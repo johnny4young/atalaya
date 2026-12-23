@@ -95,3 +95,14 @@ fn periods_follow_the_calendar_and_do_not_overlap() {
     assert_eq!(of(Since::LastMonth), month);
     assert!(month.holds(month.from) && !month.holds(month.to));
 }
+
+#[test]
+fn the_last_visit_says_its_day() {
+    let at = |hours: i64, lang| {
+        Clock::new(NOW, NOW - hours * 3600, TimeZone::UTC, lang).named(Since::LastVisit)
+    };
+    assert!(at(0, Lang::Es).starts_with("Desde hoy "));
+    assert!(at(24, Lang::En).starts_with("Since yesterday "));
+    let older = at(24 * 5, Lang::Es);
+    assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
+}

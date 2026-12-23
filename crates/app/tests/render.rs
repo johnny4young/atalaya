@@ -14,6 +14,23 @@ fn main() {
     assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
 
+    s.point("almacen: 3 PRs");
+    s.capture("31-explained");
+    s.point("almacen: 2 CI falló");
+    s.capture("32-state-explained");
+    s.point("almacen: 2 PRs fallando, 1 alerta alta, 2 PRs se cruzan, 1 issue de +30 días");
+    s.capture("33-status-explained");
+
+    s.click("almacen: 2 CI falló");
+    s.settle();
+    assert!(s.is_on("almacen: 3 PRs"), "several PRs open their list");
+    s.click("almacen: #322 Document search: CI cancelado");
+    s.load();
+    assert!(s.shows("Copiar enlace"), "a single one opens at once");
+    s.press("escape");
+    s.press("escape");
+    s.settle();
+
     s.click("almacen: 20 Issues");
     s.after(60);
     s.capture("2-selection-midway");
@@ -90,7 +107,7 @@ fn main() {
 
     s.with(|window, cx| window.press("down", cx));
     s.settle();
-    let first = "almacen: 2 PRs fallando, 1 alerta alta, 2 PRs se cruzan, 1 issue de hace +30 días";
+    let first = "almacen: 2 PRs fallando, 1 alerta alta, 2 PRs se cruzan, 1 issue de +30 días";
     assert!(s.is_on(first), "arrows move the selection");
     s.capture("7-one-repo");
     s.with(|window, cx| window.press("escape", cx));
@@ -115,7 +132,8 @@ fn main() {
     small.click("Histórico");
     small.settle();
     small.capture("11-smallest-window");
-    let hour = (0..24 * 60).map(|m| format!("Periodo: Última visita {:02}:{:02}", m / 60, m % 60));
+    let visit = |day: &str, m: i32| format!("Periodo: Desde {day} {:02}:{:02}", m / 60, m % 60);
+    let hour = ["hoy", "ayer"].into_iter().flat_map(|d| (0..24 * 60).map(move |m| visit(d, m)));
     let button = hour.into_iter().find(|label| small.shows(label)).expect("the period button");
     small.click(&button);
     small.settle();

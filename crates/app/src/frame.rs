@@ -1,15 +1,18 @@
 use crate::{
-    columns::{COUNT, Columns},
+    columns::{COUNT, Columns, Room},
     icons::Icon,
     palette::Tone,
 };
-use atalaya_core::{Clock, Column, Delta, Item, Kind, Level, Period, Repo, Sort, Space, View};
+use atalaya_core::{Clock, Column, Delta, Item, Level, Period, Repo, Sort, Space, View};
 use gpui_kit::{FontWeight, SharedString};
 
-pub const CHIP: f32 = 25.;
-const CHIPS: usize = 8;
+/// A dot between two reasons, with the gap at each side.
+const SEPARATOR: f32 = 17.;
+/// Every way an open PR can stand, what is broken first.
+pub const STATES: [Icon; 6] =
+    [Icon::Bad, Icon::Running, Icon::Conflict, Icon::Cancelled, Icon::PrOpen, Icon::Ok];
 /// Room for the five CI states with their counts, kept free so columns stay put when one appears.
-const ALL_STATES: f32 = 190.;
+const ALL_STATES: f32 = 180.;
 
 /// A value that remembers when it last changed, so only that change is animated.
 #[derive(Clone, PartialEq, Debug)]
@@ -39,11 +42,55 @@ pub struct Cell {
     pub closed: Live<SharedString>,
 }
 
+/// The open PRs that stand the same way.
 pub struct Chip {
-    pub key: SharedString,
     pub mark: Live<Mark>,
-    pub count: Option<Live<SharedString>>,
+    pub count: Live<SharedString>,
     pub label: SharedString,
+    /// The only PR of the group, to open it straight away.
+    pub one: Option<String>,
+}
+
+/// Everything that needs a look, as many in full as there is room for.
+pub struct Status {
+    pub reasons: Vec<(Live<SharedString>, Tone)>,
+    /// What to say about the rest when only the first ones are written.
+    pub rest: Vec<SharedString>,
+    fits: Vec<f32>,
+}
+
+impl Status {
+    fn new(input: &Input, before: Option<&Status>, reasons: Vec<(String, Tone)>) -> Self {
+        let measure = |text: &str| (input.measure)(text, 14., FontWeight::NORMAL);
+        let (mut rest, mut fits, mut width) = (vec![], vec![], 32. + 12.);
+        for (n, (text, _)) in reasons.iter().enumerate() {
+            width += measure(text) + if n > 0 { SEPARATOR } else { 0. };
+            let left = reasons.len() - n - 1;
+            let more = if left > 0 { input.clock.lang.warnings(left) } else { String::new() };
+            fits.push(width + if left > 0 { SEPARATOR + measure(&more) } else { 0. });
+            rest.push(more.into());
+        }
+        let live = |(n, (text, tone)): (usize, (String, Tone))| {
+            let was = before.and_then(|b| b.reasons.get(n)).map(|r| &r.0);
+            (Live::new(text.into(), was, input.refresh, true), tone)
+        };
+        Self { reasons: reasons.into_iter().enumerate().map(live).collect(), rest, fits }
+    }
+
+    /// How many reasons fit, and the width they take. None when even one has to be cut.
+    pub fn fit(&self, room: f32) -> Option<(usize, f32)> {
+        (0..self.fits.len()).rev().find(|&n| self.fits[n] <= room).map(|n| (n + 1, self.fits[n]))
+    }
+
+    /// Width with this many reasons in full, or with all when there are fewer.
+    fn width(&self, reasons: usize) -> f32 {
+        self.fits[reasons.min(self.fits.len()) - 1]
+    }
+
+    pub fn all(&self) -> String {
+        let all: Vec<_> = self.reasons.iter().map(|r| r.0.value.as_ref()).collect();
+        all.join(", ")
+    }
 }
 
 pub struct Row {
@@ -52,11 +99,7 @@ pub struct Row {
     pub name: SharedString,
     pub name_w: f32,
     pub mark: Option<Live<Mark>>,
-    pub tone: Tone,
-    pub reason: Live<SharedString>,
-    pub more: Live<SharedString>,
-    pub all_reasons: SharedString,
-    pub status_w: f32,
+    pub status: Status,
     pub cells: [Cell; Column::COUNT],
     pub chips: Vec<Chip>,
     pub release: SharedString,
@@ -70,12 +113,10 @@ pub struct Row {
 /// Everything the board shows, worked out once per change instead of once per frame.
 pub struct Frame {
     pub rows: Vec<Row>,
-    pub widths: Widths,
-    /// Room the release tag takes inside its column.
-    pub release: f32,
-    /// Room kept for CI states that no PR has now.
-    pub spare: f32,
-    pub needed: [f32; COUNT],
+    widths: Widths,
+    /// The same without room for what each number is.
+    tight: Widths,
+    pub room: Room,
 }
 
 pub struct Input<'a> {
@@ -133,25 +174,33 @@ impl Frame {
         let pill = widest(&|r| {
             r.cells.iter().map(|c| measure(&c.text.value, 16., bold)).fold(0., f32::max)
         });
-        // Never narrower than two digits, so a first change does not push the columns.
-        let changes = |weight: FontWeight, text: &dyn Fn(&Cell) -> SharedString| {
-            let least = measure("+99", 13., weight);
+        let small = |text: &str| measure(text, 11., FontWeight::NORMAL);
+        let lang = clock.lang;
+        let first = small(lang.now()).max(small(lang.opened_in_period()));
+        let pill = (pill + 16.).max(first + 12.);
+        // Never narrower than its title, so a first change does not push the columns.
+        let changes = |least: f32, text: &dyn Fn(&Cell) -> SharedString| {
             Column::ALL.map(|c| {
-                widest(&|r| measure(&text(&r.cells[slot(c)]), 13., weight)).max(least) + 5.
+                let cell = |r: &Row| measure(&text(&r.cells[slot(c)]), 13., FontWeight::NORMAL);
+                widest(&cell).max(least) + 4.
             })
         };
-        let widths = Widths {
-            pill: (pill + 18.).max(50.),
-            opened: changes(bold, &|c| c.opened.value.clone()),
-            closed: changes(FontWeight::NORMAL, &|c| c.closed.value.clone()),
+        let with = |opened: f32, closed: f32| Widths {
+            pill,
+            opened: changes(opened, &|c| c.opened.value.clone()),
+            closed: changes(closed, &|c| c.closed.value.clone()),
         };
+        let widths = with(small(lang.opened_in_period()), small(lang.closed_in_it()));
+        let least = measure("+99", 13., FontWeight::NORMAL);
+        let tight = with(least, least);
         let release = widest(&|r| measure(&r.release, 13., FontWeight::NORMAL)) + 4.;
         // The sort arrow falls in the margin between two titles; only the last one has none.
-        let head = |text: &str| measure(text, 13., FontWeight::NORMAL) + 20.;
+        let head = |text: &str| measure(text, 13., FontWeight::NORMAL) + 12.;
         let chips = widest(&|r| chips_width(r, measure));
         let mut needed = [0.; COUNT];
         needed[0] = widest(&|r| r.name_w).max(110.) + 8.;
-        needed[1] = widest(&|r| r.status_w) + 8.;
+        needed[1] = widest(&|r| r.status.width(2)) + 8.;
+        let second = needed[1] - widest(&|r| r.status.width(1)) - 8.;
         for (i, column) in Column::ALL.into_iter().enumerate() {
             let extra = match column {
                 Column::Prs => chips.max(ALL_STATES) + 4.,
@@ -161,8 +210,18 @@ impl Frame {
             needed[i + 2] = (widths.cell(column) + extra).max(head(clock.lang.column(column))) + 8.;
         }
         needed[COUNT - 1] = widest(&|r| measure(&r.last_commit, 13., FontWeight::NORMAL) + 20.)
-            .max(head(clock.lang.last_commit()) + 18.);
-        Self { rows, widths, release, spare: (ALL_STATES - chips).max(0.), needed }
+            .max(head(clock.lang.last()) + 26.);
+        let mut words = [0.; COUNT];
+        for (i, column) in Column::ALL.into_iter().enumerate() {
+            words[i + 2] = (widths.cell(column) - tight.cell(column)).max(0.);
+        }
+        let spare = (ALL_STATES - chips).max(0.);
+        let room = Room { needed, second, release, spare, words };
+        Self { rows, widths, tight, room }
+    }
+
+    pub fn widths(&self, columns: &Columns) -> Widths {
+        if columns.shows_words { self.widths } else { self.tight }
     }
 
     pub fn row_of(&self, repo: Option<&str>) -> Option<usize> {
@@ -176,10 +235,12 @@ impl Frame {
         let row = &self.rows[index];
         let (x, w, h) = match view {
             View::History => (columns.x[0], row.name_w, row_h.min(40.) - 4.),
-            View::Status => {
-                (columns.x[1], row.status_w.min(columns.w[1] - 8.), row_h.min(40.) - 4.)
-            }
-            View::Column(c) => (columns.x[2 + slot(c)], self.widths.cell(c), 30.),
+            View::Status => (
+                columns.x[1],
+                row.status.fit(columns.w[1] - 8.).map_or(columns.w[1] - 8., |f| f.1),
+                row_h.min(40.) - 4.,
+            ),
+            View::Column(c) => (columns.x[2 + slot(c)], self.widths(columns).cell(c), 30.),
             View::Shared => return None,
         };
         Some([x, index as f32 * row_h + (row_h - h) / 2., w, h])
@@ -191,11 +252,33 @@ pub fn slot(column: Column) -> usize {
 }
 
 fn chips_width(row: &Row, measure: &dyn Fn(&str, f32, FontWeight) -> f32) -> f32 {
-    let one = |c: &Chip| match &c.count {
-        Some(n) => 18. + 3. + measure(&n.value, 13., FontWeight::NORMAL) + 8.,
-        None => CHIP,
-    };
+    let one = |c: &Chip| 18. + 3. + measure(&c.count.value, 13., FontWeight::NORMAL) + 6.;
     row.chips.iter().map(one).sum()
+}
+
+fn chips<'a>(
+    input: &Input,
+    before: Option<&Row>,
+    prs: impl Iterator<Item = &'a Item>,
+) -> Vec<Chip> {
+    let prs: Vec<_> = prs.map(|pr| (Icon::of(pr), pr)).collect();
+    let group = |icon: Icon| {
+        let of: Vec<_> = prs.iter().filter(|p| p.0.0 == icon).collect();
+        let ((_, tone), first) = **of.first()?;
+        let was = before.and_then(|r| r.chips.iter().find(|c| c.mark.value.0 == icon));
+        let count = of.len().to_string();
+        let state = input.clock.lang.state(first);
+        Some(Chip {
+            mark: Live::new((icon, tone), was.map(|w| &w.mark), input.refresh, true),
+            label: match of.len() {
+                1 => format!("#{} {}: {state}", first.id, first.title).into(),
+                n => format!("{n} {state}").into(),
+            },
+            count: Live::new(count.into(), was.map(|w| &w.count), input.refresh, true),
+            one: (of.len() == 1).then(|| first.id.clone()),
+        })
+    };
+    STATES.into_iter().filter_map(group).collect()
 }
 
 fn cells(
@@ -222,7 +305,7 @@ fn cells(
 }
 
 fn totals(input: &Input, before: Option<&Row>) -> Row {
-    let Input { space, clock, period, refresh, measure, .. } = *input;
+    let Input { space, clock, period, measure, .. } = *input;
     let repos = space.own();
     let lang = clock.lang;
     let levels: Vec<Level> = repos.iter().map(|r| Level::of(&r.signals(clock))).collect();
@@ -234,45 +317,21 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         .into_iter()
         .flatten()
         .collect();
-    let reason = if parts.is_empty() { lang.up_to_date().into() } else { parts.join(", ") };
-    let status_w = 34. + measure(&reason, 14., FontWeight::NORMAL) + 12.;
-
-    let open: Vec<_> = repos.iter().flat_map(Repo::open_prs).map(|i| (Icon::of(i), i)).collect();
-    let kinds = [Icon::Bad, Icon::Running, Icon::Conflict, Icon::Cancelled, Icon::Ok];
-    let chips = kinds.into_iter().filter_map(|icon| {
-        let of: Vec<_> = open.iter().filter(|m| m.0.0 == icon).collect();
-        let ((_, tone), first) = **of.first()?;
-        let key: SharedString = format!("{icon:?}").into();
-        let was = before.and_then(|r| r.chips.iter().find(|c| c.key == key));
-        let count = Live::new(
-            of.len().to_string().into(),
-            was.and_then(|w| w.count.as_ref()),
-            refresh,
-            true,
-        );
-        Some(Chip {
-            key,
-            mark: Live::new((icon, tone), was.map(|w| &w.mark), refresh, true),
-            count: Some(count),
-            label: lang.state(first).into(),
-        })
-    });
+    let reason = if parts.is_empty() { lang.up_to_date().into() } else { parts.join(" · ") };
+    let reasons = vec![(reason, Tone::Ink)];
+    let chips = chips(input, before, repos.iter().flat_map(Repo::open_prs));
     Row {
         repo: None,
         name: lang.all().into(),
         name_w: measure(lang.all(), 15., FontWeight::SEMIBOLD) + 20.,
         mark: None,
-        tone: Tone::Ink,
-        all_reasons: reason.clone().into(),
-        reason: Live::new(reason.into(), before.map(|r| &r.reason), refresh, true),
-        more: Live::new(SharedString::default(), None, refresh, true),
-        status_w,
+        status: Status::new(input, before.map(|r| &r.status), reasons),
         cells: cells(input, before, |column| {
             let count = repos.iter().map(|r| r.count(column, period)).sum();
             let delta = repos.iter().fold(Delta::default(), |d, r| d + r.delta(column, period));
             (count, delta, true)
         }),
-        chips: chips.collect(),
+        chips,
         release: SharedString::default(),
         release_tone: Tone::Muted,
         last_commit: SharedString::default(),
@@ -294,46 +353,25 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
         Level::Attention => ((Icon::Attention, Tone::Attention), Tone::Attention, ""),
         Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, clock.lang.up_to_date()),
     };
-    let reason = signals.first().map_or(plain.to_string(), |s| s.1.clone());
-    let more = match signals.len() {
-        0 | 1 => String::new(),
-        n => clock.lang.more(n - 1),
-    };
-    let mut status_w = 8. + 18. + 8. + measure(&reason, 14., FontWeight::NORMAL) + 12.;
-    if !more.is_empty() {
-        status_w += 7. + measure(&more, 13., FontWeight::NORMAL);
+    let tone_of = |level| if level == Level::Bad { Tone::Bad } else { Tone::Attention };
+    let mut reasons: Vec<_> = signals.into_iter().map(|s| (s.text, tone_of(s.level))).collect();
+    if reasons.is_empty() {
+        reasons.push((plain.to_string(), Tone::Ink));
+    } else if plain == clock.lang.ci_running() {
+        // The spinning icon already says it.
+        reasons[0].1 = tone;
     }
-
-    let mut prs: Vec<&Item> = repo.items.iter().filter(|i| i.is_open(Kind::Pr)).collect();
-    prs.sort_by_key(|p| p.ci);
-    let chips = prs.into_iter().take(CHIPS).map(|pr| {
-        let key: SharedString = pr.id.clone().into();
-        let (icon, tone) = Icon::of(pr);
-        let what = clock.lang.state(pr);
-        let was = before.and_then(|r| r.chips.iter().find(|c| c.key == key));
-        Chip {
-            mark: Live::new((icon, tone), was.map(|w| &w.mark), refresh, true),
-            count: None,
-            label: format!("#{} {}: {what}", pr.id, pr.title).into(),
-            key,
-        }
-    });
-    let all: Vec<_> = signals.iter().map(|s| s.1.as_str()).collect();
     Row {
         repo: Some(repo.name.clone().into()),
         name: repo.name.clone().into(),
         name_w: measure(&repo.name, 15., FontWeight::SEMIBOLD) + 20.,
         mark: Some(Live::new(mark, before.and_then(|r| r.mark.as_ref()), refresh, true)),
-        tone,
-        all_reasons: if all.is_empty() { reason.clone() } else { all.join(", ") }.into(),
-        reason: Live::new(reason.into(), before.map(|r| &r.reason), refresh, true),
-        more: Live::new(more.into(), before.map(|r| &r.more), refresh, true),
-        status_w,
+        status: Status::new(input, before.map(|r| &r.status), reasons),
         cells: cells(input, before, |column| {
             let known = column != Column::Unreleased || repo.release.is_some();
             (repo.count(column, period), repo.delta(column, period), known)
         }),
-        chips: chips.collect(),
+        chips: chips(input, before, repo.open_prs()),
         release: repo.release.clone().unwrap_or_default().into(),
         release_tone: if repo.release_pending { Tone::Attention } else { Tone::Muted },
         last_commit: repo.last_commit.map(|t| clock.age(t)).unwrap_or_default().into(),

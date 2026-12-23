@@ -1,6 +1,7 @@
 use crate::{
     columns::Columns,
-    frame::{CHIP, Cell, Frame, Input, Live, Mark, Row, slot},
+    frame::{Cell, Frame, Input, Live, Mark, Row, slot},
+    help::{self, Help},
     icons::Icon,
     library::Library,
     online::Online,
@@ -23,12 +24,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HEAD: f32 = 36.;
+const HEAD: f32 = 50.;
 const MARGIN: f32 = 24.;
 const INSET: f32 = 10.;
 pub(crate) const HEADER: f32 = 56.;
 /// The strip between board and panel, which drags their border.
 const SPLIT: f32 = 14.;
+/// Long enough not to pop up while the pointer only crosses the board.
+const HELP_AFTER: Duration = Duration::from_millis(350);
 /// The least the panel keeps: its header and three lines.
 const PANEL_MIN: f32 = 170.;
 /// Window width from which every period fits in the header; below it they go in a menu.
@@ -277,7 +280,7 @@ impl Dashboard {
 
     fn columns(&self, window: &Window) -> Columns {
         let width = f32::from(window.viewport_size().width) - 2. * (MARGIN + INSET);
-        Columns::fit(width, self.frame.needed, self.frame.release, self.frame.spare)
+        Columns::fit(width, self.frame.room)
     }
 
     fn place(&self, window: &Window) -> Option<[f32; 4]> {
@@ -415,12 +418,12 @@ impl Dashboard {
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
         let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS;
-        let visit = self.clock.hour(self.snapshot.last_visit);
-        let named = move |since: Since| -> SharedString {
-            match since {
-                Since::LastVisit => format!("{} {visit}", lang.since(since)).into(),
-                _ => lang.since(since).into(),
+        let named = |since: Since| SharedString::from(self.clock.named(since));
+        let hint = |d: Stateful<Div>, since: Since| match since {
+            Since::LastVisit => {
+                d.tooltip(move |window, cx| Tooltip::new(lang.last_visit()).build(window, cx))
             }
+            _ => d,
         };
         let spaces = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
             let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
@@ -436,10 +439,9 @@ impl Dashboard {
                 this.set_since(since, window, cx)
             });
             if !wide {
-                return self.option(("since", i), named(since), on).on_click(set);
+                return hint(self.option(("since", i), named(since), on), since).on_click(set);
             }
-            div()
-                .id(("since", i))
+            hint(div().id(("since", i)), since)
                 .role(Role::Button)
                 .aria_label(named(since))
                 .aria_selected(on)
@@ -728,8 +730,8 @@ impl Dashboard {
         if columns.shows_last_commit {
             titles.push((Sort::LastCommit, lang.last_commit()));
         }
-        div().relative().h(px(HEAD)).children(titles.into_iter().enumerate().map(
-            |(i, (sort, title))| {
+        div().relative().h(px(HEAD)).children(self.subtitles(columns)).children(
+            titles.into_iter().enumerate().map(|(i, (sort, title))| {
                 let on = self.sort == sort;
                 let arrow = if self.reversed { Icon::Up } else { Icon::Down };
                 div()
@@ -754,15 +756,61 @@ impl Dashboard {
                             .text_color(if on { p.ink } else { p.mid })
                             .cursor_pointer()
                             .hover(|d| d.text_color(p.ink))
-                            .child(title)
+                            .child(if sort == Sort::LastCommit { lang.last() } else { title })
                             .when(on, |d| d.child(arrow.draw(14., p.ink)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.sort_by(sort, window, cx)
                             }))
                             .test_support(),
                     )
-            },
-        ))
+            }),
+        )
+    }
+
+    fn small_title(&self) -> Div {
+        div()
+            .absolute()
+            .top(px(28.))
+            .flex()
+            .whitespace_nowrap()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(self.palette.mid)
+    }
+
+    /// What each part of a number cell is, over the numbers themselves.
+    fn subtitles(&self, columns: &Columns) -> Vec<Div> {
+        let lang = self.clock.lang;
+        let widths = self.frame.widths(columns);
+        let part = |width: f32, text: &'static str| div().flex_none().w(px(width)).child(text);
+        let one = |(i, column): (usize, Column)| {
+            let moves = !matches!(column, Column::Commits | Column::Merged);
+            // Over the number, or under the title when the number has no other parts.
+            let first = part(widths.pill, lang.counts(column))
+                .map(|d| if moves { d.flex().justify_end().pr(px(9.)) } else { d.pl(px(10.)) });
+            let closes = moves && column != Column::Unreleased;
+            let words = columns.shows_words;
+            let last = match column {
+                Column::Prs if words => Some(lang.standing()),
+                Column::Unreleased if columns.shows_release => Some(lang.since_release()),
+                _ => None,
+            };
+            self.small_title()
+                .left(px(columns.x[i + 2]))
+                .child(first)
+                .when(moves && words, |d| {
+                    let opened = widths.opened[i];
+                    d.child(part(opened, lang.opened_in_period()).ml(px(6.)))
+                })
+                .when(closes && words, |d| d.child(part(widths.closed[i], lang.closed_in_it())))
+                .children(last.map(|text| div().ml(px(4.)).child(text)))
+        };
+        let mut all: Vec<_> = Column::ALL.into_iter().enumerate().map(one).collect();
+        if columns.shows_last_commit {
+            let last = self.small_title().right(px(10.)).child(lang.commit());
+            all.push(last);
+        }
+        all
     }
 
     /// One box that slides between cells; the text of each cell sits above it.
@@ -791,6 +839,7 @@ impl Dashboard {
         let p = self.palette;
         let row_h = self.row_h();
         let x = |i: usize| px(columns.x[i]);
+        let widths = self.frame.widths(columns);
         let content = div()
             .id(SharedString::from(format!("row/{}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Row)
@@ -803,12 +852,12 @@ impl Dashboard {
             .child(self.name(row, cx).left(x(0)).test_support())
             .child(self.status(row, columns.w[1], cx).left(x(1)).test_support())
             .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
-                self.number(row, column, &row.cells[i], cx).left(x(i + 2)).test_support()
+                self.number(row, column, &row.cells[i], columns, cx).left(x(i + 2)).test_support()
             }))
-            .child(self.chips(row, cx).left(x(2) + px(self.frame.widths.cell(Column::Prs) + 4.)))
+            .child(self.chips(row, cx).left(x(2) + px(widths.cell(Column::Prs) + 4.)))
             .when(columns.shows_release, |d| {
-                let left = x(2 + slot(Column::Unreleased))
-                    + px(self.frame.widths.cell(Column::Unreleased) + 4.);
+                let left =
+                    x(2 + slot(Column::Unreleased)) + px(widths.cell(Column::Unreleased) + 4.);
                 let tag = self.caption(row.release.clone()).left(left);
                 d.child(tag.text_color(p.tone(row.release_tone)))
             })
@@ -891,28 +940,32 @@ impl Dashboard {
     fn status(&self, row: &Row, room: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         let on = self.is_on(row, View::Status);
-        let label = format!("{}: {}", row.name, row.all_reasons);
-        let reasons = row.all_reasons.clone();
+        let label = format!("{}: {}", row.name, row.status.all());
         let room = room - 8.;
-        // When the column is cut short, the reason keeps the room that is left.
-        let whole = row.status_w <= room;
-        self.hit(row, View::Status, row.status_w.min(room), self.row_h().min(40.) - 4., label, cx)
-            .pl(px(if row.mark.is_some() { 8. } else { 34. }))
-            .gap(px(8.))
+        let fit = row.status.fit(room);
+        // When not even one fits, it keeps the room that is left.
+        let (shown, width) = fit.unwrap_or((1, room));
+        let rest = row.status.rest[shown - 1].clone();
+        let dot = || div().flex_none().w(px(5.)).child("·").when(!on, |d| d.text_color(p.mid));
+        self.hit(row, View::Status, width, self.row_h().min(40.) - 4., label, cx)
+            .pl(px(if row.mark.is_some() { 8. } else { 32. }))
+            .gap(px(6.))
             .overflow_hidden()
             .text_size(px(14.))
             .children(row.mark.as_ref().map(|m| self.mark(m, on)))
-            .child(
-                slide_in(&row.reason)
-                    .min_w_0()
-                    .truncate()
-                    .when(!on, |d| d.text_color(p.tone(row.tone))),
-            )
-            .when(!row.more.value.is_empty(), |d| {
-                let more = slide_in(&row.more).flex_none().text_size(px(13.));
-                d.when(whole, |d| d.child(more.when(!on, |d| d.text_color(p.mid))))
-                    .tooltip(move |window, cx| Tooltip::new(reasons.clone()).build(window, cx))
+            .children(row.status.reasons.iter().take(shown).enumerate().flat_map(
+                |(n, (text, tone))| {
+                    let reason = slide_in(text)
+                        .when(n == 0, |d| d.min_w_0().truncate())
+                        .when(!on, |d| d.text_color(p.tone(*tone)));
+                    [(n > 0).then(dot), Some(reason)].into_iter().flatten()
+                },
+            ))
+            .when(fit.is_some() && !rest.is_empty(), |d| {
+                let rest = div().flex_none().whitespace_nowrap().child(rest);
+                d.child(dot()).child(rest.when(!on, |d| d.text_color(p.mid)))
             })
+            .map(|d| self.explain(d, row, View::Status, cx))
     }
 
     fn number(
@@ -920,10 +973,11 @@ impl Dashboard {
         row: &Row,
         column: Column,
         cell: &Cell,
+        columns: &Columns,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        let widths = self.frame.widths;
+        let widths = self.frame.widths(columns);
         let view = View::Column(column);
         let on = self.is_on(row, view);
         let empty = cell.count == 0;
@@ -961,23 +1015,24 @@ impl Dashboard {
         } else {
             hit.group(group)
         };
-        hit.gap(px(6.)).child(pill).when(!matches!(column, Column::Commits | Column::Merged), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .text_size(px(13.))
-                    .child(
-                        delta(&cell.opened, widths.opened[slot(column)])
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .when(column != Column::Unreleased, |d| {
-                        d.child(
-                            delta(&cell.closed, widths.closed[slot(column)])
-                                .when(!on, |d| d.text_color(p.mid)),
-                        )
-                    }),
-            )
-        })
+        let hit = hit.gap(px(6.)).child(pill).when(
+            !matches!(column, Column::Commits | Column::Merged),
+            |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .text_size(px(13.))
+                        .child(delta(&cell.opened, widths.opened[slot(column)]))
+                        .when(column != Column::Unreleased, |d| {
+                            d.child(
+                                delta(&cell.closed, widths.closed[slot(column)])
+                                    .when(!on, |d| d.text_color(p.mid)),
+                            )
+                        }),
+                )
+            },
+        );
+        self.explain(hit, row, view, cx)
     }
 
     /// Opens one PR of a row, next to the other PRs of its repo.
@@ -993,33 +1048,55 @@ impl Dashboard {
         let p = self.palette;
         div().absolute().top_0().bottom_0().flex().items_center().children(row.chips.iter().map(
             |chip| {
-                let label = chip.label.clone();
-                let one = row.repo.clone().filter(|_| chip.count.is_none());
-                let id = chip.key.clone();
+                let icon = chip.mark.value.0;
+                let one = row.repo.clone().zip(chip.one.clone());
+                let prs = Selected { repo: row.repo.clone(), view: View::Column(Column::Prs) };
+                let dashboard = cx.entity().downgrade();
+                let repo = row.repo.clone();
                 div()
-                    .id(SharedString::from(format!("chip/{}/{}", row.name, chip.key)))
-                    .role(if one.is_some() { Role::Button } else { Role::Image })
-                    .aria_label(label.clone())
+                    .id(SharedString::from(format!("chip/{}/{icon:?}", row.name)))
+                    .role(Role::Button)
+                    .aria_label(format!("{}: {}", row.name, chip.label))
                     .flex()
                     .items_center()
+                    .h(px(30.))
                     .gap(px(3.))
-                    .map(|d| match &chip.count {
-                        Some(_) => d.mr(px(8.)),
-                        None => d.w(px(CHIP)),
-                    })
+                    .pr(px(6.))
+                    .cursor_pointer()
                     .child(self.mark(&chip.mark, false))
-                    .children(
-                        chip.count.as_ref().map(|n| roll(n).text_size(px(13.)).text_color(p.mid)),
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                    .when_some(one, |d, repo| {
-                        d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_pr(&repo, &id, window, cx)
-                        }))
+                    .child(roll(&chip.count).text_size(px(13.)).text_color(p.mid))
+                    .tooltip_show_delay(HELP_AFTER)
+                    .tooltip(move |window, cx| {
+                        help_card(&dashboard, window, cx, |d| {
+                            let space = &d.snapshot.spaces[d.space];
+                            help::state(space, repo.as_deref(), icon, &d.clock)
+                        })
                     })
+                    .on_click(cx.listener(move |this, _, window, cx| match &one {
+                        Some((repo, id)) => this.open_pr(repo, id, window, cx),
+                        None => this.select(prs.clone(), window, cx),
+                    }))
                     .test_support()
             },
         ))
+    }
+
+    /// Says a cell in full when the pointer rests on it.
+    fn explain(
+        &self,
+        cell: Stateful<Div>,
+        row: &Row,
+        view: View,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let dashboard = cx.entity().downgrade();
+        let repo = row.repo.clone();
+        cell.tooltip_show_delay(HELP_AFTER).tooltip(move |window, cx| {
+            help_card(&dashboard, window, cx, |d| {
+                let space = &d.snapshot.spaces[d.space];
+                help::cell(space, repo.as_deref(), view, d.since, &d.clock)
+            })
+        })
     }
 
     fn mark(&self, mark: &Live<Mark>, on: bool) -> AnyElement {
@@ -1041,6 +1118,25 @@ impl Dashboard {
             }))
             .into_any_element()
     }
+}
+
+fn help_card(
+    dashboard: &WeakEntity<Dashboard>,
+    window: &mut Window,
+    cx: &mut App,
+    say: impl Fn(&Dashboard) -> Help,
+) -> AnyView {
+    let said = dashboard.upgrade().map(|d| (say(d.read(cx)), d.read(cx).palette));
+    let Some((help, p)) = said else { return Tooltip::new("").build(window, cx) };
+    let (card, line) = (p.card, p.line);
+    Tooltip::element(move |_, _| help.draw(p))
+        .bg(card)
+        .border_color(line)
+        .rounded(px(12.))
+        .px(px(14.))
+        .py(px(10.))
+        .shadow_lg()
+        .build(window, cx)
 }
 
 /// A changed number rolls in from the side it grew from.

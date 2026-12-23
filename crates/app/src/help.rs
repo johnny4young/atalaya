@@ -1,0 +1,319 @@
+//! What a cell says in full sentences when the pointer rests on it.
+use crate::{
+    frame::Mark,
+    icons::Icon,
+    palette::{Palette, Tone},
+};
+use atalaya_core::{Clock, Column, Item, Level, Repo, Since, Space, View};
+use gpui_kit::{prelude::*, *};
+
+/// Names written in a line before the rest is only counted.
+const NAMES: usize = 6;
+
+#[derive(PartialEq, Debug)]
+pub struct Note {
+    pub mark: Option<Mark>,
+    pub text: String,
+    pub quiet: bool,
+}
+
+#[derive(PartialEq, Debug)]
+pub struct Help {
+    pub title: String,
+    pub notes: Vec<Note>,
+}
+
+struct Teller<'a> {
+    repos: Vec<&'a Repo>,
+    all: bool,
+    since: Since,
+    clock: &'a Clock,
+}
+
+pub fn cell(space: &Space, repo: Option<&str>, view: View, since: Since, clock: &Clock) -> Help {
+    let teller = Teller::new(space, repo, since, clock);
+    match view {
+        View::Column(column) => teller.column(column),
+        _ => teller.status(),
+    }
+}
+
+/// The PRs behind one icon of a row.
+pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Help {
+    Teller::new(space, repo, Since::default(), clock).state(icon)
+}
+
+fn quiet(text: String) -> Note {
+    Note { mark: None, text, quiet: true }
+}
+
+fn plain(text: String) -> Note {
+    Note { mark: None, text, quiet: false }
+}
+
+impl<'a> Teller<'a> {
+    fn new(space: &'a Space, repo: Option<&str>, since: Since, clock: &'a Clock) -> Self {
+        let own = space.own().iter().filter(|r| repo.is_none_or(|name| r.name == name));
+        Self { repos: own.collect(), all: repo.is_none(), since, clock }
+    }
+
+    fn list(&self, names: Vec<String>) -> String {
+        let left = names.len().saturating_sub(NAMES);
+        let shown = names[..names.len() - left].join(", ");
+        if left > 0 { format!("{shown} {}", self.clock.lang.more(left)) } else { shown }
+    }
+
+    /// In the totals a number alone does not say of which project.
+    fn name(&self, repo: &Repo, id: &str) -> String {
+        if self.all { format!("{} #{id}", repo.name) } else { format!("#{id}") }
+    }
+
+    fn prs(&self) -> impl Iterator<Item = (&'a Repo, &'a Item)> {
+        self.repos.iter().flat_map(|r| r.open_prs().map(|pr| (*r, pr)))
+    }
+
+    fn status(&self) -> Help {
+        let lang = self.clock.lang;
+        let mark = |level| match level {
+            Level::Bad => (Icon::Bad, Tone::Bad),
+            Level::Attention => (Icon::Attention, Tone::Attention),
+            Level::Good => (Icon::Ok, Tone::Ok),
+        };
+        let title = if self.all { lang.projects() } else { &self.repos[0].name };
+        let mut notes = vec![];
+        if self.all {
+            for level in [Level::Bad, Level::Attention, Level::Good] {
+                let of = |r: &&&Repo| Level::of(&r.signals(self.clock)) == level;
+                let names: Vec<_> = self.repos.iter().filter(of).map(|r| r.name.clone()).collect();
+                let what = match (level, names.len()) {
+                    (_, 0) => continue,
+                    (Level::Bad, n) => lang.repos_failing(n),
+                    (Level::Attention, n) => lang.repos_to_check(n),
+                    (Level::Good, n) => format!("{n} {}", lang.up_to_date().to_lowercase()),
+                };
+                let text = format!("{what}: {}", self.list(names));
+                notes.push(Note { mark: Some(mark(level)), text, quiet: false });
+            }
+        } else {
+            for signal in self.repos[0].signals(self.clock) {
+                let ids: Vec<_> = signal.ids.iter().map(|id| format!("#{id}")).collect();
+                let text = match ids.len() {
+                    0 => signal.text,
+                    _ => format!("{}: {}", signal.text, self.list(ids)),
+                };
+                notes.push(Note { mark: Some(mark(signal.level)), text, quiet: false });
+            }
+            if self.repos[0].is_running() {
+                let mark = Some((Icon::Running, Tone::Running));
+                notes.push(Note { mark, text: lang.ci_running().into(), quiet: false });
+            }
+            if notes.is_empty() {
+                notes.push(quiet(lang.up_to_date().into()));
+            }
+        }
+        Help { title: title.into(), notes }
+    }
+
+    fn column(&self, column: Column) -> Help {
+        let lang = self.clock.lang;
+        let period = self.clock.period(self.since);
+        let sum = |f: &dyn Fn(&Repo) -> usize| self.repos.iter().map(|r| f(r)).sum::<usize>();
+        let count = sum(&|r| r.count(column, period));
+        let opened = sum(&|r| r.delta(column, period).opened);
+        let closed = sum(&|r| r.delta(column, period).closed);
+        let when = match self.since {
+            Since::Day => lang.last_24_hours().into(),
+            since => self.clock.named(since),
+        };
+        let some = |n: usize, text: String| (n > 0).then_some(text);
+        let moved = |parts: Vec<Option<String>>| {
+            let parts: Vec<_> = parts.into_iter().flatten().collect();
+            let what = if parts.is_empty() { lang.no_changes().into() } else { parts.join(", ") };
+            quiet(format!("{when}: {what}"))
+        };
+        let mut notes = vec![];
+        let title = match column {
+            Column::Prs => {
+                let merged = sum(&|r| r.count(Column::Merged, period));
+                let dropped = closed.saturating_sub(merged);
+                notes.push(moved(vec![
+                    some(opened, lang.came_in(opened)),
+                    some(merged, lang.got_merged(merged)),
+                    some(dropped, lang.got_dropped(dropped)),
+                ]));
+                for icon in crate::frame::STATES {
+                    let of: Vec<_> = self.prs().filter(|(_, p)| Icon::of(p).0 == icon).collect();
+                    let Some((_, first)) = of.first() else { continue };
+                    let names = of.iter().map(|(r, p)| self.name(r, &p.id)).collect();
+                    let text = format!("{}: {}", lang.state(first), self.list(names));
+                    notes.push(Note { mark: Some(Icon::of(first)), text, quiet: false });
+                }
+                lang.open_prs(count)
+            }
+            Column::Issues | Column::Bugs => {
+                notes.push(moved(vec![
+                    some(opened, lang.came_in(opened)),
+                    some(closed, lang.got_closed(closed)),
+                ]));
+                if column == Column::Bugs {
+                    if count > 0 {
+                        notes.push(plain(lang.also_in_issues().into()));
+                    }
+                    lang.open_bugs(count)
+                } else {
+                    let bugs = sum(&|r| r.count(Column::Bugs, period));
+                    notes.extend(some(bugs, lang.are_bugs(bugs)).map(plain));
+                    let old = sum(&|r| r.old_issues(self.clock).len());
+                    let mark = Some((Icon::Attention, Tone::Attention));
+                    let text = some(old, lang.issues_over_30_days(old));
+                    notes.extend(text.map(|text| Note { mark, text, quiet: false }));
+                    lang.open_issues(count)
+                }
+            }
+            Column::Commits => {
+                notes.push(quiet(when));
+                lang.commits(count)
+            }
+            Column::Merged => {
+                notes.push(quiet(when));
+                lang.prs_merged(count)
+            }
+            Column::Unreleased => {
+                if !self.all && self.repos[0].release.is_none() {
+                    return Help { title: lang.no_releases().into(), notes };
+                }
+                notes.push(moved(vec![some(opened, lang.came_in(opened))]));
+                if let ([repo], false) = (self.repos.as_slice(), self.all) {
+                    let day = repo.released_at.map(|t| self.clock.day(t)).unwrap_or_default();
+                    let version = repo.release.as_deref().unwrap_or_default();
+                    notes.push(plain(lang.latest_release(version, &day)));
+                    if repo.release_pending {
+                        let mark = Some((Icon::Attention, Tone::Attention));
+                        notes.push(Note { mark, text: lang.release_due().into(), quiet: false });
+                    }
+                }
+                lang.commits_unreleased(count)
+            }
+        };
+        if self.all && column != Column::Prs {
+            let mut by: Vec<_> =
+                self.repos.iter().map(|r| (r.count(column, period), &r.name)).collect();
+            by.retain(|r| r.0 > 0);
+            by.sort_by_key(|r| std::cmp::Reverse(r.0));
+            if !by.is_empty() {
+                let names = by.iter().map(|(n, name)| format!("{name} {n}")).collect();
+                notes.push(plain(self.list(names)));
+            }
+        }
+        Help { title, notes }
+    }
+
+    fn state(&self, icon: Icon) -> Help {
+        let lang = self.clock.lang;
+        let of: Vec<_> = self.prs().filter(|(_, p)| Icon::of(p).0 == icon).collect();
+        let mut notes: Vec<_> = of
+            .iter()
+            .take(NAMES)
+            .map(|(r, p)| plain(format!("{} {}", self.name(r, &p.id), p.title)))
+            .collect();
+        if of.len() > NAMES {
+            notes.push(quiet(lang.more(of.len() - NAMES)));
+        }
+        let title = of.first().map(|(_, p)| lang.state(p)).unwrap_or_default();
+        Help { title: title.into(), notes }
+    }
+}
+
+impl Help {
+    pub fn draw(&self, p: Palette) -> Div {
+        let note = |note: &Note| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .children(note.mark.map(|(icon, tone)| {
+                    div().flex_none().pt(px(2.)).child(icon.draw(16., p.tone(tone)))
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .when(note.quiet, |d| d.text_color(p.mid))
+                        .child(note.text.clone()),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .max_w(px(360.))
+            .text_size(px(13.))
+            .line_height(px(20.))
+            .text_color(p.ink)
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .children(self.notes.iter().map(note))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Help, Since, View, cell, state};
+    use crate::icons::Icon;
+    use atalaya_core::{Clock, Column, Lang, Snapshot};
+
+    fn board(lang: Lang) -> (Snapshot, Clock) {
+        let text = include_str!("../../../fixtures/board.json");
+        let board: Snapshot = serde_json::from_str(text).unwrap();
+        let clock = Clock::of(&board, lang);
+        (board, clock)
+    }
+
+    fn say(help: Help) -> Vec<String> {
+        [help.title].into_iter().chain(help.notes.into_iter().map(|n| n.text)).collect()
+    }
+
+    #[test]
+    fn a_cell_is_said_in_full() {
+        let (board, clock) = board(Lang::Es);
+        let space = &board.spaces[0];
+        let of = |view| say(cell(space, Some("almacen"), view, Since::ThisWeek, &clock));
+        let prs = of(View::Column(Column::Prs));
+        assert_eq!(prs[0], "3 PRs abiertos");
+        assert!(prs[1].starts_with("Esta semana: ") && prs[1].contains("2 mergeados"), "{prs:?}");
+        assert_eq!(prs[2..], ["CI falló: #320, #321", "CI cancelado: #322"]);
+        let status = of(View::Status);
+        assert_eq!(status[1], "2 PRs fallando: #320, #321");
+        let bugs = of(View::Column(Column::Bugs));
+        assert_eq!((&*bugs[0], &*bugs[2]), ("10 bugs abiertos", "También cuentan en Issues"));
+        let release = of(View::Column(Column::Unreleased));
+        assert_eq!(release[0], "12 commits sin publicar");
+        assert!(release[2].starts_with("Último release: v1.8.0, "), "{release:?}");
+    }
+
+    #[test]
+    fn a_zero_and_a_missing_release_are_said_too() {
+        let (board, clock) = board(Lang::En);
+        let space = &board.spaces[0];
+        let of = |column| {
+            say(cell(space, Some("girasol"), View::Column(column), Since::LastMonth, &clock))
+        };
+        assert_eq!(of(Column::Prs)[0], "0 open PRs");
+        assert_eq!(of(Column::Unreleased), ["No releases yet"]);
+    }
+
+    #[test]
+    fn the_totals_name_the_project() {
+        let (board, clock) = board(Lang::En);
+        let space = &board.spaces[0];
+        let failing = say(state(space, None, Icon::Bad, &clock));
+        assert_eq!(failing[0], "CI failed");
+        assert!(failing[1].starts_with("almacen #320 "), "{failing:?}");
+        let status = say(cell(space, None, View::Status, Since::Today, &clock));
+        assert!(status[1].contains("failing: almacen, brujula"), "{status:?}");
+        let ahead = say(cell(space, None, View::Column(Column::Unreleased), Since::Day, &clock));
+        assert!(ahead[1].starts_with("Last 24 hours: ") && ahead[2].starts_with("cometa 46, "));
+    }
+}

@@ -59,6 +59,26 @@ impl Clock {
         local(t, &self.tz).strftime("%H:%M").to_string()
     }
 
+    /// "since yesterday 13:46": an hour alone does not say of which day.
+    pub fn since_visit(&self) -> String {
+        let t = self.last_visit;
+        let days = (self.today.date() - local(t, &self.tz).date()).get_days();
+        let day = match days {
+            ..=0 => self.lang.today().to_lowercase(),
+            1 => self.lang.yesterday().to_lowercase(),
+            _ => self.day(t),
+        };
+        self.lang.since_moment(&format!("{day} {}", self.hour(t)))
+    }
+
+    /// The period as the board says it.
+    pub fn named(&self, since: Since) -> String {
+        match since {
+            Since::LastVisit => self.since_visit(),
+            _ => self.lang.since(since).into(),
+        }
+    }
+
     /// Day and hour, the same in every language.
     pub fn stamp(&self, t: i64) -> String {
         local(t, &self.tz).strftime("%Y-%m-%d %H:%M").to_string()

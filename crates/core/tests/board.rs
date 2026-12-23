@@ -12,10 +12,11 @@ fn board() -> (Snapshot, Clock) {
 fn a_repo_reports_its_signals_most_urgent_first() {
     let (board, clock) = board();
     let signals = board.spaces[0].repos[0].signals(&clock);
-    let texts: Vec<_> = signals.iter().map(|s| s.1.as_str()).collect();
-    let expected =
-        ["2 PRs fallando", "1 alerta alta", "2 PRs se cruzan", "1 issue de hace +30 días"];
+    let texts: Vec<_> = signals.iter().map(|s| s.text.as_str()).collect();
+    let expected = ["2 PRs fallando", "1 alerta alta", "2 PRs se cruzan", "1 issue de +30 días"];
     assert_eq!(texts, expected);
+    assert_eq!(signals[0].ids, ["320", "321"]);
+    assert!(signals[1].ids.is_empty());
 }
 
 #[test]
