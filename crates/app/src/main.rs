@@ -70,7 +70,12 @@ fn start() -> Result<()> {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
         atalaya::menu::init(cx);
-        let updater = board.is_none() && atalaya::updates::start(lang, cx);
+        // A version without its updater still works, and the log says why.
+        let updater = board.is_none()
+            && atalaya::updates::start(lang, cx).unwrap_or_else(|error| {
+                home.log(&format!("updater: {error:#}"));
+                false
+            });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

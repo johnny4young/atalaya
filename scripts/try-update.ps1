@@ -31,8 +31,9 @@ Copy-Item "$root\scripts\feed.sh" "$work\scripts\"
 & "$git\bin\bash.exe" "$($work.FullName.Replace('\', '/'))/scripts/feed.sh"
 if ($LASTEXITCODE) { throw 'no feed' }
 $feed = "$site\appcast-windows.xml"
-(Get-Content $feed) -replace 'https://github.com/.*/', 'http://localhost:8099/' | Set-Content $feed
-$server = Start-Process python -ArgumentList '-m', 'http.server', '8099', '--bind', 'localhost', '--directory', $site -PassThru -WindowStyle Hidden
+$at = '127.0.0.1:8099'
+(Get-Content $feed) -replace 'https://github.com/.*/', "http://$at/" | Set-Content $feed
+$server = Start-Process python -ArgumentList '-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', $site -PassThru -WindowStyle Hidden -RedirectStandardError "$work\asked"
 
 function Look($name) {
   $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -41,38 +42,39 @@ function Look($name) {
   $picture.Save("$root\dist\look\$name.png")
 }
 
-# Opens the app and accepts what the updater offers, until $done or for a minute.
+# Opens the app and accepts what the updater offers, until $done or for two minutes: the first
+# time, Windows looks for a proxy before asking anything.
 function Update($name, [scriptblock]$done) {
   Remove-Item -Recurse HKCU:\Software\johnny4young -ErrorAction SilentlyContinue
-  Set-Content $known 'http://localhost:8099/appcast-windows.xml', (Half "$work\public")
+  Set-Content $known "http://${at}/appcast-windows.xml", (Half "$work\public")
   $script:app = Start-Process "$folder\Atalaya.exe" -PassThru
   $of = [System.Windows.Automation.AutomationElement]
   $mine = [System.Windows.Automation.PropertyCondition]::new($of::ProcessIdProperty, $app.Id)
   $button = [System.Windows.Automation.PropertyCondition]::new($of::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-  $pressed = 0
-  foreach ($second in 1..60) {
+  $script:pressed = $null
+  $end = (Get-Date).AddMinutes(2)
+  while ((Get-Date) -lt $end) {
     Start-Sleep 1
     if (& $done) { break }
     foreach ($window in $of::RootElement.FindAll('Children', $mine)) {
       foreach ($found in $window.FindAll('Descendants', $button)) {
         if ($found.Current.Name -match '^Install' -and $found.Current.IsEnabled) {
-          Look "$name-$pressed"
+          Look "$name-offer"
           $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-          $pressed++
+          $script:pressed = Get-Date
         }
       }
     }
   }
   Look "$name-end"
-  $pressed
 }
 $replaced = { (Get-Content $known -Raw) -eq $original }
 
 try {
   Copy-Item $setup "$work\good.exe"
   Add-Content $setup 'changed'
-  $script:until = (Get-Date).AddSeconds(25)
-  $pressed = Update 'refused' { (Get-Date) -gt $script:until }
+  # Enough after accepting it to download, verify and install.
+  Update 'refused' { $pressed -and ((Get-Date) - $pressed).TotalSeconds -gt 20 }
   if (-not $pressed) { throw 'it offered nothing' }
   if ($app.HasExited -or (& $replaced)) { throw 'it installed what nobody signed' }
   $app.Kill()
@@ -80,13 +82,19 @@ try {
   'refused the one with another signature'
 
   Copy-Item "$work\good.exe" $setup -Force
-  Update 'updated' $replaced | Out-Null
+  Update 'updated' $replaced
   if (-not (& $replaced)) { throw 'it did not install the new one' }
   Start-Sleep 10
   $back = Get-Process Atalaya -ErrorAction SilentlyContinue
   Look 'back'
   if (-not $back -or $back.Id -contains $app.Id) { throw 'it did not come back' }
   'updated itself'
+} catch {
+  # What each side knew.
+  Get-Content "$work\asked", "$env:ATALAYA_HOME\atalaya.log", $feed -ErrorAction SilentlyContinue
+  Get-ItemProperty HKCU:\Software\johnny4young\Atalaya\WinSparkle -ErrorAction SilentlyContinue
+  Get-Process Atalaya -ErrorAction SilentlyContinue | ForEach-Object { $_.Modules.ModuleName -match 'sparkle|wininet' }
+  throw
 } finally {
   Stop-Process -Name Atalaya -Force -ErrorAction SilentlyContinue
   Stop-Process $server -Force -ErrorAction SilentlyContinue

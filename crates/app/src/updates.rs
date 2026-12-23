@@ -1,16 +1,17 @@
 //! New versions. The packages of macOS and Windows bring an updater that downloads, verifies and
 //! installs them; everywhere else the window says there is one and how to get it.
+use anyhow::Result;
 use atalaya_core::Lang;
 use gpui_kit::*;
 
 actions!(atalaya, [CheckForUpdates]);
 
-/// Starts the updater this package brings, before the window opens.
-pub fn start(lang: Lang, cx: &mut App) -> bool {
-    let Some(updater) = system::start(lang, cx) else { return false };
+/// Starts the updater this package brings, before the window opens. Says whether there is one.
+pub fn start(lang: Lang, cx: &mut App) -> Result<bool> {
+    let Some(updater) = system::start(lang, cx)? else { return Ok(false) };
     cx.on_action(|_: &CheckForUpdates, cx| cx.global::<system::Updater>().check());
     cx.set_global(updater);
-    true
+    Ok(true)
 }
 
 pub(crate) fn can_check(cx: &App) -> bool {
@@ -46,6 +47,7 @@ fn get(version: &str, file: &str, folder: &str) -> String {
 #[cfg(target_os = "macos")]
 mod system {
     use super::*;
+    use anyhow::{Context as _, ensure};
     use objc2::{
         msg_send,
         rc::{Allocated, Retained},
@@ -58,21 +60,22 @@ mod system {
 
     impl Global for Updater {}
 
-    pub fn start(_: Lang, _: &App) -> Option<Updater> {
+    pub fn start(_: Lang, _: &App) -> Result<Option<Updater>> {
         let app = NSBundle::mainBundle();
         // Sparkle complains in a dialog when it has nothing to verify with.
-        let key = app.objectForInfoDictionaryKey(ns_string!("SUPublicEDKey"))?;
-        key.downcast::<NSString>().ok().filter(|key| key.length() > 0)?;
-        let folder = app.privateFrameworksPath()?;
+        let key = app.objectForInfoDictionaryKey(ns_string!("SUPublicEDKey"));
+        let key = key.and_then(|key| key.downcast::<NSString>().ok());
+        if key.is_none_or(|key| key.length() == 0) {
+            return Ok(None);
+        }
+        let folder = app.privateFrameworksPath().context("no folder for Sparkle")?;
         let path = NSString::from_str(&format!("{folder}/Sparkle.framework"));
-        let framework = NSBundle::bundleWithPath(&path)?;
+        let framework = NSBundle::bundleWithPath(&path).context("no Sparkle")?;
         // SAFETY: it is the framework this package brings, and its class has this initializer.
         unsafe {
-            if !framework.load() {
-                eprintln!("atalaya: Sparkle did not load");
-                return None;
-            }
-            let class = AnyClass::get(c"SPUStandardUpdaterController")?;
+            ensure!(framework.load(), "Sparkle did not load");
+            let class =
+                AnyClass::get(c"SPUStandardUpdaterController").context("another Sparkle")?;
             let new: Allocated<AnyObject> = msg_send![class, alloc];
             let none = None::<&AnyObject>;
             let updater: Option<Retained<AnyObject>> = msg_send![
@@ -81,7 +84,7 @@ mod system {
                 updaterDelegate: none,
                 userDriverDelegate: none
             ];
-            updater.map(Updater)
+            Ok(updater.map(Updater))
         }
     }
 
@@ -106,6 +109,7 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
+    use anyhow::ensure;
     use futures::{StreamExt, channel::mpsc};
     use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
     use std::{
@@ -133,55 +137,44 @@ mod system {
         text.encode_utf16().chain([0]).collect()
     }
 
-    pub fn start(lang: Lang, cx: &App) -> Option<Updater> {
-        let program = std::env::current_exe().ok()?;
+    pub fn start(lang: Lang, cx: &App) -> Result<Option<Updater>> {
+        let program = std::env::current_exe()?;
         let path = program.with_file_name("WinSparkle.dll");
-        let known = std::fs::read_to_string(program.with_file_name("updates.txt")).ok()?;
+        let Ok(known) = std::fs::read_to_string(program.with_file_name("updates.txt")) else {
+            return Ok(None);
+        };
         let mut lines = known.lines().map(str::trim).filter(|line| !line.is_empty());
-        let feed = CString::new(lines.next()?).ok()?;
-        let key = CString::new(lines.next()?).ok()?;
-        let lang = CString::new(lang.code().to_lowercase()).ok()?;
+        let (Some(feed), Some(key)) = (lines.next(), lines.next()) else { return Ok(None) };
+        let (feed, key) = (CString::new(feed)?, CString::new(key)?);
+        let lang = CString::new(lang.code().to_lowercase())?;
         let texts = ["johnny4young", "Atalaya", env!("CARGO_PKG_VERSION")].map(wide);
         // SAFETY: the names and types are those of winsparkle.h, and it copies every text.
         let library = unsafe {
-            let library = Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH)
-                .inspect_err(|error| eprintln!("atalaya: WinSparkle: {error}"))
-                .ok()?;
+            let library = Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH)?;
             type Text = unsafe extern "C" fn(*const c_char);
             type Details = unsafe extern "C" fn(*const u16, *const u16, *const u16);
-            let known = library
-                .get::<unsafe extern "C" fn(*const c_char) -> c_int>(
-                    b"win_sparkle_set_eddsa_public_key\0",
-                )
-                .ok()?;
-            if known(key.as_ptr()) != 1 {
-                eprintln!("atalaya: the update key is not valid");
-                return None;
-            }
-            library.get::<Text>(b"win_sparkle_set_appcast_url\0").ok()?(feed.as_ptr());
-            library.get::<Text>(b"win_sparkle_set_lang\0").ok()?(lang.as_ptr());
+            let known = library.get::<unsafe extern "C" fn(*const c_char) -> c_int>(
+                b"win_sparkle_set_eddsa_public_key\0",
+            )?;
+            ensure!(known(key.as_ptr()) == 1, "the key is not valid");
+            library.get::<Text>(b"win_sparkle_set_appcast_url\0")?(feed.as_ptr());
+            library.get::<Text>(b"win_sparkle_set_lang\0")?(lang.as_ptr());
             let [company, name, version] = &texts;
-            library.get::<Details>(b"win_sparkle_set_app_details\0").ok()?(
+            library.get::<Details>(b"win_sparkle_set_app_details\0")?(
                 company.as_ptr(),
                 name.as_ptr(),
                 version.as_ptr(),
             );
-            library
-                .get::<unsafe extern "C" fn(extern "C" fn() -> c_int)>(
-                    b"win_sparkle_set_can_shutdown_callback\0",
-                )
-                .ok()?(can_leave);
-            library
-                .get::<unsafe extern "C" fn(extern "C" fn())>(
-                    b"win_sparkle_set_shutdown_request_callback\0",
-                )
-                .ok()?(leave);
-            library
-                .get::<unsafe extern "C" fn(c_int)>(
-                    b"win_sparkle_set_automatic_check_for_updates\0",
-                )
-                .ok()?(1);
-            library.get::<unsafe extern "C" fn()>(b"win_sparkle_init\0").ok()?();
+            library.get::<unsafe extern "C" fn(extern "C" fn() -> c_int)>(
+                b"win_sparkle_set_can_shutdown_callback\0",
+            )?(can_leave);
+            library.get::<unsafe extern "C" fn(extern "C" fn())>(
+                b"win_sparkle_set_shutdown_request_callback\0",
+            )?(leave);
+            library.get::<unsafe extern "C" fn(c_int)>(
+                b"win_sparkle_set_automatic_check_for_updates\0",
+            )?(1);
+            library.get::<unsafe extern "C" fn()>(b"win_sparkle_init\0")?();
             library
         };
         // The installer waits for the program to end, and asks from a thread of its own.
@@ -193,7 +186,7 @@ mod system {
             }
         })
         .detach();
-        Some(Updater(library))
+        Ok(Some(Updater(library)))
     }
 
     impl Updater {
@@ -218,8 +211,8 @@ mod system {
 
     impl Global for Updater {}
 
-    pub fn start(_: Lang, _: &App) -> Option<Updater> {
-        None
+    pub fn start(_: Lang, _: &App) -> Result<Option<Updater>> {
+        Ok(None)
     }
 
     impl Updater {
