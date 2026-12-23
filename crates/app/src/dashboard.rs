@@ -762,7 +762,7 @@ impl Dashboard {
                             .tooltip_show_delay(HELP_AFTER)
                             .tooltip(move |window, cx| {
                                 help_card(&dashboard, window, cx, |d| {
-                                    help::title(sort, d.since, &d.clock)
+                                    Some(help::title(sort, d.since, &d.clock))
                                 })
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1131,9 +1131,9 @@ fn help_card(
     dashboard: &WeakEntity<Dashboard>,
     window: &mut Window,
     cx: &mut App,
-    say: impl Fn(&Dashboard) -> Help,
+    say: impl Fn(&Dashboard) -> Option<Help>,
 ) -> AnyView {
-    let said = dashboard.upgrade().map(|d| (say(d.read(cx)), d.read(cx).palette));
+    let said = dashboard.upgrade().and_then(|d| Some((say(d.read(cx))?, d.read(cx).palette)));
     let Some((help, p)) = said else { return Tooltip::new("").build(window, cx) };
     let (card, line) = (p.card, p.line);
     Tooltip::element(move |_, _| help.draw(p))

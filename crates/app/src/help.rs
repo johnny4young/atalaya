@@ -30,12 +30,19 @@ struct Teller<'a> {
     clock: &'a Clock,
 }
 
-pub fn cell(space: &Space, repo: Option<&str>, view: View, since: Since, clock: &Clock) -> Help {
-    let teller = Teller::new(space, repo, since, clock);
-    match view {
+/// None when the repo has just left the board.
+pub fn cell(
+    space: &Space,
+    repo: Option<&str>,
+    view: View,
+    since: Since,
+    clock: &Clock,
+) -> Option<Help> {
+    let teller = Teller::new(space, repo, since, clock)?;
+    Some(match view {
         View::Column(column) => teller.column(column),
         _ => teller.status(),
-    }
+    })
 }
 
 /// What a column counts and the rules behind its colours.
@@ -103,8 +110,8 @@ pub fn title(sort: Sort, since: Since, clock: &Clock) -> Help {
 }
 
 /// The PRs behind one icon of a row.
-pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Help {
-    Teller::new(space, repo, Since::default(), clock).state(icon)
+pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Option<Help> {
+    Some(Teller::new(space, repo, Since::default(), clock)?.state(icon))
 }
 
 fn when(since: Since, clock: &Clock) -> String {
@@ -127,9 +134,11 @@ fn plain(text: String) -> Note {
 }
 
 impl<'a> Teller<'a> {
-    fn new(space: &'a Space, repo: Option<&str>, since: Since, clock: &'a Clock) -> Self {
+    fn new(space: &'a Space, repo: Option<&str>, since: Since, clock: &'a Clock) -> Option<Self> {
         let own = space.own().iter().filter(|r| repo.is_none_or(|name| r.name == name));
-        Self { repos: own.collect(), all: repo.is_none(), since, clock }
+        let repos: Vec<_> = own.collect();
+        let all = repo.is_none();
+        (all || !repos.is_empty()).then_some(Self { repos, all, since, clock })
     }
 
     fn list(&self, names: Vec<String>) -> String {
@@ -394,7 +403,8 @@ mod tests {
         (board, clock)
     }
 
-    fn say(help: Help) -> Vec<String> {
+    fn say(help: Option<Help>) -> Vec<String> {
+        let help = help.unwrap();
         [help.title].into_iter().chain(help.notes.into_iter().map(|n| n.text)).collect()
     }
 
@@ -453,11 +463,21 @@ mod tests {
         let mut sorts = vec![Sort::Name, Sort::Status, Sort::LastCommit];
         sorts.extend(Column::ALL.map(Sort::Column));
         for sort in sorts {
-            let said = say(title(sort, Since::ThisWeek, &clock));
+            let said = say(Some(title(sort, Since::ThisWeek, &clock)));
             assert!(said.len() > 1 && said.iter().all(|s| !s.is_empty()), "{sort:?}: {said:?}");
         }
-        let issues = say(title(Sort::Column(Column::Issues), Since::ThisWeek, &clock));
+        let issues = say(Some(title(Sort::Column(Column::Issues), Since::ThisWeek, &clock)));
         assert_eq!(issues[2], "This week: + new, − closed");
+    }
+
+    #[test]
+    fn a_repo_that_left_the_board_has_nothing_to_say() {
+        let (board, clock) = board(Lang::En);
+        let space = &board.spaces[0];
+        for view in [View::Status, View::Column(Column::Unreleased)] {
+            assert_eq!(cell(space, Some("gone"), view, Since::Today, &clock), None);
+        }
+        assert_eq!(state(space, Some("gone"), Icon::Bad, &clock), None);
     }
 
     #[test]
