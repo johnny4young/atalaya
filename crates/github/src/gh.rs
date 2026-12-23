@@ -23,6 +23,8 @@ pub enum Fault {
     Offline,
     /// GitHub asked to slow down.
     Limited,
+    /// `gh` now has the session of this other account.
+    Switched(String),
     /// It was deleted, or the user can no longer see it.
     Gone,
     Other(String),
@@ -35,6 +37,7 @@ impl fmt::Display for Fault {
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
             Fault::Limited => f.write_str("rate limited"),
+            Fault::Switched(account) => write!(f, "the session is of {account}"),
             Fault::Gone => f.write_str("not found"),
             Fault::Other(text) => f.write_str(text),
         }

@@ -3,7 +3,7 @@ mod screen;
 
 use atalaya::Dashboard;
 use atalaya_core::{Lang, iso};
-use atalaya_github::{Door, Fault, Home, Pick, Settings, Source};
+use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
 use screen::Screen;
 use serde_json::{Value, json};
 use std::{
@@ -17,6 +17,8 @@ const PICTURE: &str =
 #[derive(Default)]
 struct World {
     fault: Option<Fault>,
+    /// The account of the session.
+    me: &'static str,
     /// Fails every question from now on.
     down: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
@@ -61,7 +63,7 @@ impl Fake {
     fn pulse(&self, query: &str, world: &World) -> Value {
         let mut answer = json!({
             "rateLimit": {"remaining": 4990, "resetAt": iso(self.start)},
-            "viewer": {"login": "ana", "repositories": {"nodes": []}},
+            "viewer": {"login": world.me, "repositories": {"nodes": []}},
         });
         if world.created {
             answer["viewer"]["repositories"]["nodes"] =
@@ -99,7 +101,7 @@ impl Source for Fake {
         let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
         let body = format!("Texto {}\n\n![foto]({PICTURE})", world.title);
         Ok(if query.starts_with("{viewer{") {
-            json!({"viewer": {"login": "ana", "organizations": {"nodes": [{"login": "taller"}, {"login": "vecina"}]}}})
+            json!({"viewer": {"login": world.me, "organizations": {"nodes": [{"login": "taller"}, {"login": "vecina"}]}}})
         } else if query.contains("repositoryOwner") {
             let repos = if query.contains("\"taller\"") {
                 vec![self.repo("taller-api", 2, true)]
@@ -163,6 +165,7 @@ impl Source for Fake {
 fn main() {
     let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
     let world = World {
+        me: "ana",
         fault: Some(Fault::NoGh),
         ci: "SUCCESS",
         title: "Luz nueva",
@@ -239,7 +242,7 @@ fn main() {
     assert!(asked("\"viejo\""), "closing the list does not forget what was chosen");
     assert!(s.shows("viejo: Histórico") && s.shows("faro: 1 PRs"));
     s.capture("25-board");
-    assert_eq!(home.settings().picks.len(), 2);
+    assert_eq!(home.store("ana").unwrap().own().picks.len(), 2);
 
     // Open a PR: its text and picture are read and kept.
     s.click("faro: 1 PRs");
@@ -247,8 +250,8 @@ fn main() {
     s.press("enter");
     s.load();
     s.capture("26-reading");
-    assert!(folder.join("details/ana/faro/pr-7.json").exists());
-    assert_eq!(std::fs::read_dir(folder.join("images")).unwrap().count(), 1);
+    assert!(folder.join("accounts/ana/details/ana/faro/pr-7.json").exists());
+    assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
 
     // A refresh changes the PR under the reader without closing it.
     {
@@ -260,9 +263,10 @@ fn main() {
     s.click("Actualizar");
     s.load();
     s.capture("27-reading-after-refresh");
-    let kept = std::fs::read_to_string(folder.join("details/ana/faro/pr-7.json")).unwrap();
+    let kept =
+        std::fs::read_to_string(folder.join("accounts/ana/details/ana/faro/pr-7.json")).unwrap();
     assert!(kept.contains("Texto Luz más clara"));
-    assert_eq!(std::fs::read_dir(folder.join("images")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
     s.press("escape");
     s.press("escape");
     s.settle();
@@ -379,7 +383,8 @@ fn main() {
     std::fs::remove_dir_all(&folder).unwrap();
     let picks =
         vec![Pick { owner: "taller".into(), repos: vec!["taller-api".into(), "perdido".into()] }];
-    home.save_settings(&Settings { picks, ..Settings::default() }).unwrap();
+    let ana = home.store("ana").unwrap();
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
     let mut s = open(&fake);
     s.load();
     s.click("Actualizar");
@@ -396,5 +401,67 @@ fn main() {
     s.after(1000);
     s.load();
     assert!(!s.is_on("taller/taller-api") && !s.is_on("taller/perdido"));
+    drop(s);
+
+    // A repo taken off the board takes its text and its picture.
+    let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into(), "brisa".into()] }];
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("faro: 1 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    let kept = |part: &str| {
+        let part = folder.join("accounts/ana").join(part);
+        std::fs::read_dir(part).map_or(0, |inside| inside.count())
+    };
+    assert_eq!((kept("details/ana/faro"), kept("images")), (1, 1));
+    s.press("escape");
+    s.click("Elegir repos");
+    s.load();
+    s.click("ana/faro");
+    s.press("escape");
+    s.after(1000);
+    s.load();
+    assert_eq!((kept("details/ana/faro"), kept("images")), (0, 0));
+
+    // Another account in `gh`: its own board, and the first one stays as it was.
+    let before = (ana.own().picks, ana.saved().unwrap());
+    world.lock().unwrap().me = "bea";
+    s.click("Actualizar");
+    s.load();
+    s.capture("33-another-account");
+    assert!(s.is_on("bea/faro") && !s.shows("ana/brisa"), "it starts like the first time");
+    s.press("escape");
+    let bea = home.store("bea").unwrap();
+    assert_eq!(
+        (bea.own().picks[0].owner.as_str(), bea.saved().unwrap().me.as_str()),
+        ("bea", "bea")
+    );
+    assert!(before == (ana.own().picks, ana.saved().unwrap()));
+    drop(s);
+
+    // Without a session, the last one used; back in the first, hers.
+    ana.save(&before.1).unwrap();
+    world.lock().unwrap().fault = Some(Fault::LoggedOut);
+    let mut s = open(&fake);
+    s.load();
+    assert!(s.shows("faro: 1 PRs"));
+    (world.lock().unwrap().fault, world.lock().unwrap().me) = (None, "ana");
+    s.after(3100);
+    s.load();
+    assert!(!s.shows("faro: 1 PRs"));
+    s.click("Elegir repos");
+    s.load();
+    assert!(s.is_on("ana/brisa") && !s.is_on("ana/faro"));
+
+    // Changed while the list is open: it never mixes both.
+    s.press("escape");
+    world.lock().unwrap().me = "bea";
+    s.click("Elegir repos");
+    s.load();
+    assert!(s.shows("faro: 1 PRs") && !s.shows("ana/brisa"));
+    assert_eq!(ana.own().picks, before.0);
     std::fs::remove_dir_all(folder).unwrap();
 }

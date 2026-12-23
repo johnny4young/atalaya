@@ -9,7 +9,7 @@ mod text;
 
 pub use gh::{Door, Fault, Gh, GhDoor, Install, Source, install, log_in};
 pub use repos::{Listed, active, list};
-pub use store::{Home, Pick, Settings};
+pub use store::{Home, Own, Pick, Settings, Store};
 pub use sync::{Mark, Report, Saved, arrange, refresh};
 pub use text::{fetch, picture_file, picture_source};
 

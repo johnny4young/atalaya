@@ -1,5 +1,5 @@
 use atalaya_core::{Ci, Item, Kind, Snapshot, iso, oldest_shown};
-use atalaya_github::{Fault, Home, Pick, Saved, Settings, Source, fetch, list, refresh};
+use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -372,16 +372,24 @@ fn many_open_prs_still_cost_one_question() {
 }
 
 #[test]
-fn settings_that_cannot_be_read_are_kept_and_the_repos_stay() {
-    let folder = std::env::temp_dir().join(format!("atalaya-settings-{}", std::process::id()));
-    let home = Home { folder: folder.clone() };
-    assert_eq!(home.settings(), Settings::default());
-    let (_, saved) = first();
-    home.save(&saved).unwrap();
-    std::fs::write(folder.join("settings.json"), r#"{"picks": [], "dark": "yes"}"#).unwrap();
-    assert_eq!(home.settings().picks, picks());
-    assert!(folder.join("settings.broken.json").exists());
-    std::fs::remove_dir_all(folder).unwrap();
+fn a_repo_that_leaves_has_its_collaborations_read_at_once() {
+    let (fake, mut saved) = first();
+    assert!(saved.mine_at > 0);
+    saved.arrange(&[Pick { owner: "me".into(), repos: vec![] }]);
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    question(&fake, "search(");
+}
+
+#[test]
+fn the_session_of_another_account_changes_nothing() {
+    let (fake, mut saved) = first();
+    let before = saved.clone();
+    let mut other = pulse("bbbbbbb2", NOW, vec![]);
+    other["viewer"]["login"] = json!("somebody");
+    let fake = fake.says("rateLimit", other);
+    let fault = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap_err();
+    assert_eq!(fault, Fault::Switched("somebody".into()));
+    assert!(saved == before && fake.asked().len() == 1);
 }
 
 #[test]

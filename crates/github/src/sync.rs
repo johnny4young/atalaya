@@ -88,7 +88,12 @@ impl Saved {
             picks.iter().any(|p| p.owner == owner && p.repos.iter().any(|r| r == name))
         };
         self.marks.retain(|key, _| chosen(key));
-        arrange(&mut self.board, &self.me, picks)
+        let changed = arrange(&mut self.board, &self.me, picks);
+        if changed {
+            // What the user did in a repo that left is now a collaboration.
+            self.mine_at = 0;
+        }
+        changed
     }
 }
 
@@ -182,6 +187,9 @@ pub fn refresh(
     let me = text(&pulse, "/viewer/login").to_string();
     if me.is_empty() {
         return Err(incomplete());
+    }
+    if !saved.me.is_empty() && !saved.me.eq_ignore_ascii_case(&me) {
+        return Err(Fault::Switched(me));
     }
     let mut report = Report {
         left: number(&pulse, "/rateLimit/remaining"),

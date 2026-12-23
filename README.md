@@ -20,7 +20,9 @@ The first time it takes your repos with recent work and opens the list to change
 
 It refreshes every minute while the window is in front, every five when it is not, and when you click the time in the header. One question tells which repos changed, and only those are read. With few requests left it waits for the limit to reset.
 
-What it knows lives in the folder your system gives to apps (`~/Library/Application Support/Atalaya` on macOS), or in `ATALAYA_HOME`. `atalaya.log` there keeps the errors, and the times the window stopped answering.
+What it knows lives in the folder your system gives to apps (`~/Library/Application Support/Atalaya` on macOS), or in `ATALAYA_HOME`, and on macOS and Linux only you can read it. Each `gh` account has its own board, repos, texts and pictures in `accounts/<name>`; theme, language and height are shared. A repo you take off the board takes its texts and pictures with it at the next refresh. `atalaya.log` keeps the errors, and the times the window stopped answering.
+
+Only one copy of Atalaya can be open with the same folder: a second one says so in the terminal and ends. A board given as a file is only read, so it can always be opened.
 
 To look at an invented board without a connection:
 

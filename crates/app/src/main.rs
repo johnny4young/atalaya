@@ -31,10 +31,16 @@ fn main() -> Result<()> {
     let lang = Lang::preferred(sys_locale::get_locales());
     let board = path.map(|path| read(&path)).transpose()?;
     let home = Home::standard().context("this system gives no folder to keep the board in")?;
-    if board.is_none()
-        && let Some(bundled) = bundled()
-    {
-        home.adopt(&bundled).with_context(|| format!("cannot use {}", bundled.display()))?;
+    // Held until the process ends. A board from a file writes nothing, so it needs none.
+    let mut _lock = None;
+    if board.is_none() {
+        let folder = home.folder.display();
+        _lock = home.lock().with_context(|| format!("cannot use {folder}"))?;
+        anyhow::ensure!(_lock.is_some(), "Atalaya is already open");
+        home.update().with_context(|| format!("cannot update {folder}"))?;
+        if let Some(bundled) = bundled() {
+            home.adopt(&bundled).with_context(|| format!("cannot use {}", bundled.display()))?;
+        }
     }
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {

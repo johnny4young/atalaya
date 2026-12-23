@@ -249,7 +249,8 @@ impl Dashboard {
             return;
         }
         reading.asked = Some(state);
-        let (source, home, library) = (source.clone(), online.home.clone(), self.library.clone());
+        let Some(store) = online.store.clone() else { return };
+        let source = source.clone();
         let (owner, name, item) =
             (space.owner_of(reading.at.0).to_string(), repo.name.clone(), item.clone());
         let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
@@ -260,7 +261,7 @@ impl Dashboard {
             let mut missing = vec![];
             for url in &parsed.shots {
                 let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
-                if !stored.is_empty() && library.has(&stored) {
+                if !stored.is_empty() && store.has_picture(&stored) {
                     parsed.detail.images.insert(url.clone(), stored);
                 } else {
                     missing.push(url.clone());
@@ -276,7 +277,9 @@ impl Dashboard {
                             let Some(url) = missing.lock().unwrap().next() else { break };
                             let read = picture_source(&url, &places).map(|at| source.picture(at));
                             let file = match read {
-                                Some(Ok(bytes)) => home.save_picture(&url, &bytes).ok(),
+                                Some(Ok(bytes)) => {
+                                    store.save_picture(&owner, &name, &url, &bytes).ok()
+                                }
                                 Some(Err(Fault::Offline)) => {
                                     // Read again the next time it is opened.
                                     detail.lock().unwrap().as_of = 0;
@@ -291,7 +294,7 @@ impl Dashboard {
                     });
                 }
             });
-            home.save_detail(&owner, &name, &item, &detail.into_inner().unwrap())?;
+            store.save_detail(&owner, &name, &item, &detail.into_inner().unwrap())?;
             Ok::<_, Fault>(())
         });
         reading.renewing = Some(cx.spawn(async move |this, cx| {

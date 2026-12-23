@@ -2,7 +2,7 @@
 use crate::{dashboard::Dashboard, icons::Icon, library::Library};
 use atalaya_core::{Clock, Lang, Snapshot, Space};
 use atalaya_github::{
-    Door, Fault, Home, Pick, Report, Saved, Settings, Source, active, list, refresh,
+    Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, refresh,
 };
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, component::tooltip::Tooltip, prelude::*, *};
@@ -30,6 +30,9 @@ pub(crate) struct Online {
     pub door: Arc<dyn Door>,
     pub home: Home,
     pub settings: Settings,
+    /// What is kept of the account in use. `None` until the first one is known.
+    pub store: Option<Store>,
+    pub own: Own,
     pub me: String,
     pub access: Access,
     saved: Arc<Mutex<Saved>>,
@@ -80,6 +83,25 @@ pub(crate) fn said(fault: &Fault, lang: Lang) -> &'static str {
     }
 }
 
+/// What was kept of an account, ready to go on with it.
+fn open(store: Option<&Store>, account: &str) -> (Own, Saved) {
+    let own = store.map(Store::own).unwrap_or_default();
+    let mut saved = store.and_then(Store::saved).unwrap_or_else(|| Saved::new(now()));
+    if saved.me.is_empty() {
+        saved.me = account.into();
+    }
+    if saved.board.spaces.is_empty() {
+        let (name, owner) = ("Personal".into(), saved.me.clone());
+        saved.board.spaces.push(Space { name, owner, repos: vec![] });
+    }
+    (own, saved)
+}
+
+/// When a board was last known to be right.
+fn known_at(saved: &Saved) -> i64 {
+    if saved.marks.is_empty() { 0 } else { saved.board.now }
+}
+
 impl Dashboard {
     /// The board of this computer, kept in `home` and refreshed through `door`.
     pub fn online(
@@ -93,18 +115,18 @@ impl Dashboard {
         let chosen = settings.lang.as_ref().and_then(|code| {
             Lang::ALL.into_iter().find(|lang| lang.code().eq_ignore_ascii_case(code))
         });
-        let mut saved = home.saved().unwrap_or_else(|| Saved::new(now()));
-        if saved.board.spaces.is_empty() {
-            let (name, owner) = ("Personal".into(), saved.me.clone());
-            saved.board.spaces.push(Space { name, owner, repos: vec![] });
-        }
-        let at = if saved.marks.is_empty() { 0 } else { saved.board.now };
+        let store = home.store(&settings.account);
+        let (own, saved) = open(store.as_ref(), &settings.account);
+        let at = known_at(&saved);
         let (mut board, me) = (saved.board.clone(), saved.me.clone());
-        let library = Library::beside(&home.board_file());
+        let file = store.as_ref().map(Store::board_file);
+        let library = Library::beside(&file.unwrap_or_else(|| home.folder.join("board.json")));
         let online = Online {
             door,
             home,
             settings,
+            store,
+            own,
             me,
             access: Access::Asking,
             saved: Arc::new(Mutex::new(saved)),
@@ -149,14 +171,14 @@ impl Dashboard {
     /// Notes that the user is here, or just was, and starts a new visit when they come back.
     fn note_visit(&mut self) {
         let Some(online) = &mut self.online else { return };
-        let (settings, now) = (&mut online.settings, now());
-        if settings.last_visit == 0 {
-            settings.last_visit = now;
-        } else if settings.last_seen > 0 && now - settings.last_seen > AWAY {
-            settings.last_visit = settings.last_seen;
+        let (own, now) = (&mut online.own, now());
+        if own.last_visit == 0 {
+            own.last_visit = now;
+        } else if own.last_seen > 0 && now - own.last_seen > AWAY {
+            own.last_visit = own.last_seen;
         }
-        settings.last_seen = now;
-        self.keep(|_| {});
+        own.last_seen = now;
+        self.keep_own(|_| {});
     }
 
     pub(crate) fn note(&self, fault: &Fault) {
@@ -171,6 +193,43 @@ impl Dashboard {
         if let Err(error) = online.home.save_settings(&online.settings) {
             eprintln!("atalaya: settings: {error}");
         }
+    }
+
+    pub(crate) fn keep_own(&mut self, change: impl FnOnce(&mut Own)) {
+        let Some(online) = &mut self.online else { return };
+        change(&mut online.own);
+        if let Some(Err(error)) = online.store.as_ref().map(|store| store.save_own(&online.own)) {
+            eprintln!("atalaya: settings: {error}");
+        }
+    }
+
+    /// Puts on screen what is kept of the account `gh` has now. What is still being read for
+    /// the other one ends in its own store. Returns whether it could.
+    pub(crate) fn enter(&mut self, me: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(online) = &mut self.online else { return false };
+        if online.store.is_some() && online.me.eq_ignore_ascii_case(me) {
+            return true;
+        }
+        let Some(store) = online.home.store(me) else {
+            online.failed(Fault::Other(format!("cannot keep a board for {me:?}")));
+            return false;
+        };
+        let (own, saved) = open(Some(&store), me);
+        let board = saved.board.clone();
+        self.library = Library::beside(&store.board_file());
+        (online.at, online.me) = (known_at(&saved), saved.me.clone());
+        (online.own, online.saved) = (own, Arc::new(Mutex::new(saved)));
+        online.store = Some(store);
+        (online.fault, online.pause) = (None, 0);
+        (online.gone, online.created) = (vec![], vec![]);
+        self.listed = None;
+        self.picker = None;
+        self.close_item(window, cx);
+        self.keep(|s| s.account = me.into());
+        self.note_visit();
+        self.replace(board, window, cx);
+        (self.space, self.selected) = (0, crate::dashboard::Selected::home());
+        true
     }
 
     /// Asks whether `gh` can be used, and goes on as soon as it can.
@@ -201,7 +260,7 @@ impl Dashboard {
                     online.connect = Default::default();
                 }
                 online.access = Access::Open(source);
-                if online.settings.picks.is_empty() {
+                if online.own.picks.is_empty() {
                     self.welcome(window, cx);
                 } else {
                     self.sync(window, cx);
@@ -232,13 +291,20 @@ impl Dashboard {
                 let Some(online) = &mut this.online else { return };
                 match all {
                     Ok((me, all)) => {
+                        if !this.enter(&me, window, cx) {
+                            return this.schedule(window, cx);
+                        }
+                        let Some(online) = &mut this.online else { return };
+                        if !online.own.picks.is_empty() {
+                            return this.sync(window, cx);
+                        }
                         let mut picks = active(&all, &me, now());
                         if picks.is_empty() {
                             picks.push(Pick { owner: me.clone(), repos: vec![] });
                         }
                         online.saved.lock().unwrap().me = me.clone();
                         online.me = me;
-                        this.keep(|s| (s.picks, s.repos_seen) = (picks, now()));
+                        this.keep_own(|own| (own.picks, own.repos_seen) = (picks, now()));
                         this.arrange(window, cx);
                         this.open_picker(Some(all), window, cx);
                         this.sync(window, cx);
@@ -259,7 +325,7 @@ impl Dashboard {
     pub(crate) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &self.online else { return };
         let mut board = self.snapshot.clone();
-        atalaya_github::arrange(&mut board, &online.me, &online.settings.picks);
+        atalaya_github::arrange(&mut board, &online.me, &online.own.picks);
         self.replace(board, window, cx);
     }
 
@@ -270,30 +336,36 @@ impl Dashboard {
             online.again = true;
             return;
         }
-        if online.settings.picks.is_empty() {
-            return self.welcome(window, cx);
-        }
+        let store = online.store.clone().filter(|_| !online.own.picks.is_empty());
+        let Some(store) = store else { return self.welcome(window, cx) };
         online.busy = Some(0);
         online.timer = Task::ready(());
         let (source, saved, home) = (source.clone(), online.saved.clone(), online.home.clone());
-        let picks = online.settings.picks.clone();
+        let picks = online.own.picks.clone();
         let (send, mut steps) = futures::channel::mpsc::unbounded::<(Snapshot, usize)>();
         let chosen = picks.clone();
         let done = cx.background_spawn(async move {
             let mut saved = saved.lock().unwrap();
             saved.arrange(&picks);
+            store.allow(&saved.board);
             let mut step = |board: &Snapshot, left| {
                 send.unbounded_send((board.clone(), left)).ok();
             };
             let report = refresh(&*source, &mut saved, now(), &mut step)?;
-            home.save(&saved)?;
+            store.save(&saved)?;
+            store.allow(&saved.board);
+            // Before the collaborations are known, some of theirs could go too.
+            if saved.mine_at > 0
+                && let Err(error) = store.clean(&saved.board)
+            {
+                home.log(&format!("{} cleaning: {error}", now()));
+            }
             Ok((saved.board.clone(), saved.me.clone(), report))
         });
         online.work = cx.spawn_in(window, async move |this, cx| {
             // What the user changed meanwhile wins over what was being read.
-            let current = |this: &Self| {
-                this.online.as_ref().is_some_and(|online| online.settings.picks == chosen)
-            };
+            let current =
+                |this: &Self| this.online.as_ref().is_some_and(|online| online.own.picks == chosen);
             while let Some((board, left)) = steps.next().await {
                 this.update_in(cx, |this, window, cx| {
                     if current(this) {
@@ -348,6 +420,11 @@ impl Dashboard {
                 }
                 if current {
                     self.replace(board, window, cx);
+                }
+            }
+            Err(Fault::Switched(me)) => {
+                if self.enter(&me, window, cx) {
+                    return self.sync(window, cx);
                 }
             }
             Err(fault) => {
@@ -407,7 +484,7 @@ impl Dashboard {
         let owner = old.spaces[space].owner.clone();
 
         if let Some(online) = &self.online {
-            board.last_visit = online.settings.last_visit;
+            board.last_visit = online.own.last_visit;
         }
         board.now = now();
         let found = board.spaces.iter().position(|s| s.owner == owner);
@@ -446,7 +523,7 @@ impl Dashboard {
     fn tell_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &self.online else { return };
         self.snapshot.now = now();
-        self.snapshot.last_visit = online.settings.last_visit;
+        self.snapshot.last_visit = online.own.last_visit;
         self.clock = Clock::of(&self.snapshot, self.clock.lang);
         self.update_board(window, cx);
     }
@@ -457,9 +534,9 @@ impl Dashboard {
         let chosen = |full: &str| {
             let (owner, name) = full.split_once('/').unwrap_or_default();
             let of = |p: &Pick| p.owner == owner && p.repos.iter().any(|r| r == name);
-            online.settings.picks.iter().any(of)
+            online.own.picks.iter().any(of)
         };
-        let new = |(name, at): &&(String, i64)| *at > online.settings.repos_seen && !chosen(name);
+        let new = |(name, at): &&(String, i64)| *at > online.own.repos_seen && !chosen(name);
         online.created.iter().filter(new).count()
     }
 

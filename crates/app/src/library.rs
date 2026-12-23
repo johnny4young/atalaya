@@ -35,10 +35,6 @@ impl Library {
         Ok(all.get(item.key().as_str()).map(|raw| serde_json::from_str(raw.get())).transpose()?)
     }
 
-    pub fn has(&self, file: &str) -> bool {
-        self.picture(file).is_file()
-    }
-
     fn picture(&self, file: &str) -> PathBuf {
         self.folder.join("images").join(file)
     }
