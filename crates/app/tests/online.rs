@@ -54,6 +54,13 @@ impl Door for Fake {
         // The user is still in GitHub: nothing changes until the test says so.
         self.world.lock().unwrap().login.clone().map_or(Ok(()), Err)
     }
+
+    fn updated(&self) -> Result<(), Fault> {
+        match &self.world.lock().unwrap().login {
+            Some(fault @ Fault::Outdated(_)) => Err(fault.clone()),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Fake {
@@ -197,9 +204,12 @@ fn main() {
     assert_eq!(&*gpui_kit::component::locale(), "es", "also what the components say");
     assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
     s.capture("20-no-gh");
-    world.lock().unwrap().fault = Some(Fault::Outdated);
+    let old = Fault::Outdated("/usr/bin/gh".into());
+    let too_old = "/usr/bin/gh es muy viejo: necesitas la 2.48 o posterior.";
+    world.lock().unwrap().fault = Some(old.clone());
     s.after(3100);
     s.load();
+    assert!(s.shows(too_old));
     assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
     s.capture("20-old-gh");
     world.lock().unwrap().fault = Some(Fault::LoggedOut);
@@ -218,14 +228,30 @@ fn main() {
     s.load();
     assert!(s.shows("Entrar con GitHub"), "a turned down session has a way in");
 
-    // The old `gh` that had it cannot renew it. Back in the window, it is looked at again.
-    world.lock().unwrap().login = Some(Fault::Outdated);
+    // The old `gh` that had it cannot renew it: how to update it stays until there is a newer one.
+    world.lock().unwrap().login = Some(old.clone());
     s.click("Entrar con GitHub");
     s.load();
-    assert!(s.shows("Copiar comando") || s.shows("Abrir cli.github.com"));
+    world.lock().unwrap().asked.clear();
+    s.after(3100);
+    s.load();
+    assert!(s.shows(too_old));
+    assert!(world.lock().unwrap().asked.is_empty(), "GitHub already said no to that session");
     world.lock().unwrap().login = None;
+    s.after(3100);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"), "with a newer one, it goes on by itself");
+    world.lock().unwrap().login = Some(old.clone());
+    s.click("Entrar con GitHub");
+    s.load();
+    world.lock().unwrap().asked.clear();
     s.front(false);
     s.front(true);
+    s.load();
+    assert!(!world.lock().unwrap().asked.is_empty(), "they may have logged in from a terminal");
+    assert!(s.shows(too_old));
+    world.lock().unwrap().login = None;
+    s.after(3100);
     s.load();
     assert!(s.shows("Entrar con GitHub"));
 
@@ -360,6 +386,18 @@ fn main() {
     assert!(s.shows("Entrar con GitHub") && !asked("rateLimit"));
     s.front(false);
     s.front(true);
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    // An old `gh` says so over the board too, until there is a newer one.
+    world.lock().unwrap().login = Some(old);
+    s.click("Entrar con GitHub");
+    s.load();
+    s.front(false);
+    s.front(true);
+    s.load();
+    assert!(s.shows(too_old) && s.shows("faro: 1 PR fallando"));
+    world.lock().unwrap().login = None;
+    s.after(3100);
     s.load();
     assert!(s.shows("Entrar con GitHub"));
     assert!(

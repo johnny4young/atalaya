@@ -21,8 +21,8 @@ pub const NEEDED: (u32, u32) = (2, 48);
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
     NoGh,
-    /// Older than `NEEDED`, and what was asked of it did not work.
-    Outdated,
+    /// The one there is older than `NEEDED`, and what was asked of it did not work.
+    Outdated(PathBuf),
     LoggedOut,
     Offline,
     /// GitHub asked to slow down.
@@ -38,8 +38,9 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Fault::NoGh => f.write_str("gh is not installed"),
-            Fault::Outdated => {
-                write!(f, "gh is too old: {}.{} or later is needed", NEEDED.0, NEEDED.1)
+            Fault::Outdated(at) => {
+                let (at, (major, minor)) = (at.display(), NEEDED);
+                write!(f, "{at} is too old: {major}.{minor} or later is needed")
             }
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
@@ -62,12 +63,13 @@ pub trait Source: Send + Sync {
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
 }
 
+#[derive(Debug)]
 pub struct Gh {
     program: PathBuf,
 }
 
 /// An app opened from the Finder or the Start menu does not get the PATH of the terminal.
-fn find(name: &str) -> Option<PathBuf> {
+fn find(name: &str) -> Vec<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
@@ -83,24 +85,39 @@ fn find(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from),
     );
     folders.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
-    folders.into_iter().map(|f| f.join(&file)).find(|f| f.is_file())
+    let mut found = vec![];
+    for file in folders.into_iter().map(|f| f.join(&file)).filter(|f| f.is_file()) {
+        if !found.contains(&file) {
+            found.push(file);
+        }
+    }
+    found
 }
 
 impl Gh {
     pub fn find() -> Result<Self, Fault> {
-        find("gh").map(|program| Self { program }).ok_or(Fault::NoGh)
+        Self::all().next().ok_or(Fault::NoGh)
+    }
+
+    fn all() -> impl Iterator<Item = Self> {
+        find("gh").into_iter().map(Self::at)
     }
 
     pub fn at(program: PathBuf) -> Self {
         Self { program }
     }
 
+    fn check_age(&self) -> Result<(), Fault> {
+        let said = self.run(&["--version"], None);
+        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
+        let old = version.is_some_and(|version| version < NEEDED);
+        if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
+    }
+
     /// An old `gh` fails without saying that its age is why. Only asked then, so what works
     /// costs nothing more.
     fn blame(&self, fault: Fault) -> Fault {
-        let said = self.run(&["--version"], None);
-        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
-        if version.is_some_and(|version| version < NEEDED) { Fault::Outdated } else { fault }
+        self.check_age().err().unwrap_or(fault)
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -280,20 +297,40 @@ impl Source for Gh {
 pub trait Door: Send + Sync {
     fn open(&self) -> Result<Arc<dyn Source>, Fault>;
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault>;
+    /// Whether `gh` is new enough for `log_in`. It asks nothing to GitHub.
+    fn updated(&self) -> Result<(), Fault>;
 }
 
 pub struct GhDoor;
 
 impl Door for GhDoor {
     fn open(&self) -> Result<Arc<dyn Source>, Fault> {
-        let gh = Gh::find()?;
-        access(&gh)?;
-        Ok(Arc::new(gh))
+        first(Gh::all(), |gh| access(&gh).map(|_| Arc::new(gh) as _))
     }
 
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault> {
-        log_in(&Gh::find()?, say)
+        first(Gh::all(), |gh| log_in(&gh, say))
     }
+
+    fn updated(&self) -> Result<(), Fault> {
+        first(Gh::all(), |gh| gh.check_age())
+    }
+}
+
+/// What the first `gh` answers. Only one that is too old gives way to the next: the update may
+/// be in another folder.
+pub fn first<T>(
+    all: impl Iterator<Item = Gh>,
+    ask: impl Fn(Gh) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    let mut old = None;
+    for gh in all {
+        match ask(gh) {
+            Err(fault @ Fault::Outdated(_)) => old = old.or(Some(fault)),
+            answer => return answer,
+        }
+    }
+    Err(old.unwrap_or(Fault::NoGh))
 }
 
 /// Whether `gh` has a session. It asks nothing to GitHub.
@@ -316,7 +353,7 @@ pub struct Install {
 
 pub fn install() -> Install {
     let command = if cfg!(target_os = "macos") {
-        find("brew").map(|_| "brew install gh")
+        (!find("brew").is_empty()).then_some("brew install gh")
     } else if cfg!(windows) {
         Some("winget install --id GitHub.cli")
     } else {

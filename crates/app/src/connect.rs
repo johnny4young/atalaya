@@ -17,6 +17,8 @@ pub(crate) struct Connect {
     login: Option<Task<()>>,
     code: Option<String>,
     trouble: Option<String>,
+    /// The session GitHub turned down is of an old `gh`, which cannot renew it.
+    pub old: Option<Fault>,
 }
 
 impl Connect {
@@ -69,12 +71,14 @@ impl Dashboard {
                 // Knocking now would find the session that was there, and hide why this failed.
                 if let (Err(fault), Some(online)) = (&done, &mut this.online) {
                     online.connect.asked();
-                    if *fault == Fault::Outdated {
+                    if let Fault::Outdated(_) = fault {
+                        online.connect.old = Some(fault.clone());
                         online.access = Access::Closed(fault.clone());
                     } else {
                         online.connect.trouble = Some(fault.to_string());
                     }
                     this.note(fault);
+                    this.schedule(window, cx);
                     return cx.notify();
                 }
                 this.knock(window, cx);
@@ -110,8 +114,11 @@ impl Dashboard {
         };
         let card = div().flex().flex_col().gap(px(16.)).w(px(420.)).p(px(26.));
         let card = match (fault, &connect.code) {
-            (Fault::NoGh | Fault::Outdated, _) => {
-                let old = *fault == Fault::Outdated;
+            (Fault::NoGh | Fault::Outdated(_), _) => {
+                let old = match fault {
+                    Fault::Outdated(at) => Some(lang.gh_too_old(&at.display().to_string(), NEEDED)),
+                    _ => None,
+                };
                 let way = install();
                 let said = match way.command {
                     Some(_) => lang.paste_in_terminal(),
@@ -128,8 +135,11 @@ impl Dashboard {
                         .act("open-page", lang.open_page())
                         .on_click(move |_, _, cx| cx.open_url(way.url)),
                 };
-                card.child(title(if old { lang.update_gh() } else { lang.install_gh() }))
-                    .when(old, |d| d.child(lang.gh_too_old(NEEDED)))
+                card.child(title(if old.is_some() { lang.update_gh() } else { lang.install_gh() }))
+                    .children(old.map(|old| {
+                        let said = div().id("old-gh").role(Role::Status).aria_label(old.clone());
+                        said.child(old).test_support()
+                    }))
                     .children(way.command.map(|command| mono(command.into(), 15.)))
                     .child(div().text_color(p.mid).child(said))
                     .child(act.test_support())

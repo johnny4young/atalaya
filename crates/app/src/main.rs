@@ -37,15 +37,15 @@ fn speak() {}
 /// Whether nobody would read an error. A program that takes the output is not at the screen to
 /// close a box, and would wait for it for ever.
 #[cfg(any(windows, test))]
-fn unheard(terminal: bool, output: bool) -> bool {
-    !terminal && !output
+fn unheard(terminal: bool, output: *mut std::ffi::c_void) -> bool {
+    !terminal && output.is_null()
 }
 
 #[cfg(windows)]
 fn complain(error: &anyhow::Error) {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
-    if !unheard(speak(), !std::io::stderr().as_raw_handle().is_null()) {
+    if !unheard(speak(), std::io::stderr().as_raw_handle()) {
         return;
     }
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
@@ -134,11 +134,12 @@ fn start() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::unheard;
+    use std::ptr::{dangling_mut, null_mut};
 
     #[test]
     fn a_box_never_waits_on_whoever_reads_the_output() {
-        assert!(unheard(false, false), "opened from the Start menu");
-        assert!(!unheard(false, true), "a test, a script or a terminal of its own");
-        assert!(!unheard(true, false) && !unheard(true, true), "a terminal");
+        assert!(unheard(false, null_mut()), "opened from the Start menu");
+        assert!(!unheard(false, dangling_mut()), "a test, a script or a terminal of its own");
+        assert!(!unheard(true, null_mut()) && !unheard(true, dangling_mut()), "a terminal");
     }
 }

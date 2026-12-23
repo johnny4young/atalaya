@@ -329,11 +329,11 @@ impl Lang {
         }
     }
 
-    pub fn gh_too_old(self, (major, minor): (u32, u32)) -> String {
+    pub fn gh_too_old(self, at: &str, (major, minor): (u32, u32)) -> String {
         match self {
-            Lang::En => format!("Your version is too old: you need {major}.{minor} or later."),
+            Lang::En => format!("{at} is too old: you need {major}.{minor} or later."),
             Lang::Es => {
-                format!("Tu versión es muy vieja: necesitas la {major}.{minor} o posterior.")
+                format!("{at} es muy viejo: necesitas la {major}.{minor} o posterior.")
             }
         }
     }
