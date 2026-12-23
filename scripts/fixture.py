@@ -41,7 +41,7 @@ def repo(name, items, release="v1.0.0", days=9, ahead=0, pending=False, last=1, 
     return dict(
         name=name, main_failing=False, release=release, released_at=released, ahead=ahead,
         release_pending=pending, last_commit=NOW - last * H, ready=[str(n) for n in ready],
-        alerts_on=alerts_on, alerts=list(alerts), batches=list(batches), items=items + commits + tag, **more,
+        alerts_on=alerts_on, alerts_hidden=False, alerts=list(alerts), batches=list(batches), items=items + commits + tag, **more,
     )
 
 

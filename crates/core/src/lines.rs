@@ -80,9 +80,12 @@ pub fn lines(
         View::Column(c) => b.column(&repos, c, period),
         View::Shared => b.shared(&repos, period),
     }
+    if b.out.is_empty() && view == View::Status {
+        b.signals(&repos);
+    }
     if b.out.is_empty() {
         let text =
-            if view == View::Status { clock.lang.up_to_date() } else { clock.lang.nothing_here() };
+            if view == View::Status { clock.lang.no_warnings() } else { clock.lang.nothing_here() };
         b.out.push(Line::Note(text.into()));
     }
     b.out
@@ -188,6 +191,15 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What needs a look and has no section of its own, like a failing main.
+    fn signals(&mut self, repos: &[usize]) {
+        for &repo in repos {
+            for signal in self.space.repos[repo].signals(self.clock) {
+                self.out.push(Line::Note(self.headline(repo, &signal.text)));
+            }
+        }
+    }
+
     fn security(&mut self, repos: &[usize]) {
         let (space, lang) = (self.space, self.clock.lang);
         // One line per vulnerable package, not one per advisory.
@@ -228,14 +240,23 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let off: Vec<_> = repos.iter().map(|&r| &space.repos[r]).filter(|r| !r.alerts_on).collect();
-        if !off.is_empty() && (open || total == 0) {
-            let names: Vec<_> = off.iter().map(|r| r.name.as_str()).collect();
-            self.out.push(Line::Note(if self.all {
-                format!("{}: {}", lang.alerts_off(), names.join(", "))
-            } else {
-                lang.alerts_off().into()
-            }));
+        let named = |unread: fn(&Repo) -> bool| -> Vec<&str> {
+            let of = repos.iter().map(|&r| &space.repos[r]).filter(|r| unread(r));
+            of.map(|r| r.name.as_str()).collect()
+        };
+        let unread = named(|r| r.unread);
+        let off = named(|r| !r.alerts_on && !r.alerts_hidden);
+        let hidden = named(Repo::hides_alerts);
+        for (names, what) in
+            [(unread, lang.not_read()), (off, lang.alerts_off()), (hidden, lang.alerts_hidden())]
+        {
+            if !names.is_empty() && (open || total == 0) {
+                self.out.push(Line::Note(if self.all {
+                    format!("{what}: {}", names.join(", "))
+                } else {
+                    what.into()
+                }));
+            }
         }
     }
 

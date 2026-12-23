@@ -3,6 +3,7 @@ mod connect;
 mod dashboard;
 mod demo;
 mod frame;
+mod help;
 mod icons;
 mod library;
 mod online;

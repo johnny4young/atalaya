@@ -78,14 +78,66 @@ words! {
     status: "Status", "Estado";
     history: "History", "Histórico";
     last_commit: "Last commit", "Último commit";
+    // The same in two lines
+    last: "Last", "Último";
+    commit: "commit", "commit";
     sort_by: "Sort by", "Ordenar por";
     all: "All", "Todos";
-    up_to_date: "Up to date", "Al día";
+    no_warnings: "No warnings", "Sin avisos";
     ci_running: "CI running", "CI corriendo";
+    // What the first number of a column counts, then its other parts
+    now: "now", "hay";
+    opened_in_period: "new", "nuevos";
+    closed_in_it: "closed", "cerrados";
+    standing: "state", "estado";
+    since_release: "since", "desde";
     failing: "failing", "con fallas";
     to_check: "to check", "por atender";
     main_failing: "main is failing", "main está fallando";
     asleep: "Asleep", "Dormido";
+    // Explanations of a cell
+    last_visit: "Your last visit", "Tu última visita";
+    last_24_hours: "Last 24 hours", "Últimas 24 horas";
+    no_failing_checks: "No failing checks", "Sin CI fallando";
+    no_overlaps: "no overlapping PRs", "sin PRs que se crucen";
+    no_old_issues: "no issues over 30 days", "sin issues de +30 días";
+    no_alerts: "no security alerts", "sin alertas de seguridad";
+    security_off: "Security alerts are off", "Alertas de seguridad apagadas";
+    alerts_hidden: "Security alerts not visible", "Alertas de seguridad no visibles";
+    not_read: "Not read yet", "Aún sin leer";
+    not_checked: "not checked", "no se revisan";
+    no_changes: "no changes", "sin cambios";
+    also_in_issues: "Also counted in Issues", "También cuentan en Issues";
+    no_releases: "No releases yet", "Aún no hay releases";
+    worth_releasing: "With features or fixes to release", "Con features o fixes por publicar";
+    release_due: "It usually gets a release sooner", "Suele publicarse más seguido";
+    // Explanations of a column
+    about_project: "Click a name to see its history", "Haz clic en un nombre para ver su histórico";
+    about_status: "What needs a look, the most urgent first",
+        "Lo que hay que mirar, primero lo más urgente";
+    status_bad: "main or a PR is failing", "main o un PR está fallando";
+    status_attention:
+        "Security alerts, PRs that change the same files, features or fixes to release, issues over 30 days, or 14 days without commits",
+        "Alertas de seguridad, PRs que cambian los mismos archivos, features o fixes por publicar, issues de +30 días o 14 días sin commits";
+    status_good: "No warnings. There can still be open issues",
+        "Sin avisos. Puede haber issues abiertos";
+    about_prs: "Open pull requests", "Pull requests abiertos";
+    closed_has_merged: "Closed includes merged", "Cerrados incluye los mergeados";
+    no_checks: "No checks", "Sin CI";
+    about_issues: "Open issues, bugs included", "Issues abiertos, con los bugs incluidos";
+    old_is_warning: "Over 30 days they become a warning", "Con más de 30 días pasan a ser aviso";
+    about_bugs: "Open issues with the bug label", "Issues abiertos con la etiqueta bug";
+    about_commits: "Commits in the main branch", "Commits en la rama principal";
+    about_merged: "Merged PRs", "PRs mergeados";
+    also_closed: "They also count as closed in PRs", "También cuentan como cerrados en PRs";
+    about_unreleased: "Commits in the main branch after the latest release",
+        "Commits en la rama principal después del último release";
+    amber_release: "Features or fixes to release, once the usual time of the project went by, if it is known",
+        "Features o fixes por publicar, pasado el tiempo usual del proyecto, si se conoce";
+    dash_release: "–: no release known", "–: ningún release conocido";
+    about_last_commit: "Time since the last commit in the main branch",
+        "Tiempo desde el último commit en la rama principal";
+    asleep_is_warning: "Over 14 days it becomes a warning", "Con más de 14 días pasa a ser aviso";
     // Panel
     close: "Close", "Cerrar";
     nothing_here: "Nothing here", "Nada por aquí";
@@ -155,8 +207,25 @@ counted! {
     prs_overlap: ["{} PR overlaps", "{} PRs overlap"], ["{} PR se cruza", "{} PRs se cruzan"];
     unreleased: ["{} unreleased", "{} unreleased"], ["{} sin publicar", "{} sin publicar"];
     issues_over_30_days: ["{} issue over 30 days", "{} issues over 30 days"],
-        ["{} issue de hace +30 días", "{} issues de hace +30 días"];
+        ["{} issue de +30 días", "{} issues de +30 días"];
     more: ["and {} more", "and {} more"], ["y {} más", "y {} más"];
+    warnings: ["{} warning", "{} warnings"], ["{} aviso", "{} avisos"];
+    repos_failing: ["{} project failing", "{} projects failing"],
+        ["{} proyecto con fallas", "{} proyectos con fallas"];
+    repos_to_check: ["{} project to check", "{} projects to check"],
+        ["{} proyecto por atender", "{} proyectos por atender"];
+    open_prs: ["{} open PR", "{} open PRs"], ["{} PR abierto", "{} PRs abiertos"];
+    open_issues: ["{} open issue", "{} open issues"], ["{} issue abierto", "{} issues abiertos"];
+    open_bugs: ["{} open bug", "{} open bugs"], ["{} bug abierto", "{} bugs abiertos"];
+    commits: ["{} commit", "{} commits"], ["{} commit", "{} commits"];
+    commits_unreleased: ["{} commit unreleased", "{} commits unreleased"],
+        ["{} commit sin publicar", "{} commits sin publicar"];
+    came_in: ["{} new", "{} new"], ["{} nuevo", "{} nuevos"];
+    got_merged: ["{} merged", "{} merged"], ["{} mergeado", "{} mergeados"];
+    got_closed: ["{} closed", "{} closed"], ["{} cerrado", "{} cerrados"];
+    got_dropped: ["{} closed without merging", "{} closed without merging"],
+        ["{} cerrado sin merge", "{} cerrados sin merge"];
+    are_bugs: ["{} is a bug", "{} are bugs"], ["{} es un bug", "{} son bugs"];
     batch: ["batch of {}", "batch of {}"], ["tanda de {}", "tanda de {}"];
     changed_files: ["{} file", "{} files"], ["{} archivo", "{} archivos"];
     prs_merged: ["{} PR merged", "{} PRs merged"], ["{} PR mergeado", "{} PRs mergeados"];
@@ -198,6 +267,14 @@ impl Lang {
         }
     }
 
+    /// What the big number of a column counts.
+    pub fn counts(self, column: Column) -> &'static str {
+        match column {
+            Column::Commits | Column::Merged => self.opened_in_period(),
+            _ => self.now(),
+        }
+    }
+
     pub fn since(self, since: Since) -> &'static str {
         let (en, es) = match since {
             Since::LastVisit => ("Last visit", "Última visita"),
@@ -221,6 +298,26 @@ impl Lang {
             (Severity::Moderate, Lang::Es) => "media",
             (Severity::Low, Lang::En) => "low",
             (Severity::Low, Lang::Es) => "baja",
+        }
+    }
+
+    /// What the small numbers of a column mean.
+    pub fn moves(self, closes: bool) -> String {
+        let new = format!("+ {}", self.opened_in_period());
+        if closes { format!("{new}, − {}", self.closed_in_it()) } else { new }
+    }
+
+    pub(crate) fn since_moment(self, moment: &str) -> String {
+        match self {
+            Lang::En => format!("Since {moment}"),
+            Lang::Es => format!("Desde {moment}"),
+        }
+    }
+
+    pub fn latest_release(self, version: &str, day: &str) -> String {
+        match self {
+            Lang::En => format!("Latest release: {version}, {day}"),
+            Lang::Es => format!("Último release: {version}, {day}"),
         }
     }
 
@@ -298,14 +395,19 @@ impl Lang {
             Kind::Issue => ("Open issue", "Issue abierto"),
             Kind::Pr if item.merged => ("Merged PR", "PR mergeado"),
             Kind::Pr if item.closed.is_some() => ("Closed PR", "PR cerrado"),
-            Kind::Pr => match item.ci {
-                Some(Ci::Failure) => ("CI failed", "CI falló"),
-                _ if item.conflict => ("Conflicts with main", "Conflicto con main"),
-                Some(Ci::Pending) => ("CI running", "CI corriendo"),
-                Some(Ci::Cancelled) => ("CI cancelled", "CI cancelado"),
-                Some(Ci::Success) => ("CI passed", "CI en verde"),
-                None => ("Open PR", "PR abierto"),
-            },
+            Kind::Pr => return self.standing_of(item.ci, item.conflict),
+        };
+        if self == Lang::En { en } else { es }
+    }
+
+    pub fn standing_of(self, ci: Option<Ci>, conflict: bool) -> &'static str {
+        let (en, es) = match ci {
+            Some(Ci::Failure) => ("CI failed", "CI falló"),
+            _ if conflict => ("Conflicts with main", "Conflicto con main"),
+            Some(Ci::Pending) => ("CI running", "CI corriendo"),
+            Some(Ci::Cancelled) => ("CI cancelled", "CI cancelado"),
+            Some(Ci::Success) => ("CI passed", "CI en verde"),
+            None => ("Open PR", "PR abierto"),
         };
         if self == Lang::En { en } else { es }
     }

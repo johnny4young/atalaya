@@ -11,9 +11,17 @@ pub enum Level {
     Good,
 }
 
+/// Something that needs a look, with the PRs or issues it talks about.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Signal {
+    pub level: Level,
+    pub text: String,
+    pub ids: Vec<String>,
+}
+
 impl Level {
-    pub fn of(signals: &[(Level, String)]) -> Level {
-        signals.iter().map(|s| s.0).min().unwrap_or(Level::Good)
+    pub fn of(signals: &[Signal]) -> Level {
+        signals.iter().map(|s| s.level).min().unwrap_or(Level::Good)
     }
 }
 
@@ -42,6 +50,11 @@ pub(crate) fn merge_rank(pr: &Item) -> (bool, u8, usize) {
 impl Repo {
     pub fn failing_prs(&self) -> impl Iterator<Item = &Item> {
         self.open_prs().filter(|p| p.ci == Some(Ci::Failure))
+    }
+
+    /// Nobody can tell whether it has alerts.
+    pub fn hides_alerts(&self) -> bool {
+        self.alerts_hidden && self.alerts.is_empty() && !self.unread
     }
 
     pub fn old_issues(&self, clock: &Clock) -> Vec<&Item> {
@@ -93,37 +106,39 @@ impl Repo {
     }
 
     /// Everything that needs a look, most urgent first.
-    pub fn signals(&self, clock: &Clock) -> Vec<(Level, String)> {
+    pub fn signals(&self, clock: &Clock) -> Vec<Signal> {
         let lang = clock.lang;
+        let ids = |items: &[&Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let bad = |text, ids| Signal { level: Level::Bad, text, ids };
         let mut out = vec![];
         if self.main_failing {
-            out.push((Level::Bad, lang.main_failing().into()));
+            out.push(bad(lang.main_failing().into(), vec![]));
         }
-        let failing = self.failing_prs().count();
-        if failing > 0 {
-            out.push((Level::Bad, lang.prs_failing(failing)));
+        let failing: Vec<_> = self.failing_prs().collect();
+        if !failing.is_empty() {
+            out.push(bad(lang.prs_failing(failing.len()), ids(&failing)));
         }
         let high = self.alerts.iter().filter(|a| a.severity <= Severity::High).count();
-        let mut attention = |text| out.push((Level::Attention, text));
+        let mut attention = |text, ids| out.push(Signal { level: Level::Attention, text, ids });
         if high > 0 {
-            attention(lang.high_alerts(high));
+            attention(lang.high_alerts(high), vec![]);
         }
-        let overlap = self.merge_order().len();
-        if overlap > 0 {
-            attention(lang.prs_overlap(overlap));
+        let overlap: Vec<_> = self.merge_order().into_iter().map(|p| p.0).collect();
+        if !overlap.is_empty() {
+            attention(lang.prs_overlap(overlap.len()), ids(&overlap));
         }
         if self.release_pending {
-            attention(lang.unreleased(self.ahead));
+            attention(lang.unreleased(self.ahead), vec![]);
         }
-        let old = self.old_issues(clock).len();
-        if old > 0 {
-            attention(lang.issues_over_30_days(old));
+        let old = self.old_issues(clock);
+        if !old.is_empty() {
+            attention(lang.issues_over_30_days(old.len()), ids(&old));
         }
         if self.last_commit.is_some_and(|t| clock.now - t > ASLEEP_DAYS * 86_400) {
-            attention(lang.asleep().into());
+            attention(lang.asleep().into(), vec![]);
         }
         if high == 0 && !self.alerts.is_empty() {
-            attention(lang.alerts(self.alerts.len()));
+            attention(lang.alerts(self.alerts.len()), vec![]);
         }
         out
     }
