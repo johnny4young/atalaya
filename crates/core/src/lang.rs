@@ -78,14 +78,39 @@ words! {
     status: "Status", "Estado";
     history: "History", "Histórico";
     last_commit: "Last commit", "Último commit";
+    // The same in two lines
+    last: "Last", "Último";
+    commit: "commit", "commit";
     sort_by: "Sort by", "Ordenar por";
     all: "All", "Todos";
-    up_to_date: "Up to date", "Al día";
+    no_warnings: "No warnings", "Sin avisos";
     ci_running: "CI running", "CI corriendo";
+    // What the first number of a column counts, then its other parts
+    now: "now", "hay";
+    opened_in_period: "new", "nuevos";
+    closed_in_it: "closed", "cerrados";
+    standing: "state", "estado";
+    since_release: "since", "desde";
     failing: "failing", "con fallas";
     to_check: "to check", "por atender";
     main_failing: "main is failing", "main está fallando";
     asleep: "Asleep", "Dormido";
+    // Explanations of a cell
+    last_visit: "Your last visit", "Tu última visita";
+    last_24_hours: "Last 24 hours", "Últimas 24 horas";
+    no_failing_checks: "No failing checks", "Sin CI fallando";
+    no_overlaps: "no overlapping PRs", "sin PRs que se crucen";
+    no_old_issues: "no issues over 30 days", "sin issues de +30 días";
+    no_alerts: "no security alerts", "sin alertas de seguridad";
+    security_off: "Security alerts are off", "Alertas de seguridad apagadas";
+    alerts_hidden: "Security alerts not visible", "Alertas de seguridad no visibles";
+    not_read: "Not read yet", "Aún sin leer";
+    not_checked: "not checked", "no se revisan";
+    no_changes: "no changes", "sin cambios";
+    also_in_issues: "Also counted in Issues", "También cuentan en Issues";
+    no_releases: "No releases yet", "Aún no hay releases";
+    worth_releasing: "With features or fixes to release", "Con features o fixes por publicar";
+    release_due: "It usually gets a release sooner", "Suele publicarse más seguido";
     // Panel
     close: "Close", "Cerrar";
     nothing_here: "Nothing here", "Nada por aquí";
@@ -155,8 +180,25 @@ counted! {
     prs_overlap: ["{} PR overlaps", "{} PRs overlap"], ["{} PR se cruza", "{} PRs se cruzan"];
     unreleased: ["{} unreleased", "{} unreleased"], ["{} sin publicar", "{} sin publicar"];
     issues_over_30_days: ["{} issue over 30 days", "{} issues over 30 days"],
-        ["{} issue de hace +30 días", "{} issues de hace +30 días"];
+        ["{} issue de +30 días", "{} issues de +30 días"];
     more: ["and {} more", "and {} more"], ["y {} más", "y {} más"];
+    warnings: ["{} warning", "{} warnings"], ["{} aviso", "{} avisos"];
+    repos_failing: ["{} project failing", "{} projects failing"],
+        ["{} proyecto con fallas", "{} proyectos con fallas"];
+    repos_to_check: ["{} project to check", "{} projects to check"],
+        ["{} proyecto por atender", "{} proyectos por atender"];
+    open_prs: ["{} open PR", "{} open PRs"], ["{} PR abierto", "{} PRs abiertos"];
+    open_issues: ["{} open issue", "{} open issues"], ["{} issue abierto", "{} issues abiertos"];
+    open_bugs: ["{} open bug", "{} open bugs"], ["{} bug abierto", "{} bugs abiertos"];
+    commits: ["{} commit", "{} commits"], ["{} commit", "{} commits"];
+    commits_unreleased: ["{} commit unreleased", "{} commits unreleased"],
+        ["{} commit sin publicar", "{} commits sin publicar"];
+    came_in: ["{} new", "{} new"], ["{} nuevo", "{} nuevos"];
+    got_merged: ["{} merged", "{} merged"], ["{} mergeado", "{} mergeados"];
+    got_closed: ["{} closed", "{} closed"], ["{} cerrado", "{} cerrados"];
+    got_dropped: ["{} closed without merging", "{} closed without merging"],
+        ["{} cerrado sin merge", "{} cerrados sin merge"];
+    are_bugs: ["{} is a bug", "{} are bugs"], ["{} es un bug", "{} son bugs"];
     batch: ["batch of {}", "batch of {}"], ["tanda de {}", "tanda de {}"];
     changed_files: ["{} file", "{} files"], ["{} archivo", "{} archivos"];
     prs_merged: ["{} PR merged", "{} PRs merged"], ["{} PR mergeado", "{} PRs mergeados"];
@@ -198,6 +240,14 @@ impl Lang {
         }
     }
 
+    /// What the big number of a column counts.
+    pub fn counts(self, column: Column) -> &'static str {
+        match column {
+            Column::Commits | Column::Merged => self.opened_in_period(),
+            _ => self.now(),
+        }
+    }
+
     pub fn since(self, since: Since) -> &'static str {
         let (en, es) = match since {
             Since::LastVisit => ("Last visit", "Última visita"),
@@ -221,6 +271,20 @@ impl Lang {
             (Severity::Moderate, Lang::Es) => "media",
             (Severity::Low, Lang::En) => "low",
             (Severity::Low, Lang::Es) => "baja",
+        }
+    }
+
+    pub(crate) fn since_moment(self, moment: &str) -> String {
+        match self {
+            Lang::En => format!("Since {moment}"),
+            Lang::Es => format!("Desde {moment}"),
+        }
+    }
+
+    pub fn latest_release(self, version: &str, day: &str) -> String {
+        match self {
+            Lang::En => format!("Latest release: {version}, {day}"),
+            Lang::Es => format!("Último release: {version}, {day}"),
         }
     }
 
