@@ -2,9 +2,12 @@ use crate::{
     columns::Columns,
     frame::{CHIP, Cell, Frame, Input, Live, Mark, Row, slot},
     icons::Icon,
+    library::Library,
     palette::Palette,
+    reading::{Reading, view_of},
+    zoom::Zoom,
 };
-use atalaya_core::{Clock, Column, Line, Since, Snapshot, Sort, Space, View};
+use atalaya_core::{Clock, Column, Lang, Line, Since, Snapshot, Sort, Space, View};
 use gpui_kit::{
     base::{TestSupportExt as _, animation::cubic_bezier},
     component::{Theme, ThemeMode, TitleBar, tooltip::Tooltip},
@@ -31,7 +34,7 @@ impl Selected {
 
 pub struct Dashboard {
     pub(crate) snapshot: Snapshot,
-    clock: Clock,
+    pub(crate) clock: Clock,
     pub(crate) space: usize,
     since: Since,
     sort: Sort,
@@ -48,7 +51,13 @@ pub struct Dashboard {
     refresh: u64,
     slide_from: Option<[f32; 4]>,
     slide: u64,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    pub(crate) library: Library,
+    pub(crate) reading: Option<Reading>,
+    pub(crate) zoom: Option<Zoom>,
+    /// The panel takes the whole window.
+    pub(crate) big: bool,
+    pub(crate) toast: Option<(&'static str, Task<()>)>,
     menu: bool,
     pub(crate) pointed: bool,
     /// Repos the demo events happen in.
@@ -106,16 +115,20 @@ fn frame_of(
 impl Dashboard {
     pub fn new(
         snapshot: Snapshot,
+        library: Library,
+        lang: Lang,
         demo: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let clock = Clock::of(&snapshot);
+        let clock = Clock::of(&snapshot, lang);
         let from = clock.from(Since::default());
         let frame =
             frame_of(&snapshot.spaces[0], &clock, from, (Sort::Status, false), 0, None, window);
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // A text that is no longer on screen takes the keyboard with it.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
         cx.observe_window_appearance(window, |this, window, cx| this.paint_theme(window, cx))
             .detach();
         let mut this = Self {
@@ -136,6 +149,11 @@ impl Dashboard {
             slide_from: None,
             slide: 0,
             focus,
+            library,
+            reading: None,
+            zoom: None,
+            big: false,
+            toast: None,
             menu: false,
             pointed: false,
             actors: None,
@@ -154,6 +172,9 @@ impl Dashboard {
         let dark = self.dark.unwrap_or(system);
         self.palette = Palette::new(dark);
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+        let theme = Theme::global_mut(cx);
+        (theme.link, theme.link_hover) = (self.palette.run, self.palette.ink);
+        (theme.border, theme.table_hover) = (self.palette.line, self.palette.soft);
         cx.notify();
     }
 
@@ -161,6 +182,16 @@ impl Dashboard {
         let now = self.palette.card == Palette::new(true).card;
         self.dark = Some(!now);
         self.paint_theme(window, cx);
+    }
+
+    fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clock.lang = self.clock.lang.other();
+        gpui_kit::component::set_locale(&self.clock.lang.code().to_lowercase());
+        // Built from nothing: a translation is not a change in the data, so nothing animates.
+        self.frame = build(self, None, window);
+        self.slide_from = None;
+        self.relist();
+        cx.notify();
     }
 
     fn row_h(&self) -> f32 {
@@ -204,6 +235,9 @@ impl Dashboard {
     }
 
     pub(crate) fn select(&mut self, to: Selected, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading.is_some() {
+            self.close_item(window, cx);
+        }
         if self.selected == to {
             return;
         }
@@ -227,6 +261,7 @@ impl Dashboard {
     }
 
     fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_item(window, cx);
         self.menu = false;
         self.space = space;
         self.selected = Selected::home();
@@ -238,11 +273,28 @@ impl Dashboard {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let step = match event.keystroke.key.as_str() {
+        let key = event.keystroke.key.as_str();
+        let held = event.keystroke.modifiers;
+        if held.platform || held.control || held.alt {
+            return;
+        }
+        if self.zoom.is_some() {
+            cx.stop_propagation();
+            return self.picture_key(key, window, cx);
+        }
+        if key == "f" {
+            return self.expand(window, cx);
+        }
+        if self.reading.is_some() {
+            cx.stop_propagation();
+            return self.reading_key(key, window, cx);
+        }
+        let step = match key {
             "escape" if self.menu => {
                 self.menu = false;
                 return cx.notify();
             }
+            "enter" => return self.open_first(window, cx),
             "escape" => return self.select(Selected::home(), window, cx),
             "up" => (0, -1),
             "down" => (0, 1),
@@ -271,12 +323,13 @@ impl Dashboard {
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
-        let visit = format!("Última visita {}", self.clock.hour(self.snapshot.last_visit));
+        let visit = format!("{} {}", lang.last_visit(), self.clock.hour(self.snapshot.last_visit));
         let periods: [(Since, SharedString); 3] = [
             (Since::LastVisit, visit.into()),
-            (Since::Today, "Hoy".into()),
-            (Since::Week, "Última semana".into()),
+            (Since::Today, lang.today().into()),
+            (Since::Week, lang.last_week().into()),
         ];
         let menu = self.menu.then(|| {
             let options = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
@@ -329,7 +382,7 @@ impl Dashboard {
                         div()
                             .id("spaces")
                             .role(Role::Button)
-                            .aria_label(format!("Espacio: {}", space.name))
+                            .aria_label(format!("{}: {}", lang.space(), space.name))
                             .flex()
                             .items_center()
                             .gap(px(5.))
@@ -350,10 +403,7 @@ impl Dashboard {
                     )
                     .children(menu),
             )
-            .child(div().text_color(p.mid).child(match space.repos.len() {
-                1 => "1 repo".to_string(),
-                n => format!("{n} repos"),
-            }))
+            .child(div().text_color(p.mid).child(lang.repos(space.repos.len())))
             .child(div().flex_1())
             .child(div().flex().gap(px(2.)).children(periods.into_iter().enumerate().map(
                 |(i, (since, text))| {
@@ -384,14 +434,32 @@ impl Dashboard {
             )))
             .child(
                 div()
-                    .id("theme")
+                    .id("language")
                     .role(Role::Button)
-                    .aria_label("Cambiar tema")
+                    .aria_label(format!("{}: {}", lang.language(), lang.name()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .size(px(34.))
                     .ml(px(8.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|d| d.bg(p.card))
+                    .child(lang.code())
+                    .on_click(cx.listener(|this, _, window, cx| this.change_language(window, cx)))
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id("theme")
+                    .role(Role::Button)
+                    .aria_label(lang.change_theme())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
                     .mr(px(MARGIN - 8.))
                     .rounded(px(9.))
                     .cursor_pointer()
@@ -413,7 +481,7 @@ impl Dashboard {
         div()
             .id("board")
             .role(Role::Table)
-            .aria_label("Proyectos")
+            .aria_label(self.clock.lang.projects())
             .flex_none()
             .bg(p.card)
             .rounded(px(16.))
@@ -442,10 +510,11 @@ impl Dashboard {
 
     fn titles(&self, columns: &Columns, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let mut titles = vec![(Sort::Name, "Proyecto"), (Sort::Status, "Estado")];
-        titles.extend(Column::ALL.map(|c| (Sort::Column(c), c.title())));
+        let lang = self.clock.lang;
+        let mut titles = vec![(Sort::Name, lang.project()), (Sort::Status, lang.status())];
+        titles.extend(Column::ALL.map(|c| (Sort::Column(c), lang.column(c))));
         if columns.shows_last_commit {
-            titles.push((Sort::LastCommit, "Último commit"));
+            titles.push((Sort::LastCommit, lang.last_commit()));
         }
         div().relative().h(px(HEAD)).children(titles.into_iter().enumerate().map(
             |(i, (sort, title))| {
@@ -462,7 +531,7 @@ impl Dashboard {
                         div()
                             .id(("sort", i))
                             .role(Role::Button)
-                            .aria_label(format!("Ordenar por {title}"))
+                            .aria_label(format!("{} {title}", lang.sort_by()))
                             .aria_selected(on)
                             .flex()
                             .items_center()
@@ -524,7 +593,7 @@ impl Dashboard {
             .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
                 self.number(row, column, &row.cells[i], cx).left(x(i + 2)).test_support()
             }))
-            .child(self.chips(row).left(x(2) + px(self.frame.widths.cell(Column::Prs) + 4.)))
+            .child(self.chips(row, cx).left(x(2) + px(self.frame.widths.cell(Column::Prs) + 4.)))
             .when(columns.shows_release, |d| {
                 let left = x(6) + px(self.frame.widths.cell(Column::Unreleased) + 4.);
                 let tag = self.caption(row.release.clone()).left(left);
@@ -574,7 +643,7 @@ impl Dashboard {
         let top = (self.row_h() - height) / 2.;
         let hover = if row.repo.is_none() { p.card } else { p.soft };
         div()
-            .id(SharedString::from(format!("{}/{view:?}", row.repo.as_deref().unwrap_or("todos"))))
+            .id(SharedString::from(format!("{}/{view:?}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Button)
             .aria_label(label)
             .aria_selected(on)
@@ -599,7 +668,7 @@ impl Dashboard {
     }
 
     fn name(&self, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = format!("{}: histórico", row.name);
+        let label = format!("{}: {}", row.name, self.clock.lang.history());
         self.hit(row, View::History, row.name_w, self.row_h().min(40.) - 4., label, cx)
             .px(px(10.))
             .font_weight(FontWeight::SEMIBOLD)
@@ -637,7 +706,7 @@ impl Dashboard {
         let view = View::Column(column);
         let on = self.is_on(row, view);
         let empty = cell.count == 0;
-        let label = format!("{}: {} {}", row.name, cell.count, column.title());
+        let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
         let pill = div()
             .flex_none()
@@ -686,14 +755,25 @@ impl Dashboard {
         })
     }
 
-    fn chips(&self, row: &Row) -> Div {
+    /// Opens one PR of a row, next to the other PRs of its repo.
+    fn open_pr(&mut self, repo: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let space = &self.snapshot.spaces[self.space];
+        let Some(at) = space.find(repo, id) else { return };
+        let view = view_of(&space.repos[at.0].items[at.1]);
+        self.select(Selected { repo: Some(repo.to_string().into()), view }, window, cx);
+        self.open_item(at, window, cx);
+    }
+
+    fn chips(&self, row: &Row, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         div().absolute().top_0().bottom_0().flex().items_center().children(row.chips.iter().map(
             |chip| {
                 let label = chip.label.clone();
+                let one = row.repo.clone().filter(|_| chip.count.is_none());
+                let id = chip.key.clone();
                 div()
                     .id(SharedString::from(format!("chip/{}/{}", row.name, chip.key)))
-                    .role(Role::Image)
+                    .role(if one.is_some() { Role::Button } else { Role::Image })
                     .aria_label(label.clone())
                     .flex()
                     .items_center()
@@ -707,6 +787,12 @@ impl Dashboard {
                         chip.count.as_ref().map(|n| roll(n).text_size(px(13.)).text_color(p.mid)),
                     )
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .when_some(one, |d, repo| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_pr(&repo, &id, window, cx)
+                        }))
+                    })
+                    .test_support()
             },
         ))
     }
@@ -759,6 +845,9 @@ impl Focusable for Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let pictures = self.reading.as_ref().and_then(|r| r.page.as_ref());
+        let pictures = pictures.map(|page| page.pictures.clone());
+        let picture = pictures.and_then(|pictures| self.picture(pictures, window, cx));
         div()
             .id("dashboard")
             .track_focus(&self.focus)
@@ -782,8 +871,13 @@ impl Render for Dashboard {
                     .gap(px(12.))
                     .px(px(MARGIN))
                     .pb(px(20.))
-                    .child(self.board(window, cx))
+                    .map(|d| match self.big {
+                        true => d.child(self.strip(cx)),
+                        false => d.child(self.board(window, cx)),
+                    })
                     .child(self.panel(cx)),
             )
+            .children(picture)
+            .children(self.toast())
     }
 }

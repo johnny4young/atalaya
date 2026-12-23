@@ -18,7 +18,7 @@ fn pr(id: &str, ci: &str, size: usize, files: &[&str]) -> serde_json::Value {
 }
 
 fn clock() -> Clock {
-    Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC)
+    Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::Es)
 }
 
 #[test]

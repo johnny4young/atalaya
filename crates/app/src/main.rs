@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
-use atalaya::{Assets, Dashboard};
+use atalaya::{Assets, Dashboard, Library};
+use atalaya_core::Lang;
 use gpui_kit::{component::TitleBar, *};
 
 /// Data packed inside the macOS app, so it also opens with a double click.
@@ -17,10 +18,12 @@ fn main() -> Result<()> {
             _ => path = Some(arg),
         }
     }
-    let path = path.or_else(bundled).context("uso: atalaya [--demo] board.json")?;
-    let bytes = std::fs::read(&path).with_context(|| format!("no se pudo leer {path}"))?;
+    let path = path.or_else(bundled).context("usage: atalaya [--demo] board.json")?;
+    let library = Library::beside(std::path::Path::new(&path));
+    let bytes = std::fs::read(&path).with_context(|| format!("cannot read {path}"))?;
+    let lang = Lang::preferred(sys_locale::get_locales());
     let snapshot =
-        serde_json::from_slice(&bytes).with_context(|| format!("{path} no es válido"))?;
+        serde_json::from_slice(&bytes).with_context(|| format!("{path} is not a valid board"))?;
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -45,7 +48,7 @@ fn main() -> Result<()> {
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Dashboard::new(snapshot, demo, window, cx))
+            cx.new(|cx| Dashboard::new(snapshot, library, lang, demo, window, cx))
         })
         .detach_and_log_err(cx);
         cx.activate(true);

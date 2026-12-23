@@ -1,0 +1,316 @@
+{
+ "issue/70": {
+  "author": "ejemplo",
+  "body": "Document search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/71": {
+  "author": "ejemplo",
+  "body": "Review notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/72": {
+  "author": "ejemplo",
+  "body": "Add the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/73": {
+  "author": "ejemplo",
+  "body": "Fix the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/74": {
+  "author": "ejemplo",
+  "body": "Simplify the menu so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/75": {
+  "author": "ejemplo",
+  "body": "Measure the summary so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/76": {
+  "author": "ejemplo",
+  "body": "Document permissions so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/77": {
+  "author": "ejemplo",
+  "body": "Review search so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/78": {
+  "author": "ejemplo",
+  "body": "Add notes so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/79": {
+  "author": "ejemplo",
+  "body": "Fix the cache so it is easier to follow.\n",
+  "comments": []
+ },
+ "issue/80": {
+  "author": "ejemplo",
+  "body": "Simplify the history so it is easier to follow.\n",
+  "comments": []
+ },
+ "pr/90": {
+  "author": "ejemplo",
+  "body": "Add permissions so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/91": {
+  "author": "ejemplo",
+  "body": "Fix search so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "pr/92": {
+  "author": "ejemplo",
+  "body": "Simplify notes so it is easier to follow.\n",
+  "comments": [],
+  "added": 40,
+  "removed": 12,
+  "files": []
+ },
+ "commit/00003e8": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003e9": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ea": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003eb": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ec": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ed": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ee": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ef": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f1": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f2": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f3": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f4": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f5": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f6": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f7": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f8": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003f9": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003fa": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003fb": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003fc": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003fd": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003fe": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/00003ff": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000400": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000401": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000402": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000403": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000404": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000405": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000406": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000407": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000408": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000409": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040a": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040b": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040c": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040d": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040e": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/000040f": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000410": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000411": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000412": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000413": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000414": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "commit/0000415": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ },
+ "release/v2.7.0": {
+  "author": "ejemplo",
+  "body": "",
+  "comments": []
+ }
+}

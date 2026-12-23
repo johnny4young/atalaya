@@ -1,0 +1,203 @@
+use crate::{Clock, Item, Kind, Lang, Repo, Space};
+use serde::Deserialize;
+use std::collections::HashMap;
+
+/// What is only needed to read an item, kept apart so the board stays light.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct Detail {
+    pub author: String,
+    /// Markdown as it was written.
+    pub body: String,
+    pub added: usize,
+    pub removed: usize,
+    pub comments: Vec<Comment>,
+    pub files: Vec<File>,
+    pub failures: Vec<Failure>,
+    /// Stored copies of the pictures in the text, by address.
+    pub images: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub struct Comment {
+    pub author: String,
+    pub at: i64,
+    pub body: String,
+    /// File a review comment is about.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct File {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub patch: String,
+}
+
+/// A CI check that failed, with what it reported.
+#[derive(Deserialize)]
+pub struct Failure {
+    pub name: String,
+    pub notes: Vec<String>,
+}
+
+impl Kind {
+    pub fn code(self) -> &'static str {
+        match self {
+            Kind::Pr => "pr",
+            Kind::Issue => "issue",
+            Kind::Commit => "commit",
+            Kind::Release => "release",
+        }
+    }
+}
+
+impl Item {
+    /// Its key inside the stored details of its repo.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.kind.code(), self.id)
+    }
+
+    pub fn url(&self, owner: &str, repo: &str) -> String {
+        let place = match self.kind {
+            Kind::Pr => "pull",
+            Kind::Issue => "issues",
+            Kind::Commit => "commit",
+            Kind::Release => "releases/tag",
+        };
+        format!("https://github.com/{owner}/{repo}/{place}/{}", self.id)
+    }
+
+    pub fn reference(&self) -> String {
+        match self.kind {
+            Kind::Pr | Kind::Issue => format!("#{}", self.id),
+            _ => self.id.clone(),
+        }
+    }
+}
+
+/// The issue or PR a GitHub address points to: owner, repo and number.
+pub fn issue_in(url: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = url.strip_prefix("https://github.com/")?.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if !matches!(parts.next()?, "issues" | "pull") {
+        return None;
+    }
+    let id = parts.next()?.split(['#', '?']).next()?;
+    let number = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    (number && parts.next().is_none()).then_some((owner, repo, id))
+}
+
+impl Space {
+    pub fn find(&self, repo: &str, ids: &str) -> Option<(usize, usize)> {
+        let r = self.repos.iter().position(|r| r.name == repo)?;
+        let numbered = |i: &Item| matches!(i.kind, Kind::Pr | Kind::Issue) && i.id == ids;
+        Some((r, self.repos[r].items.iter().position(numbered)?))
+    }
+
+    /// The latest merged PR that dealt with a vulnerable package, other than `not`.
+    pub fn solved(&self, package: &str, not: Option<(usize, usize)>) -> Option<(usize, usize)> {
+        const VERBS: [&str; 10] = [
+            "fix", "bump", "patch", "force", "raise", "security", "deps", "override", "upgrade",
+            "update",
+        ];
+        let fixes = |i: &Item| {
+            let title = i.title.to_lowercase();
+            i.kind == Kind::Pr
+                && i.merged
+                && VERBS.iter().any(|v| title.contains(v))
+                && names(&title, &package.to_lowercase())
+        };
+        let all = self.repos.iter().enumerate();
+        let all = all.flat_map(|(r, repo)| (0..repo.items.len()).map(move |i| (r, i)));
+        all.filter(|&at| Some(at) != not && fixes(&self.repos[at.0].items[at.1]))
+            .max_by_key(|&(r, i)| self.repos[r].items[i].when())
+    }
+}
+
+/// `text` has `package` as a whole name, not as part of a longer one.
+fn names(text: &str, package: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/');
+    text.match_indices(package)
+        .any(|(at, _)| !text[..at].ends_with(part) && !text[at + package.len()..].starts_with(part))
+}
+
+impl Detail {
+    /// Packages an audit named in a failed check.
+    pub fn audited(&self) -> Vec<&str> {
+        let mut out = vec![];
+        for line in self.failures.iter().flat_map(|f| &f.notes).flat_map(|n| n.lines()) {
+            let mut cells = line.split('│').map(str::trim).filter(|c| !c.is_empty());
+            if let (Some("Package"), Some(name)) = (cells.next(), cells.next())
+                && !out.contains(&name)
+            {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// Boxes left unchecked in the description.
+    pub fn unchecked(&self) -> Vec<&str> {
+        let boxes = self.body.lines().filter_map(|l| {
+            let l = l.trim_start();
+            l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] "))
+        });
+        boxes.map(str::trim).filter(|b| !b.is_empty()).collect()
+    }
+
+    /// The whole item as Markdown, ready to paste somewhere else.
+    pub fn markdown(&self, owner: &str, repo: &Repo, item: &Item, clock: &Clock) -> String {
+        let lang = clock.lang;
+        let mut out = format!("# {}\n\n- Repo: {owner}/{}\n", item.title, repo.name);
+        out += &format!("- {}: {}\n", lang.status(), lang.state(item));
+        if !self.author.is_empty() {
+            out += &format!("- {}: {}\n", lang.author(), self.author);
+        }
+        let opened = clock.stamp(item.opened);
+        out += &match item.closed {
+            Some(t) => format!("- {}: {opened} → {}\n", lang.date_word(), clock.stamp(t)),
+            None => format!("- {}: {opened}\n", lang.date_word()),
+        };
+        out += &format!("- URL: {}\n", item.url(owner, &repo.name));
+        if !self.body.trim().is_empty() {
+            out += &format!("\n{}\n", self.body.trim());
+        }
+        if !self.comments.is_empty() {
+            out += &format!("\n## {}\n", lang.comments());
+            for comment in &self.comments {
+                out += &format!("\n{}", comment.markdown(clock));
+            }
+        }
+        out
+    }
+}
+
+impl Comment {
+    pub fn markdown(&self, clock: &Clock) -> String {
+        let place = self.path.as_ref().map(|p| format!(", `{p}`")).unwrap_or_default();
+        format!("**{}**, {}{place}\n\n{}\n", self.author, clock.stamp(self.at), self.body.trim())
+    }
+}
+
+/// How long an item was, or has been, open.
+pub fn lifespan(item: &Item, clock: &Clock) -> Option<String> {
+    let closed = item.closed.filter(|_| matches!(item.kind, Kind::Pr | Kind::Issue))?;
+    Some(clock.lang.was_open(&clock.span(closed - item.opened)))
+}
+
+/// When it closed or was opened, said as a sentence.
+pub fn happened(item: &Item, clock: &Clock) -> String {
+    let lang: Lang = clock.lang;
+    let verb = match item.kind {
+        Kind::Commit => "",
+        Kind::Release => lang.published(),
+        _ if item.merged => lang.merged(),
+        _ if item.closed.is_some() => lang.closed(),
+        _ => lang.opened(),
+    };
+    let when = lang.ago(&clock.age(item.closed.unwrap_or(item.opened)));
+    if verb.is_empty() { when } else { format!("{verb} {when}") }
+}

@@ -1,5 +1,4 @@
-use crate::status::plural;
-use crate::{Batch, Clock, Column, Item, Kind, Repo, Severity, Space, View};
+use crate::{Batch, Clock, Column, Item, Kind, Repo, Severity, Since, Space, View};
 use std::collections::{BTreeMap, HashSet};
 
 /// One line of the panel below the board. Items point back into the space.
@@ -22,6 +21,16 @@ pub enum Line {
         item: usize,
         rank: Option<usize>,
         note: String,
+    },
+    /// An item told from another line, such as the PR that already fixed an alert.
+    Link {
+        repo: usize,
+        item: usize,
+        text: String,
+    },
+    Fact {
+        title: String,
+        text: String,
     },
     Alert {
         title: String,
@@ -57,12 +66,18 @@ pub fn lines(
         .collect();
     let mut b = Builder { space, clock, flipped, all: repo.is_none(), out: vec![] };
     match view {
-        View::Status => b.status(&repos),
+        View::Status => {
+            b.status(&repos);
+            if from == clock.from(Since::Week) {
+                b.week(&repos, from);
+            }
+        }
         View::History => b.history(&repos),
         View::Column(c) => b.column(&repos, c, from),
     }
     if b.out.is_empty() {
-        let text = if view == View::Status { "Al día" } else { "Nada por aquí" };
+        let text =
+            if view == View::Status { clock.lang.up_to_date() } else { clock.lang.nothing_here() };
         b.out.push(Line::Note(text.into()));
     }
     b.out
@@ -93,6 +108,15 @@ impl<'a> Builder<'a> {
         self.out.push(Line::Group { title: title.into(), count });
     }
 
+    /// Says which repo it is about when all are shown.
+    fn headline(&self, repo: usize, text: &str) -> String {
+        if self.all {
+            return format!("{}, {text}", self.space.repos[repo].name);
+        }
+        let mut chars = text.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    }
+
     /// Adds the header and says whether its content should follow.
     fn section(&mut self, key: &str, title: &str, count: usize) -> bool {
         if count == 0 {
@@ -110,27 +134,22 @@ impl<'a> Builder<'a> {
     }
 
     fn status(&mut self, repos: &[usize]) {
-        let space = self.space;
+        let (space, lang) = (self.space, self.clock.lang);
         let failing =
             self.pick(repos, |_, i| i.is_open(Kind::Pr) && i.ci == Some(crate::Ci::Failure));
-        if self.section("failing", "PRs fallando", failing.len()) {
+        if self.section("failing", lang.failing_prs(), failing.len()) {
             self.push_items(failing);
         }
 
         let orders: Vec<_> = repos.iter().map(|&r| (r, space.repos[r].merge_order())).collect();
-        if self.section("clashes", "PRs que se cruzan", orders.iter().map(|o| o.1.len()).sum()) {
+        if self.section("clashes", lang.overlapping_prs(), orders.iter().map(|o| o.1.len()).sum()) {
             for (repo, order) in orders.into_iter().filter(|o| !o.1.is_empty()) {
-                let title = "rden sugerido de merge";
-                let name = &space.repos[repo].name;
-                self.group(
-                    if self.all { format!("{name}, o{title}") } else { format!("O{title}") },
-                    None,
-                );
+                self.group(self.headline(repo, lang.merge_order()), None);
                 for (n, (pr, with)) in order.into_iter().enumerate() {
                     let items = &space.repos[repo].items;
                     let item = items.iter().position(|i| std::ptr::eq(i, pr)).expect("own item");
                     let with: Vec<_> = with.iter().map(|id| format!("#{id}")).collect();
-                    let note = format!("con {}", with.join(" "));
+                    let note = lang.with(&with.join(" "));
                     self.out.push(Line::Item { repo, item, rank: Some(n + 1), note });
                 }
             }
@@ -141,26 +160,26 @@ impl<'a> Builder<'a> {
         let ready = self.pick(repos, |r, i| {
             i.is_open(Kind::Pr) && i.ci == Some(crate::Ci::Success) && r.ready.contains(&i.id)
         });
-        if self.section("ready", "Listo para merge", ready.len()) {
+        if self.section("ready", lang.ready_to_merge(), ready.len()) {
             self.push_items(ready);
         }
 
         let mut unchecked = self.pick(repos, |_, i| i.merged && i.unchecked > 0);
         unchecked.sort_by_key(|&at| std::cmp::Reverse(self.item(at).when()));
-        if self.section("unchecked", "Mergeado con casillas sin marcar", unchecked.len()) {
+        if self.section("unchecked", lang.merged_unchecked(), unchecked.len()) {
             self.push_items(unchecked);
         }
 
         let mut old = self
             .pick(repos, |_, i| i.is_open(Kind::Issue) && self.clock.now - i.opened > 30 * 86_400);
         old.sort_by_key(|&at| self.item(at).opened);
-        if self.section("old", "Issues con más de 30 días", old.len()) {
+        if self.section("old", lang.old_issues(), old.len()) {
             self.push_items(old);
         }
     }
 
     fn security(&mut self, repos: &[usize]) {
-        let space = self.space;
+        let (space, lang) = (self.space, self.clock.lang);
         // One line per vulnerable package, not one per advisory.
         let mut packages: BTreeMap<(Severity, &str, &str), Vec<&crate::Alert>> = BTreeMap::new();
         for repo in repos.iter().map(|&r| &space.repos[r]) {
@@ -171,40 +190,66 @@ impl<'a> Builder<'a> {
             }
         }
         let total = packages.values().map(Vec::len).sum();
-        let open = self.section("security", "Seguridad", total);
+        let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
-                let word = match severity {
-                    Severity::Critical => "crítica",
-                    Severity::High => "alta",
-                    Severity::Moderate => "media",
-                    Severity::Low => "baja",
-                };
                 let fix = match alerts.iter().filter_map(|a| a.fixed_in.as_deref()).next_back() {
-                    Some(version) => format!("se arregla en {version}"),
-                    None => "sin versión corregida".into(),
+                    Some(version) => lang.fixed_in(version),
+                    None => lang.no_fix().into(),
                 };
                 let what = if alerts.len() == 1 {
                     alerts[0].title.clone()
                 } else {
-                    plural(alerts.len(), "alerta", "alertas")
+                    lang.alerts(alerts.len())
                 };
                 self.out.push(Line::Alert {
                     title: if self.all { repo.to_string() } else { String::new() },
                     package: package.into(),
                     urgent: severity <= Severity::High,
-                    detail: format!("{word}, {what}, {fix}"),
+                    detail: format!("{}, {what}, {fix}", lang.severity(severity)),
                 });
+                if let Some((r, i)) = space.solved(package, None)
+                    && space.repos[r].name != repo
+                {
+                    let place =
+                        format!("{} {}", space.repos[r].name, space.repos[r].items[i].reference());
+                    let text = lang.already_fixed_in(&place);
+                    self.out.push(Line::Link { repo: r, item: i, text });
+                }
             }
         }
         let off: Vec<_> = repos.iter().map(|&r| &space.repos[r]).filter(|r| !r.alerts_on).collect();
         if !off.is_empty() && (open || total == 0) {
             let names: Vec<_> = off.iter().map(|r| r.name.as_str()).collect();
             self.out.push(Line::Note(if self.all {
-                format!("Alertas apagadas: {}", names.join(", "))
+                format!("{}: {}", lang.alerts_off(), names.join(", "))
             } else {
-                "Alertas apagadas".into()
+                lang.alerts_off().into()
             }));
+        }
+    }
+
+    /// What each repo finished this week against the seven days before.
+    fn week(&mut self, repos: &[usize], from: i64) {
+        const WEEK: i64 = 7 * 86_400;
+        let (space, lang) = (self.space, self.clock.lang);
+        let done = |repo: &Repo, from: i64, to: i64| {
+            let within = |i: &&Item| i.closed.is_some_and(|t| t >= from && t < to);
+            let merged = repo.items.iter().filter(within).filter(|i| i.merged).count();
+            let issues = repo.items.iter().filter(within).filter(|i| i.kind == Kind::Issue).count();
+            (merged, issues)
+        };
+        let facts: Vec<_> = repos
+            .iter()
+            .map(|&r| &space.repos[r])
+            .map(|r| (&r.name, done(r, from, i64::MAX), done(r, from - WEEK, from)))
+            .filter(|f| f.1 != (0, 0) || f.2 != (0, 0))
+            .collect();
+        if self.section("week", lang.this_week(), facts.len()) {
+            for (name, now, before) in facts {
+                let title = if self.all { name.clone() } else { String::new() };
+                self.out.push(Line::Fact { title, text: lang.week(now, before) });
+            }
         }
     }
 
@@ -237,9 +282,9 @@ impl<'a> Builder<'a> {
                     return self.push_items(items);
                 }
                 let old = items.split_off(new);
-                self.group("Nuevos", Some(new));
+                self.group(self.clock.lang.fresh(), Some(new));
                 self.push_items(items);
-                self.group("Anteriores", Some(old.len()));
+                self.group(self.clock.lang.earlier(), Some(old.len()));
                 self.push_items(old);
             }
         }
@@ -248,7 +293,7 @@ impl<'a> Builder<'a> {
     /// Issues opened together fold into one line; open, they split by type.
     fn batches(&mut self, items: Vec<(usize, usize)>) {
         type Batched<'a> = (Option<(usize, &'a Batch)>, Vec<(usize, usize)>);
-        let space = self.space;
+        let (space, lang) = (self.space, self.clock.lang);
         let mut groups: Vec<Batched> = vec![];
         for at in items {
             let id = &self.item(at).id;
@@ -263,7 +308,7 @@ impl<'a> Builder<'a> {
         for (batch, items) in groups {
             let Some((repo, batch)) = batch else {
                 if several {
-                    self.group("Sueltos", Some(items.len()));
+                    self.group(lang.on_their_own(), Some(items.len()));
                 }
                 self.push_items(items);
                 continue;
@@ -271,29 +316,26 @@ impl<'a> Builder<'a> {
             let name = &space.repos[repo].name;
             let key = format!("batch/{name}/{}", batch.at);
             let open = self.flipped.contains(&key);
-            let mut kinds: Vec<(&str, Vec<(usize, usize)>)> = KINDS.map(|k| (k.1, vec![])).into();
+            let mut kinds: BTreeMap<(usize, &str), Vec<(usize, usize)>> = BTreeMap::new();
             for at in items.iter().copied() {
-                let labels = &self.item(at).labels;
-                let kind = KINDS.iter().position(|k| labels.iter().any(|l| l == k.0));
-                kinds[kind.unwrap_or(KINDS.len() - 1)].1.push(at);
+                kinds.entry(lang.label_group(&self.item(at).labels)).or_default().push(at);
             }
-            kinds.retain(|k| !k.1.is_empty());
-            let when = match self.clock.day(batch.at) {
-                day if day.starts_with("Hoy") => self.clock.hour(batch.at),
-                day => format!("{day}, {}", self.clock.hour(batch.at)),
+            let hour = self.clock.hour(batch.at);
+            let when = match self.clock.is_today(batch.at) {
+                true => hour,
+                false => format!("{}, {hour}", self.clock.day(batch.at)),
             };
             let sizes: Vec<_> =
-                kinds.iter().map(|k| format!("{} {}", k.1.len(), k.0.to_lowercase())).collect();
-            let title = format!("anda de {}", items.len());
+                kinds.iter().map(|(k, a)| format!("{} {}", a.len(), k.1.to_lowercase())).collect();
             self.out.push(Line::Section {
                 key,
-                title: if self.all { format!("{name}, t{title}") } else { format!("T{title}") },
+                title: self.headline(repo, &lang.batch(items.len())),
                 count: None,
                 detail: format!("{when}  ·  {}", sizes.join(", ")),
                 open,
             });
             if open {
-                for (kind, items) in kinds {
+                for ((_, kind), items) in kinds {
                     self.group(kind, Some(items.len()));
                     self.push_items(items);
                 }
@@ -302,10 +344,27 @@ impl<'a> Builder<'a> {
     }
 }
 
-const KINDS: [(&str, &str); 5] = [
-    ("bug", "Bugs"),
-    ("enhancement", "Mejoras"),
-    ("documentation", "Documentación"),
-    ("dependencies", "Dependencias"),
-    ("", "Otros"),
-];
+/// The list as Markdown, with an address for every item.
+pub fn list_markdown(lines: &[Line], space: &Space) -> String {
+    let mut out = String::new();
+    let item = |repo: usize, item: usize| {
+        let (repo, i) = (&space.repos[repo], &space.repos[repo].items[item]);
+        let url = i.url(&space.owner, &repo.name);
+        format!("[{} {}]({url}): {}", repo.name, i.reference(), i.title)
+    };
+    for line in lines {
+        out += &match line {
+            Line::Section { title, .. } => format!("\n## {title}\n\n"),
+            Line::Group { title, .. } => format!("\n### {title}\n\n"),
+            Line::Item { repo, item: i, .. } => format!("- {}\n", item(*repo, *i)),
+            Line::Link { repo, item: i, text } => format!("  - {text}: {}\n", item(*repo, *i)),
+            Line::Fact { title, text } if title.is_empty() => format!("- {text}\n"),
+            Line::Fact { title, text } => format!("- {title}: {text}\n"),
+            Line::Alert { title, package, detail, .. } => {
+                format!("- {}: {detail}\n", format!("{title} `{package}`").trim())
+            }
+            Line::Note(text) => format!("\n{text}\n"),
+        };
+    }
+    out.trim_start().to_string()
+}

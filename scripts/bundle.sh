@@ -7,11 +7,17 @@ data="${1:-fixtures/board.json}"
 cargo build --release --package atalaya
 target="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
 app="dist/Atalaya.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS"
 # A new file instead of an overwrite: macOS kills a running app whose signed binary changes.
 rm -f "$app/Contents/MacOS/atalaya"
 cp "$target/release/atalaya" "$app/Contents/MacOS/atalaya"
+rm -rf "$app/Contents/Resources"
+mkdir -p "$app/Contents/Resources"
 cp "$data" "$app/Contents/Resources/board.json"
+# Texts and pictures live next to the board.
+for part in details images; do
+  [ ! -d "$(dirname "$data")/$part" ] || cp -R "$(dirname "$data")/$part" "$app/Contents/Resources/$part"
+done
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

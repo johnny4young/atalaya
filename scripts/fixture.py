@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Writes fixtures/board.json: an invented board used by the tests and by the first run."""
+"""Writes fixtures/: an invented board, its texts and its pictures, for the tests and the first run."""
 import json
 import pathlib
+import struct
+import zlib
 
 NOW, H, D = 1_797_979_578, 3600, 86_400
-VERBS = ["Agregar", "Corregir", "Simplificar", "Medir", "Documentar", "Revisar"]
-THINGS = ["la búsqueda", "el historial", "los permisos", "la caché", "el resumen", "las notas", "el menú"]
+VERBS = ["Add", "Fix", "Simplify", "Measure", "Document", "Review"]
+THINGS = ["search", "the history", "permissions", "the cache", "the summary", "notes", "the menu"]
 
 
 def title(n):
@@ -22,9 +24,9 @@ def issue(n, hours, bug=False, **more):
     return dict(kind="issue", id=str(n), title=title(n), opened=t, touched=t, labels=["bug" if bug else "enhancement"], **more)
 
 
-def merged(n, opened, closed, **more):
+def merged(n, opened, closed, name=None, **more):
     a, b = NOW - opened * H, NOW - closed * H
-    return dict(kind="pr", id=str(n), title=title(n), opened=a, touched=b, closed=b, merged=True, **more)
+    return dict(kind="pr", id=str(n), title=name or title(n), opened=a, touched=b, closed=b, merged=True, **more)
 
 
 def commit(n, hours):
@@ -44,7 +46,7 @@ def repo(name, items, release="v1.0.0", days=9, ahead=0, pending=False, last=1, 
 
 
 def alert(package, severity, fixed):
-    return dict(package=package, severity=severity, fixed_in=fixed, title=f"Entrada sin validar en {package}")
+    return dict(package=package, severity=severity, fixed_in=fixed, title=f"Unchecked input in {package}")
 
 
 batch = [issue(300 + n, 3, bug=n % 3 > 0) for n in range(14)]
@@ -57,7 +59,8 @@ personal = [
          batches=[dict(at=NOW - 3 * H, ids=[i["id"] for i in batch])]),
     repo("brujula", [issue(40 + n, 24 * (2 + n), bug=n < 3) for n in range(8)]
          + [pr(61, "failure", 3, 500, ["map/route.go"]), pr(62, "success", 8, 30, ["map/route.go"]), pr(63, "success", 9, 60, ["docs/a.md"], conflict=True)]
-         + [merged(50 + n, 9 + n, 1 + n) for n in range(4)], "v2.5.0", 12, 20, ready=[62]),
+         + [merged(50, 9, 1, "Bump yaml-lite to 2.1.4")]
+         + [merged(50 + n, 9 + n, 1 + n) for n in range(1, 4)], "v2.5.0", 12, 20, ready=[62]),
     repo("cometa", [issue(70 + n, 5 + n, bug=n % 2 == 0) for n in range(11)] + [merged(90 + n, 7, 1 + n) for n in range(3)],
          "v2.7.0", 30, 46, pending=True),
     repo("espiga", [issue(20 + n, 30 + n * 20, bug=n == 1) for n in range(6)] + [issue(3, 24 * 60), issue(4, 24 * 41)]
@@ -77,5 +80,119 @@ board = dict(now=NOW, last_visit=NOW - 4 * H, spaces=[
     dict(name="Personal", owner="ejemplo", repos=personal),
     dict(name="taller", owner="taller", repos=team),
 ])
-out = pathlib.Path(__file__).parent.parent / "fixtures" / "board.json"
-out.write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n")
+
+
+def picture(path, width, height, dark, bars):
+    """A made-up screenshot: a sidebar, a heading and a bar chart."""
+    paper, soft, ink = ((24, 26, 28), (38, 41, 44), (205, 209, 212)) if dark else ((250, 250, 248), (232, 232, 228), (60, 63, 66))
+    rows = []
+    for y in range(height):
+        row = [paper] * width
+        row[: width // 5] = [soft] * (width // 5)
+        if 60 < y % 90 < 78 and y < height - 90:
+            row[40 : width // 5 - 40] = [ink] * (width // 5 - 80)
+        if 60 < y < 96:
+            row[width // 4 : width // 2] = [ink] * (width // 2 - width // 4)
+        for n, tall in enumerate(bars):
+            left = width // 4 + n * (width * 7 // 10) // len(bars)
+            wide = width * 5 // 10 // len(bars)
+            if height - 70 - tall * (height - 260) // 100 < y < height - 70:
+                row[left : left + wide] = [(68, 140, 196) if n % 3 else (212, 128, 52)] * wide
+        rows.append(b"\0" + b"".join(bytes(c) for c in row))
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+
+SHOT = "https://github.com/user-attachments/assets/"
+SHOWCASE = f"""Shelves now say how much is left before you open them. Closes #210, follows #319 and ejemplo/brujula#61.
+
+> [!IMPORTANT]
+> Run `almacen migrate` once before the first start.
+
+## What changes
+
+| Surface | Before | After |
+|---|---|---|
+| Shelf list | Name only | Name, stock and last move |
+| Empty shelf | Blank page | Says what to do next |
+| Search | 420 ms | **38 ms** |
+
+- [x] Counts match the ledger
+- [x] Works without a network
+- [ ] Try it with a real scanner
+
+```rust
+/// Stock that can still be promised to someone.
+pub fn available(shelf: &Shelf) -> u32 {{
+    shelf.counted.saturating_sub(shelf.reserved)
+}}
+```
+
+| Before | After |
+|---|---|
+| ![Before]({SHOT}before) | ![After]({SHOT}after) |
+
+<details>
+<summary>How it was measured</summary>
+
+Ten runs over 40,000 shelves, with `$HOME` on the same disk.
+
+1. Warm the cache.
+2. Search for a name that is not there.
+
+</details>
+
+> The old list stays behind a flag for one release.
+
+<img width="800" src="{SHOT}chart" alt="Search time">
+"""
+AUDIT = """┌───────────────┬──────────────────────┐
+│ high          │ Unchecked input      │
+├───────────────┼──────────────────────┤
+│ Package       │ yaml-lite            │
+├───────────────┼──────────────────────┤
+│ Patched in    │ >=2.1.4              │
+└───────────────┴──────────────────────┘
+1 vulnerability found"""
+PATCH = """@@ -12,7 +12,9 @@ impl Shelf {
+     pub fn label(&self) -> String {
+-        self.name.clone()
++        let left = self.available();
++        format!("{} ({left} left)", self.name)
+     }
+"""
+
+
+def detail(item):
+    out = dict(author="ejemplo", body="" if item["kind"] in ("commit", "release") else f"{item['title']} so it is easier to follow.\n", comments=[])
+    if item["kind"] == "pr":
+        out |= dict(added=item.get("size", 40), removed=12)
+        out["files"] = [dict(path=f, added=2, removed=1, patch=PATCH) for f in item.get("files", [])]
+    return out
+
+
+root = pathlib.Path(__file__).parent.parent / "fixtures"
+(root / "images").mkdir(parents=True, exist_ok=True)
+picture(root / "images/before.png", 1600, 1000, False, [30, 44, 38, 61, 52, 70])
+picture(root / "images/after.png", 1600, 1000, True, [35, 58, 49, 72, 80, 91])
+picture(root / "images/chart.png", 2400, 900, False, [88, 74, 61, 40, 22, 14, 9, 8])
+for space in board["spaces"]:
+    folder = root / "details" / space["owner"]
+    folder.mkdir(parents=True, exist_ok=True)
+    for r in space["repos"]:
+        details = {f"{i['kind']}/{i['id']}": detail(i) for i in r["items"]}
+        if r["name"] == "almacen":
+            details["pr/320"] |= dict(
+                body=SHOWCASE,
+                images={SHOT + n: f"{n}.png" for n in ("before", "after", "chart")},
+                comments=[
+                    dict(author="revisora", at=NOW - H, path="src/stock.rs", body="Should this count reserved units?\nI would show both."),
+                    dict(author="ejemplo", at=NOW - H // 2, body="It does now, see #322."),
+                ],
+                failures=[dict(name="test (macos)", notes=["shelf::label: expected \"Bolts (4 left)\"\n   found \"Bolts\""])],
+            )
+            details["pr/321"] |= dict(failures=[dict(name="audit", notes=[AUDIT])])
+            details["pr/319"] |= dict(body="Moves the ledger.\n\n- [x] Old entries open\n- [ ] Write the guide\n- [ ] Tell the warehouse\n")
+        (folder / f"{r['name']}.json").write_text(json.dumps(details, ensure_ascii=False, indent=1) + "\n")
+(root / "board.json").write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n")
