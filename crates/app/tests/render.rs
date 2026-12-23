@@ -20,6 +20,8 @@ fn main() {
     s.capture("32-state-explained");
     s.point("almacen: 2 PRs fallando, 1 alerta alta, 2 PRs se cruzan, 1 issue de +30 días");
     s.capture("33-status-explained");
+    s.point("huerto: Sin avisos");
+    s.capture("34-no-warnings-explained");
 
     s.click("almacen: 2 CI falló");
     s.settle();

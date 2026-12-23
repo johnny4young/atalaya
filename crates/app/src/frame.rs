@@ -317,7 +317,7 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         .into_iter()
         .flatten()
         .collect();
-    let reason = if parts.is_empty() { lang.up_to_date().into() } else { parts.join(" · ") };
+    let reason = if parts.is_empty() { lang.no_warnings().into() } else { parts.join(" · ") };
     let reasons = vec![(reason, Tone::Ink)];
     let chips = chips(input, before, repos.iter().flat_map(Repo::open_prs));
     Row {
@@ -351,7 +351,7 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
             ((Icon::Running, Tone::Running), tone, clock.lang.ci_running())
         }
         Level::Attention => ((Icon::Attention, Tone::Attention), Tone::Attention, ""),
-        Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, clock.lang.up_to_date()),
+        Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, clock.lang.no_warnings()),
     };
     let tone_of = |level| if level == Level::Bad { Tone::Bad } else { Tone::Attention };
     let mut reasons: Vec<_> = signals.into_iter().map(|s| (s.text, tone_of(s.level))).collect();

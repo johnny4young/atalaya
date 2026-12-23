@@ -89,7 +89,7 @@ impl<'a> Teller<'a> {
                     (_, 0) => continue,
                     (Level::Bad, n) => lang.repos_failing(n),
                     (Level::Attention, n) => lang.repos_to_check(n),
-                    (Level::Good, n) => format!("{n} {}", lang.up_to_date().to_lowercase()),
+                    (Level::Good, n) => format!("{n} {}", lang.no_warnings().to_lowercase()),
                 };
                 let text = format!("{what}: {}", self.list(names));
                 notes.push(Note { mark: Some(mark(level)), text, quiet: false });
@@ -107,11 +107,58 @@ impl<'a> Teller<'a> {
                 let mark = Some((Icon::Running, Tone::Running));
                 notes.push(Note { mark, text: lang.ci_running().into(), quiet: false });
             }
-            if notes.is_empty() {
-                notes.push(quiet(lang.up_to_date().into()));
+            if self.repos[0].signals(self.clock).is_empty() {
+                notes.push(Note {
+                    mark: Some(mark(Level::Good)),
+                    text: self.checked(),
+                    quiet: false,
+                });
+                notes.extend(self.still_open());
             }
         }
+        // A green sign must not pass for a check that nobody makes.
+        let off: Vec<_> = self.repos.iter().filter(|r| !r.alerts_on).collect();
+        if !off.is_empty() {
+            let who = match self.all {
+                true => self.list(off.iter().map(|r| r.name.clone()).collect()),
+                false => lang.not_checked().into(),
+            };
+            let text = format!("{}: {who}", lang.security_off());
+            notes.push(Note { mark: Some((Icon::Cancelled, Tone::Muted)), text, quiet: false });
+        }
         Help { title: title.into(), notes }
+    }
+
+    /// What was looked at to say that a repo has no warnings.
+    fn checked(&self) -> String {
+        let lang = self.clock.lang;
+        let mut all = vec![lang.no_failing_checks(), lang.no_overlaps(), lang.no_old_issues()];
+        if self.repos[0].alerts_on {
+            all.push(lang.no_alerts());
+        }
+        all.join(", ")
+    }
+
+    /// Work that waits without being a warning.
+    fn still_open(&self) -> Vec<Note> {
+        let lang = self.clock.lang;
+        let period = self.clock.period(self.since);
+        let count = |column| self.repos[0].count(column, period);
+        let some = |n: usize, text: String| (n > 0).then(|| plain(text));
+        let (prs, issues, bugs) = (count(Column::Prs), count(Column::Issues), count(Column::Bugs));
+        let mut about = lang.open_issues(issues);
+        if bugs > 0 {
+            about = format!("{about}, {}", lang.are_bugs(bugs));
+        }
+        let ahead = count(Column::Unreleased);
+        [
+            some(prs, lang.open_prs(prs)),
+            some(issues, about),
+            some(ahead, lang.commits_unreleased(ahead)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn column(&self, column: Column) -> Help {
@@ -302,6 +349,19 @@ mod tests {
         };
         assert_eq!(of(Column::Prs)[0], "0 open PRs");
         assert_eq!(of(Column::Unreleased), ["No releases yet"]);
+    }
+
+    #[test]
+    fn no_warnings_says_what_was_checked_and_what_is_open() {
+        let (board, clock) = board(Lang::En);
+        let of = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
+        let checked = "No failing checks, no overlapping PRs, no issues over 30 days";
+        let calm = of(Some("huerto"));
+        assert_eq!(calm[1], format!("{checked}, no security alerts"));
+        assert_eq!(calm[2..], ["9 open issues", "5 commits unreleased"]);
+        let blind = of(Some("jardin"));
+        assert_eq!(blind[1..], [checked, "Security alerts are off: not checked"]);
+        assert_eq!(of(None).last().unwrap(), "Security alerts are off: jardin");
     }
 
     #[test]

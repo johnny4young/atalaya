@@ -83,7 +83,7 @@ words! {
     commit: "commit", "commit";
     sort_by: "Sort by", "Ordenar por";
     all: "All", "Todos";
-    up_to_date: "Up to date", "Al día";
+    no_warnings: "No warnings", "Sin avisos";
     ci_running: "CI running", "CI corriendo";
     // What the first number of a column counts, then its other parts
     now: "now", "hay";
@@ -98,6 +98,12 @@ words! {
     // Explanations of a cell
     last_visit: "Your last visit", "Tu última visita";
     last_24_hours: "Last 24 hours", "Últimas 24 horas";
+    no_failing_checks: "No failing checks", "Sin CI fallando";
+    no_overlaps: "no overlapping PRs", "sin PRs que se crucen";
+    no_old_issues: "no issues over 30 days", "sin issues de +30 días";
+    no_alerts: "no security alerts", "sin alertas de seguridad";
+    security_off: "Security alerts are off", "Alertas de seguridad apagadas";
+    not_checked: "not checked", "no se revisan";
     no_changes: "no changes", "sin cambios";
     also_in_issues: "Also counted in Issues", "También cuentan en Issues";
     no_releases: "No releases yet", "Aún no hay releases";

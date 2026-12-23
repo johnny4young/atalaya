@@ -82,7 +82,7 @@ pub fn lines(
     }
     if b.out.is_empty() {
         let text =
-            if view == View::Status { clock.lang.up_to_date() } else { clock.lang.nothing_here() };
+            if view == View::Status { clock.lang.no_warnings() } else { clock.lang.nothing_here() };
         b.out.push(Line::Note(text.into()));
     }
     b.out
