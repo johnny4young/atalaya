@@ -22,13 +22,28 @@ fn read(path: &str) -> Result<(Snapshot, Library)> {
     Ok((board, Library::beside(path.as_ref())))
 }
 
+/// What is said reaches the terminal that opened it, which Windows does not give by itself.
+fn speak() {
+    #[cfg(windows)]
+    // SAFETY: it takes no pointers, and without a terminal it only fails.
+    unsafe {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> Result<()> {
+    start().inspect_err(|_| speak())
+}
+
+fn start() -> Result<()> {
     let mut path = None;
     let mut demo = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--demo" => demo = true,
             "--version" => {
+                speak();
                 println!("Atalaya {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }

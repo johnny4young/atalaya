@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/bundle.sh
+      - scripts/disk.sh
       - scripts/package.sh
       - scripts/linux-libraries.sh
       - packaging/**
@@ -65,7 +66,11 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/linux-libraries.sh
 
-      # Without a certificate the app is still built, and macOS asks before opening it.
+      - name: Package
+        run: scripts/package.sh
+
+      # After the build, so no code of others runs with the certificate at hand.
+      # Without one the app stays unsigned, and macOS asks before opening it.
       - name: Certificate
         if: runner.os == 'macOS' && github.ref_type == 'tag'
         env:
@@ -82,6 +87,7 @@ jobs:
           done
           keychain="$RUNNER_TEMP/sign.keychain-db"
           lock="$(openssl rand -hex 16)"
+          # Both secrets are kept in base64.
           base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/sign.p12"
           base64 --decode <<< "$KEY" > "$RUNNER_TEMP/notary.p8"
           security create-keychain -p "$lock" "$keychain"
@@ -97,8 +103,9 @@ jobs:
             echo "NOTARY_KEY_ID=$KEY_ID"
             echo "NOTARY_ISSUER=$ISSUER"
           } >> "$GITHUB_ENV"
-      - name: Package
-        run: scripts/package.sh
+      - name: Sign
+        if: env.SIGN_IDENTITY != ''
+        run: scripts/disk.sh
       - name: Forget the certificate
         if: always() && runner.os == 'macOS'
         run: |
@@ -121,7 +128,8 @@ jobs:
           $setup = Get-Item dist/release/*-setup.exe
           Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
           $exe = "$env:LOCALAPPDATA\Programs\Atalaya\Atalaya.exe"
-          & $exe --version | Out-Host
+          $said = & $exe --version | Out-String
+          if ($said -notmatch 'Atalaya \d') { throw "no version: '$said'" }
           $app = Start-Process $exe -ArgumentList "$pwd\fixtures\board.json" -PassThru
           Start-Sleep 15
           $app.Refresh()
@@ -211,6 +219,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           [ "$(find . -type f | wc -l)" -eq 7 ] || { ls -l; echo "::error::A package is missing"; exit 1; }
+          tagged="$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)"
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "::error::The tag moved to $tagged"; exit 1; }
           sha256sum -- * > SHA256SUMS
           kind=()
           case "$GITHUB_REF_NAME" in *-*) kind=(--prerelease) ;; esac

@@ -46,6 +46,13 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-about@0.9.3
+      - name: Licenses
+        if: runner.os == 'Linux'
+        run: cargo about generate --locked --fail packaging/licenses.hbs > /dev/null
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
