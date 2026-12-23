@@ -8,8 +8,11 @@ use gpui_kit::{
 };
 use screen::Screen;
 
+/// Where every column fits: the letters of other systems are wider.
+const WIDE: f32 = if cfg!(target_os = "macos") { 1440. } else { 1800. };
+
 fn main() {
-    let mut s = Screen::open(1440., 900.);
+    let mut s = Screen::open(WIDE, 900.);
     s.capture("1-start");
     assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
@@ -175,7 +178,7 @@ fn main() {
 
 /// Opens items in place, looks at their pictures and copies them.
 fn reading() {
-    let mut s = Screen::open(1440., 900.);
+    let mut s = Screen::open(WIDE, 900.);
     s.click("almacen: 3 PRs");
     s.settle();
     let pr = "#320 Simplify the summary";
@@ -187,8 +190,14 @@ fn reading() {
     assert!(s.shows("How it was measured") && s.shows("src/stock.rs"));
     assert!(s.shows("almacen: Histórico"), "the board stays in view");
 
-    // The link to #210 opens it here.
-    s.click_at(511., 670.);
+    // The link to #210 opens it here: where it falls in its line depends on the letters.
+    let mut x = 60.;
+    while s.shows("How it was measured") {
+        x += 12.;
+        assert!(x < 900., "no link in the line");
+        s.click_at(x, 670.);
+        s.settle();
+    }
     s.load();
     s.capture("30-link");
     s.press("l");

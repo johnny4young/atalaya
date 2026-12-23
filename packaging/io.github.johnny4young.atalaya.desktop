@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Atalaya
+Comment=Every GitHub repository of yours on one board
+Comment[es]=Todos tus repositorios de GitHub en un tablero
+Exec=atalaya
+Icon=io.github.johnny4young.atalaya
+Terminal=false
+Categories=Development;
+StartupWMClass=io.github.johnny4young.atalaya
