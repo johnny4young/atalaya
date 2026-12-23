@@ -1,4 +1,4 @@
-use crate::{Fault, Pick, Source, incomplete, login, nodes, number, text, when};
+use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
 use atalaya_core::{
     Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
 };
@@ -14,10 +14,12 @@ const DAY: i64 = 86_400;
 const AT_ONCE: usize = 5;
 /// How often to look for what the user sent to repos of others.
 const MINE_EVERY: i64 = 10 * 60;
+/// Commits read at once, unless the board shows more.
+const MOST_COMMITS: usize = 1000;
 /// The usual time between releases needs more of them than the board shows.
 const EARLIER_RELEASES: i64 = 60 * DAY;
-/// Open PRs whose checks come with the question about every repo.
-const CHECKED: usize = 30;
+/// Open PRs whose checks come with the question about every repo: the ones it had, up to a page.
+const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
 
 /// How far a repo is known, in GitHub's own words. Empty means not at all.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -126,7 +128,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// One question about every repo at once: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}} pullRequests(states:OPEN,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{...P}}}";
+const PULSE: &str = "fragment R on Repository{defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
 
 const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
@@ -165,7 +167,11 @@ pub fn refresh(
     );
     for (n, &at) in places.iter().enumerate() {
         let (owner, repo) = name(saved, at);
-        query += &format!(" r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R}}");
+        let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
+        let most = open.clamp(*CHECKED.start(), *CHECKED.end());
+        query += &format!(
+            " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
+        );
     }
     query += "}";
     if !places.is_empty() {
@@ -192,7 +198,7 @@ pub fn refresh(
         .map(|(n, &at)| {
             let (owner, repo) = name(saved, at);
             let mark = saved.marks.get(&format!("{owner}/{repo}")).cloned().unwrap_or_default();
-            let from = pulse.pointer(&format!("/r{n}")).unwrap_or(&Value::Null);
+            let from = part(&pulse, &format!("r{n}"));
             (at, owner, saved.board.spaces[at.0].repos[at.1].clone(), mark, from)
         })
         .collect();
@@ -210,7 +216,7 @@ pub fn refresh(
                     };
                     let first = !mark.whole;
                     let reader = Reader { source, owner: &owner, me, since, now };
-                    let result = reader.read(&mut repo, &mut mark, pulse);
+                    let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, p));
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
             });
@@ -233,8 +239,9 @@ pub fn refresh(
         }
     });
 
-    // A repo that is gone stays gone, and must not stop the rest.
-    let answers = report.failed.iter().all(|(_, fault)| *fault == Fault::Gone);
+    // What is wrong with one repo must not stop the rest.
+    let answers =
+        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -265,13 +272,6 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn read(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
-        if pulse.is_null() {
-            return Err(Fault::Gone);
-        }
-        let head = text(pulse, "/defaultBranchRef/target/oid").to_string();
-        if head.is_empty() && !mark.head.is_empty() {
-            return Err(incomplete());
-        }
         let first = |path: &str| nodes(pulse, path).next().map(|n| text(n, "/updatedAt"));
         for (kind, last, open) in [
             (Kind::Pr, first("/lastPull/nodes"), number(pulse, "/pullRequests/totalCount")),
@@ -290,20 +290,36 @@ impl Reader<'_> {
             *(if kind == Kind::Pr { &mut mark.prs } else { &mut mark.issues }) = last;
         }
 
+        let head = text(pulse, "/defaultBranchRef/target/oid").to_string();
         let release = text(pulse, "/latestRelease/tagName").to_string();
+        let released = when(pulse, "/latestRelease/publishedAt");
         let (new_head, new_release) = (head != mark.head, release != mark.release);
-        if new_head && !head.is_empty() {
-            self.commits(repo, mark, &head, when(pulse, "/latestRelease/publishedAt"))?;
+        // What waits for a release is listed whole, however old that is.
+        let oldest = |released: Option<i64>| released.map_or(self.since, |t| t.min(self.since));
+        if head.is_empty() {
+            repo.items.retain(|i| i.kind != Kind::Commit);
+        } else if new_head && !self.new_commits(repo, &mark.head, &head)?
+            || new_release && oldest(released) < oldest(repo.released_at)
+        {
+            self.history(repo, oldest(released))?;
         }
         if new_release {
             self.releases(repo)?;
         }
         repo.release = Some(release.clone()).filter(|r| !r.is_empty());
-        repo.released_at = when(pulse, "/latestRelease/publishedAt");
-        if new_head || new_release {
-            repo.ahead = self.ahead(repo, text(pulse, "/defaultBranchRef/name"))?;
-        }
+        repo.released_at = released;
         (mark.head, mark.release, mark.whole) = (head, release, true);
+        let mut counted = Ok(());
+        if new_head || new_release {
+            match self.ahead(repo, text(pulse, "/defaultBranchRef/name")) {
+                Ok(ahead) => repo.ahead = ahead,
+                Err(fault) => {
+                    // Asked again next time, without holding back the rest.
+                    mark.release.clear();
+                    counted = Err(fault);
+                }
+            }
+        }
 
         let checked = self.pulse(repo, pulse);
         self.forget(repo);
@@ -311,7 +327,7 @@ impl Reader<'_> {
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        checked
+        counted.and(checked)
     }
 
     fn pages(
@@ -330,7 +346,7 @@ impl Reader<'_> {
                 "}".repeat(list.matches('{').count() - list.matches('}').count()),
             );
             let answer = self.source.graphql(&query)?;
-            let mut page = &answer["repository"];
+            let mut page = part(&answer, "repository")?;
             while !page["nodes"].is_array() {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
@@ -380,32 +396,25 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Commits between the known head and the new one. A merge brings old dates, so dates alone
-    /// would miss some.
-    fn commits(
-        &self,
-        repo: &mut Repo,
-        mark: &Mark,
-        head: &str,
-        released: Option<i64>,
-    ) -> Result<(), Fault> {
+    /// Adds the commits between the known head and the new one. A merge brings old dates, so
+    /// dates alone would miss some. Returns whether it could.
+    fn new_commits(&self, repo: &mut Repo, known: &str, head: &str) -> Result<bool, Fault> {
         const PAGE: usize = 100;
-        const MOST: usize = 10 * PAGE;
-        if !mark.head.is_empty() {
+        if !known.is_empty() {
             let mut new = vec![];
             for page in 1.. {
                 let path = format!(
                     "repos/{}/{}/compare/{}...{head}?per_page={PAGE}&page={page}",
-                    self.owner, repo.name, mark.head
+                    self.owner, repo.name, known
                 );
                 let answer: Value = match self.source.rest(&path) {
                     Ok(answer) => serde_json::from_str(&answer).unwrap_or_default(),
-                    // The old head may be gone after a forced push.
-                    Err(Fault::Gone) => break,
+                    // The old head may be gone after a forced push, or be too far to compare.
+                    Err(Fault::Gone | Fault::Other(_)) => break,
                     Err(fault) => return Err(fault),
                 };
                 let total = number(&answer, "/total_commits");
-                if text(&answer, "/status") != "ahead" || total > MOST {
+                if text(&answer, "/status") != "ahead" || total > MOST_COMMITS {
                     break;
                 }
                 new.extend(nodes(&answer, "/commits").map(|c| {
@@ -424,15 +433,15 @@ impl Reader<'_> {
                 }));
                 if page * PAGE >= total {
                     new.into_iter().for_each(|c| put(repo, c));
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
-        // Without a known head, an adopted board still knows its last two weeks are missing some.
-        let known = repo.items.iter().filter(|i| i.kind == Kind::Commit).map(|i| i.touched).max();
-        // What waits for a release is listed whole, however old that is.
-        let oldest = released.map_or(self.since, |t| t.min(self.since));
-        let from = known.map_or(oldest, |t| (t - 14 * DAY).max(oldest));
+        Ok(false)
+    }
+
+    /// Reads every commit since `from`, in place of the ones it had.
+    fn history(&self, repo: &mut Repo, from: i64) -> Result<(), Fault> {
         let field = format!(
             "defaultBranchRef{{target{{... on Commit{{history(first:100,since:\"{}\"AFTER)",
             iso(from)
@@ -446,12 +455,9 @@ impl Reader<'_> {
             };
             let at = when(c, "/committedDate").unwrap_or(self.now);
             new.push(commit(text(c, "/oid"), text(c, "/messageHeadline"), at, by, self.me));
-            new.len() < MOST || at >= self.since
+            new.len() < MOST_COMMITS || at >= self.since
         })?;
-        // Only when all of it came: the next try starts from the latest commit it finds.
-        if !mark.head.is_empty() {
-            repo.items.retain(|i| i.kind != Kind::Commit || i.touched < from);
-        }
+        repo.items.retain(|i| i.kind != Kind::Commit);
         new.into_iter().for_each(|c| put(repo, c));
         Ok(())
     }
@@ -486,10 +492,7 @@ impl Reader<'_> {
             quoted(branch.into()),
         );
         let answer = self.source.graphql(&query)?;
-        if answer["repository"].is_null() {
-            return Err(incomplete());
-        }
-        Ok(number(&answer, "/repository/ref/compare/aheadBy"))
+        Ok(number(part(&answer, "repository")?, "/ref/compare/aheadBy"))
     }
 
     /// What changes without leaving a date: CI, conflicts and alerts.
@@ -502,11 +505,11 @@ impl Reader<'_> {
         repo.ready.clear();
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());
-        if number(pulse, "/pullRequests/totalCount") > CHECKED {
+        if number(pulse, "/pullRequests/totalCount") > open.len() {
             let mut all = vec![];
             let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{CHECKS}}}");
             whole =
-                self.pages(&repo.name, "pullRequests(states:OPEN,first:50AFTER)", &fields, |pr| {
+                self.pages(&repo.name, "pullRequests(states:OPEN,first:100AFTER)", &fields, |pr| {
                     all.push(pr.clone());
                     true
                 });

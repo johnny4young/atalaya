@@ -1,4 +1,4 @@
-use atalaya_core::{Ci, Item, Kind, Snapshot, iso};
+use atalaya_core::{Ci, Item, Kind, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Home, Pick, Saved, Settings, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -243,14 +243,68 @@ fn an_answer_in_part_is_not_an_empty_one() {
     fails_and_keeps(&fake, &mut saved);
 }
 
+/// The first question about it since the last look.
+fn question(fake: &Fake, about: &str) -> String {
+    fake.asked().into_iter().find(|q| q.contains(about)).unwrap_or_else(|| panic!("no {about}"))
+}
+
 #[test]
-fn a_stumble_of_the_comparison_is_not_a_forced_push() {
+fn without_a_comparison_the_history_is_read_whole() {
+    for fault in [Fault::Gone, Fault::Other("gh: HTTP 502".into())] {
+        let (fake, mut saved) = first();
+        let fake = fake
+            .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]))
+            .fails("compare/aaaaaaa1", fault);
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert!(report.failed.is_empty());
+        assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+        // A merge may have brought commits from long ago.
+        assert!(question(&fake, "history(").contains(&iso(oldest_shown(NOW))));
+        // Said once: the next one starts from the new head.
+        refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+        assert_eq!(fake.asked().len(), 1);
+    }
+}
+
+#[test]
+fn an_older_release_brings_what_waited_since_then() {
     let (fake, mut saved) = first();
-    let fake = fake
-        .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
-        .fails("compare/aaaaaaa1", Fault::Other("gh: HTTP 502".into()));
-    fails_and_keeps(&fake, &mut saved);
-    assert!(!fake.asked().iter().any(|q| q.contains("history(")));
+    let released = iso(NOW - 150 * 86_400);
+    let mut back = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    back["r0"]["latestRelease"] = json!({"tagName": "v0", "publishedAt": released});
+    let fake = fake.says("rateLimit", back);
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(question(&fake, "history(").contains(&released));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(fake.asked().len(), 1);
+}
+
+#[test]
+fn a_count_that_fails_is_asked_again_without_holding_the_rest() {
+    let (fake, mut saved) = first();
+    let count = |n: usize| json!({"repository": {"ref": {"compare": {"aheadBy": n}}}});
+    let mut new = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
+    new["r0"]["latestRelease"]["tagName"] = json!("v2");
+    let fake =
+        fake.says("rateLimit", new).says("compare(headRef", json!({"repository": "a stumble"}));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed, [("me/app".to_string(), Fault::Other("a stumble".into()))]);
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+    let fake = fake.says("compare(headRef", count(7));
+    assert!(refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap().failed.is_empty());
+    assert_eq!(saved.board.spaces[0].repos[0].ahead, 7);
+}
+
+#[test]
+fn a_repo_made_again_starts_empty() {
+    let (fake, mut saved) = first();
+    let mut empty = pulse("", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    empty["r0"]["defaultBranchRef"] = Value::Null;
+    empty["r0"]["latestRelease"] = Value::Null;
+    let fake = fake.says("rateLimit", empty);
+    assert!(refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap().failed.is_empty());
+    let repo = &saved.board.spaces[0].repos[0];
+    assert!(repo.items.iter().all(|i| i.kind != Kind::Commit));
 }
 
 #[test]
@@ -260,10 +314,14 @@ fn a_repo_that_is_gone_does_not_stop_the_others() {
     chosen[0].repos.push("gone".into());
     chosen.push(Pick { owner: "team".into(), repos: vec!["web".into()] });
     saved.arrange(&chosen);
+    let mut three = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    three["r2"] = json!("not for you");
+    let fake = fake.says("rateLimit", three);
     let report = refresh(&fake, &mut saved, NOW + 3600, &mut |_, _| {}).unwrap();
-    assert_eq!(report.failed[0], ("me/gone".to_string(), Fault::Gone));
-    let asked = fake.asked();
-    let search = asked.iter().find(|q| q.contains("search(")).expect("my work elsewhere");
+    assert!(report.failed.contains(&("me/gone".to_string(), Fault::Gone)));
+    let kept_out = Fault::Other("not for you".into());
+    assert!(report.failed.contains(&("team/web".to_string(), kept_out)));
+    let search = question(&fake, "search(");
     assert!(search.contains("-repo:team/web") && !search.contains("-user:team"));
 }
 
@@ -294,9 +352,23 @@ fn the_checks_of_every_open_pr_are_read() {
     many["r0"]["pullRequests"]["totalCount"] = json!(31);
     let mut fake = fake.says("rateLimit", many);
     let all = page("pullRequests", vec![checks(1, "FAILURE", "FAILURE")]);
-    fake.answers.insert(0, ("pullRequests(states:OPEN,first:50", Ok(all)));
+    fake.answers.insert(0, ("pullRequests(states:OPEN,first:100)", Ok(all)));
     refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+}
+
+#[test]
+fn many_open_prs_still_cost_one_question() {
+    let (fake, mut saved) = first();
+    let one = find(&saved, Kind::Pr, "1").clone();
+    let more = (2..=40).map(|n| Item { id: n.to_string(), ..one.clone() });
+    saved.board.spaces[0].repos[0].items.extend(more);
+    let open = (1..=40).map(|n| checks(n, "FAILURE", "FAILURE")).collect();
+    let fake = fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, open));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let asked = fake.asked();
+    assert!(asked.len() == 1 && asked[0].contains("pullRequests(states:OPEN,first:40,"));
+    assert_eq!(find(&saved, Kind::Pr, "40").ci, Some(Ci::Failure));
 }
 
 #[test]
@@ -385,6 +457,10 @@ fn a_text_brings_comments_changes_and_the_failure() {
     assert_eq!(detail.files[0].patch, "+a");
     let asked = fake.asked().remove(0);
     assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
+    // It would take the place of the text that was stored.
+    let fake = fake.says("release(", json!({"repository": {"release": null}}));
+    let release = find(&saved, Kind::Release, "v1");
+    assert_eq!(fetch(&fake, "me", "app", release, NOW).unwrap_err(), Fault::Gone);
 }
 
 #[test]
@@ -399,4 +475,7 @@ fn the_list_has_every_owner_and_page() {
     assert_eq!(me, "me");
     let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
     assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web")]);
+    // Taken as empty, the first run would start with no repos and never say why.
+    let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
+    assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }

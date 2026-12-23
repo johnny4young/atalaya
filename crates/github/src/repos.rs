@@ -1,4 +1,4 @@
-use crate::{Fault, Pick, Source, incomplete, nodes, text, when};
+use crate::{Fault, Pick, Source, incomplete, nodes, part, text, when};
 use serde_json::Value;
 
 /// A repo that can be put on the board.
@@ -50,8 +50,7 @@ fn repos_of(source: &dyn Source, owner: &str) -> Result<Vec<Listed>, Fault> {
         let answer = source.graphql(&format!(
             "{{repositoryOwner(login:\"{owner}\"){{repositories(first:100,ownerAffiliations:[OWNER],orderBy:{{field:PUSHED_AT,direction:DESC}}{after}){{{FIELDS}}}}}}}"
         ))?;
-        let found = answer.pointer("/repositoryOwner/repositories").filter(|r| !r.is_null());
-        let found = found.ok_or_else(incomplete)?;
+        let found = part(part(&answer, "repositoryOwner")?, "repositories")?;
         let flag = |r: &Value, name: &str| r[name].as_bool().unwrap_or(false);
         all.extend(nodes(found, "/nodes").map(|r| Listed {
             owner: owner.into(),

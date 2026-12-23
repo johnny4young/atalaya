@@ -29,6 +29,15 @@ fn incomplete() -> Fault {
     Fault::Other("GitHub left part of the answer out".into())
 }
 
+/// One part of an answer, or why it did not come.
+fn part<'a>(answer: &'a Value, name: &str) -> Result<&'a Value, Fault> {
+    match &answer[name] {
+        Value::Null => Err(Fault::Gone),
+        Value::String(why) => Err(Fault::Other(why.clone())),
+        part => Ok(part),
+    }
+}
+
 fn when(node: &Value, path: &str) -> Option<i64> {
     epoch(text(node, path))
 }

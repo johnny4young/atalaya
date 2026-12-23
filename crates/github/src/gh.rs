@@ -1,4 +1,4 @@
-use crate::text::picture_host;
+use crate::{nodes, text, text::picture_host};
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -45,7 +45,8 @@ impl std::error::Error for Fault {}
 
 /// Where answers come from, so the rules can be tested without a network.
 pub trait Source: Send + Sync {
-    /// The `data` of a query. What GitHub could not find comes as null.
+    /// The `data` of a query. What GitHub could not find comes as null, and in place of a part it
+    /// could not answer comes the reason. `part` tells them apart.
     fn graphql(&self, query: &str) -> Result<Value, Fault>;
     fn rest(&self, path: &str) -> Result<String, Fault>;
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
@@ -197,10 +198,25 @@ impl Source for Gh {
         let (_, out, err) = self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body))?;
         let mut answer: Value = serde_json::from_slice(&out).unwrap_or_default();
         // A repo that is gone fails the command but still brings the others.
-        match answer.get_mut("data").map(Value::take) {
-            Some(data) if !data.is_null() => Ok(data),
-            _ => Err(fault(&format!("{err}\n{}", String::from_utf8_lossy(&out)))),
+        let mut data = match answer.get_mut("data").map(Value::take) {
+            Some(data) if data.is_object() => data,
+            _ => return Err(fault(&format!("{err}\n{}", String::from_utf8_lossy(&out)))),
+        };
+        for error in nodes(&answer, "/errors") {
+            let inside = error.pointer("/path/1").is_some();
+            // What is not there stays null, and so does a detail this user may not see.
+            match text(error, "/type") {
+                "NOT_FOUND" => continue,
+                "FORBIDDEN" | "INSUFFICIENT_SCOPES" if inside => continue,
+                _ => {}
+            }
+            let why = text(error, "/message");
+            match error.pointer("/path/0").and_then(Value::as_str) {
+                Some(part) => data[part] = why.into(),
+                None => return Err(fault(why)),
+            }
         }
+        Ok(data)
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {

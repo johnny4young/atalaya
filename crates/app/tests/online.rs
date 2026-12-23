@@ -203,8 +203,14 @@ fn main() {
     assert!(s.shows("Entrar con GitHub"), "a turned down session has a way in");
 
     // Inside: the repos in use are on the board and the list is open to change them.
-    world.lock().unwrap().down = None;
+    world.lock().unwrap().down = Some(Fault::Limited);
     s.click("Entrar con GitHub");
+    s.load();
+    world.lock().unwrap().down = None;
+    for front in [true, false, true, false] {
+        s.after(4 * 60 * 1000);
+        s.front(front);
+    }
     s.load();
     s.capture("23-welcome");
     assert!(s.is_on("ana/faro") && s.is_on("ana/brisa") && !s.is_on("ana/viejo"));
@@ -288,7 +294,7 @@ fn main() {
     s.load();
     world.lock().unwrap().down = None;
     world.lock().unwrap().asked.clear();
-    for front in [false, true, false, true] {
+    for front in [true, false, true, false] {
         s.after(4 * 60 * 1000);
         s.front(front);
     }

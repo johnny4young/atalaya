@@ -24,8 +24,25 @@ echo '{"data":{"a":1,"b":null},"errors":[{"type":"NOT_FOUND"}]}'; echo 'gh: not 
 }
 
 #[test]
+fn a_part_github_could_not_answer_brings_the_reason() {
+    let gh = gh(
+        "part",
+        r#"cat > /dev/null; echo '{"data":{"gone":null,"kept_out":null,"hidden":{"alerts":null},"cut":{"release":null}},"errors":[
+{"type":"NOT_FOUND","path":["gone"],"message":"no such repo"},
+{"type":"FORBIDDEN","path":["kept_out"],"message":"needs SAML"},
+{"type":"FORBIDDEN","path":["hidden","alerts"],"message":"not yours"},
+{"path":["cut","release"],"message":"Something went wrong"}]}'; exit 1"#,
+    );
+    let expected = serde_json::json!({"gone": null, "kept_out": "needs SAML", "hidden": {"alerts": null}, "cut": "Something went wrong"});
+    assert_eq!(gh.graphql("{a}").unwrap(), expected);
+}
+
+#[test]
 fn a_lost_session_is_told_apart() {
-    let gh = gh("session", "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1");
+    let gh = gh(
+        "session",
+        "[ \"$1 $2\" = 'api --hostname=github.com' ] || exit 9; echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1",
+    );
     assert_eq!(gh.rest("user"), Err(Fault::LoggedOut));
 }
 

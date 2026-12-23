@@ -1,4 +1,4 @@
-use crate::{Fault, Source, login, nodes, number, text, when};
+use crate::{Fault, Source, login, nodes, number, part, text, when};
 use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -37,10 +37,7 @@ pub fn fetch(
                 Value::String(item.id.clone())
             );
             let answer = source.graphql(&query)?;
-            let release = &answer["repository"]["release"];
-            if release.is_null() {
-                return Err(Fault::Gone);
-            }
+            let release = part(part(&answer, "repository")?, "release")?;
             detail.author = login(&release["author"]);
             detail.body = text(release, "/description").into();
             sources(text(release, "/descriptionHTML"), &mut pictures);
@@ -61,10 +58,7 @@ pub fn fetch(
                 item.id
             );
             let answer = source.graphql(&query)?;
-            let it = &answer["repository"]["it"];
-            if it.is_null() {
-                return Err(Fault::Gone);
-            }
+            let it = part(part(&answer, "repository")?, "it")?;
             detail.as_of = when(it, "/updatedAt").unwrap_or(now);
             detail.author = login(&it["author"]);
             detail.body = text(it, "/body").into();
