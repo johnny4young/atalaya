@@ -150,6 +150,8 @@ jobs:
   # Apart from the build: the software renderer of the older Ubuntu leaves the window black.
   try-linux:
     needs: package
+    # Another system without its package does not hide what happens here.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
