@@ -3,7 +3,7 @@ use crate::{
     icons::Icon,
     palette::Tone,
 };
-use atalaya_core::{Clock, Column, Delta, Item, Kind, Level, Repo, Sort, Space, View};
+use atalaya_core::{Clock, Column, Delta, Item, Kind, Level, Period, Repo, Sort, Space, View};
 use gpui_kit::{FontWeight, SharedString};
 
 pub const CHIP: f32 = 25.;
@@ -57,7 +57,7 @@ pub struct Row {
     pub more: Live<SharedString>,
     pub all_reasons: SharedString,
     pub status_w: f32,
-    pub cells: [Cell; 5],
+    pub cells: [Cell; Column::COUNT],
     pub chips: Vec<Chip>,
     pub release: SharedString,
     pub release_tone: Tone,
@@ -73,13 +73,15 @@ pub struct Frame {
     pub widths: Widths,
     /// Room the release tag takes inside its column.
     pub release: f32,
+    /// Room kept for CI states that no PR has now.
+    pub spare: f32,
     pub needed: [f32; COUNT],
 }
 
 pub struct Input<'a> {
     pub space: &'a Space,
     pub clock: &'a Clock,
-    pub from: i64,
+    pub period: Period,
     pub sort: Sort,
     pub reversed: bool,
     pub refresh: u64,
@@ -87,28 +89,29 @@ pub struct Input<'a> {
     pub measure: &'a dyn Fn(&str, f32, FontWeight) -> f32,
 }
 
-/// Parts of a number cell, the same in every row and column.
+/// Parts of a number cell, the same in every row.
 #[derive(Clone, Copy)]
 pub struct Widths {
     pub pill: f32,
-    pub opened: f32,
-    pub closed: f32,
+    pub opened: [f32; Column::COUNT],
+    pub closed: [f32; Column::COUNT],
 }
 
 impl Widths {
     pub fn cell(&self, column: Column) -> f32 {
+        let (opened, closed) = (self.opened[slot(column)], self.closed[slot(column)]);
         match column {
-            Column::Done => self.pill,
-            Column::Unreleased => self.pill + 6. + self.opened,
-            _ => self.pill + 6. + self.opened + self.closed,
+            Column::Commits | Column::Merged => self.pill,
+            Column::Unreleased => self.pill + 6. + opened,
+            _ => self.pill + 6. + opened + closed,
         }
     }
 }
 
 impl Frame {
     pub fn new(input: Input) -> Self {
-        let Input { space, clock, from, sort, reversed, refresh, before, measure } = input;
-        let order = space.order(sort, reversed, clock, from);
+        let Input { space, clock, period, sort, reversed, refresh, before, measure } = input;
+        let order = space.order(sort, reversed, clock, period);
         let mut rows = vec![totals(&input, before.and_then(|f| f.rows.first()))];
         for (n, &index) in order.iter().enumerate() {
             let repo = &space.repos[index];
@@ -127,29 +130,39 @@ impl Frame {
 
         let widest = |f: &dyn Fn(&Row) -> f32| rows.iter().map(f).fold(0., f32::max);
         let bold = FontWeight::SEMIBOLD;
-        let cells =
-            |f: &dyn Fn(&Cell) -> f32| widest(&|r| r.cells.iter().map(f).fold(0., f32::max));
+        let pill = widest(&|r| {
+            r.cells.iter().map(|c| measure(&c.text.value, 16., bold)).fold(0., f32::max)
+        });
+        // Never narrower than two digits, so a first change does not push the columns.
+        let changes = |weight: FontWeight, text: &dyn Fn(&Cell) -> SharedString| {
+            let least = measure("+99", 13., weight);
+            Column::ALL.map(|c| {
+                widest(&|r| measure(&text(&r.cells[slot(c)]), 13., weight)).max(least) + 5.
+            })
+        };
         let widths = Widths {
-            pill: (cells(&|c| measure(&c.text.value, 16., bold)) + 18.).max(50.),
-            opened: cells(&|c| measure(&c.opened.value, 13., bold)) + 5.,
-            closed: cells(&|c| measure(&c.closed.value, 13., FontWeight::NORMAL)) + 5.,
+            pill: (pill + 18.).max(50.),
+            opened: changes(bold, &|c| c.opened.value.clone()),
+            closed: changes(FontWeight::NORMAL, &|c| c.closed.value.clone()),
         };
         let release = widest(&|r| measure(&r.release, 13., FontWeight::NORMAL)) + 4.;
-        let head = |text: &str| measure(text, 13., FontWeight::NORMAL) + 20. + 18.;
+        // The sort arrow falls in the margin between two titles; only the last one has none.
+        let head = |text: &str| measure(text, 13., FontWeight::NORMAL) + 20.;
+        let chips = widest(&|r| chips_width(r, measure));
         let mut needed = [0.; COUNT];
         needed[0] = widest(&|r| r.name_w).max(110.) + 8.;
         needed[1] = widest(&|r| r.status_w) + 8.;
         for (i, column) in Column::ALL.into_iter().enumerate() {
             let extra = match column {
-                Column::Prs => widest(&|r| chips_width(r, measure)).max(ALL_STATES) + 4.,
+                Column::Prs => chips.max(ALL_STATES) + 4.,
                 Column::Unreleased => release,
                 _ => 0.,
             };
             needed[i + 2] = (widths.cell(column) + extra).max(head(clock.lang.column(column))) + 8.;
         }
-        needed[7] = widest(&|r| measure(&r.last_commit, 13., FontWeight::NORMAL) + 20.)
-            .max(head(clock.lang.last_commit()));
-        Self { rows, widths, release, needed }
+        needed[COUNT - 1] = widest(&|r| measure(&r.last_commit, 13., FontWeight::NORMAL) + 20.)
+            .max(head(clock.lang.last_commit()) + 18.);
+        Self { rows, widths, release, spare: (ALL_STATES - chips).max(0.), needed }
     }
 
     pub fn row_of(&self, repo: Option<&str>) -> Option<usize> {
@@ -157,15 +170,19 @@ impl Frame {
     }
 
     /// Where the selection box goes: x, y, width and height inside the rows area.
-    pub fn place(&self, at: (usize, View), columns: &Columns, row_h: f32) -> [f32; 4] {
+    /// Collaborations have no cell of their own.
+    pub fn place(&self, at: (usize, View), columns: &Columns, row_h: f32) -> Option<[f32; 4]> {
         let (index, view) = at;
         let row = &self.rows[index];
         let (x, w, h) = match view {
             View::History => (columns.x[0], row.name_w, row_h.min(40.) - 4.),
-            View::Status => (columns.x[1], row.status_w.min(columns.w[1]), row_h.min(40.) - 4.),
+            View::Status => {
+                (columns.x[1], row.status_w.min(columns.w[1] - 8.), row_h.min(40.) - 4.)
+            }
             View::Column(c) => (columns.x[2 + slot(c)], self.widths.cell(c), 30.),
+            View::Shared => return None,
         };
-        [x, index as f32 * row_h + (row_h - h) / 2., w, h]
+        Some([x, index as f32 * row_h + (row_h - h) / 2., w, h])
     }
 }
 
@@ -185,7 +202,7 @@ fn cells(
     input: &Input,
     before: Option<&Row>,
     of: impl Fn(Column) -> (usize, Delta, bool),
-) -> [Cell; 5] {
+) -> [Cell; Column::COUNT] {
     Column::ALL.map(|column| {
         let (count, delta, known) = of(column);
         let was = before.map(|r| &r.cells[slot(column)]);
@@ -205,8 +222,8 @@ fn cells(
 }
 
 fn totals(input: &Input, before: Option<&Row>) -> Row {
-    let Input { space, clock, from, refresh, measure, .. } = *input;
-    let repos = &space.repos;
+    let Input { space, clock, period, refresh, measure, .. } = *input;
+    let repos = space.own();
     let lang = clock.lang;
     let levels: Vec<Level> = repos.iter().map(|r| Level::of(&r.signals(clock))).collect();
     let say = |level, text: &str| {
@@ -251,8 +268,8 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         more: Live::new(SharedString::default(), None, refresh, true),
         status_w,
         cells: cells(input, before, |column| {
-            let count = repos.iter().map(|r| r.count(column, from)).sum();
-            let delta = repos.iter().fold(Delta::default(), |d, r| d + r.delta(column, from));
+            let count = repos.iter().map(|r| r.count(column, period)).sum();
+            let delta = repos.iter().fold(Delta::default(), |d, r| d + r.delta(column, period));
             (count, delta, true)
         }),
         chips: chips.collect(),
@@ -265,7 +282,7 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
 }
 
 fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
-    let Input { clock, from, refresh, measure, .. } = *input;
+    let Input { clock, period, refresh, measure, .. } = *input;
     let signals = repo.signals(clock);
     let level = Level::of(&signals);
     let (mark, tone, plain) = match level {
@@ -314,7 +331,7 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
         status_w,
         cells: cells(input, before, |column| {
             let known = column != Column::Unreleased || repo.release.is_some();
-            (repo.count(column, from), repo.delta(column, from), known)
+            (repo.count(column, period), repo.delta(column, period), known)
         }),
         chips: chips.collect(),
         release: repo.release.clone().unwrap_or_default().into(),

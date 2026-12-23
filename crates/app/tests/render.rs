@@ -35,12 +35,41 @@ fn main() {
     s.click("Ordenar por Estado");
     s.settle();
 
-    assert!(s.shows("almacen: 1 Terminado"));
-    s.click("Última semana");
+    assert!(s.shows("almacen: 1 Mergeados"));
+    s.click("Semana pasada");
     s.settle();
-    assert!(s.shows("almacen: 7 Terminado"), "the period changes the number");
+    s.capture("14-last-week");
+    assert!(s.shows("almacen: 7 Mergeados"), "the period changes the number");
+    s.click("Este mes");
+    s.settle();
+    s.click("Colaboraciones");
+    s.settle();
+    s.capture("15-shared");
+    s.click("#77 Keep the last row when the page is short");
+    s.load();
+    s.press("l");
+    assert_eq!(s.copied(), "https://github.com/vecina/telar/pull/77");
+    s.press("escape");
+    s.click("almacen: 10 Mergeados");
+    s.settle();
+    s.capture("16-merged");
+    s.press("escape");
     s.click("Hoy");
     s.settle();
+
+    let split = "Cambiar el alto del tablero";
+    let start = s.top(split);
+    s.drag(split, -160.);
+    s.capture("17-shorter-board");
+    let short = s.top(split);
+    assert!((start - short - 160.).abs() < 1., "{start} {short}");
+    s.drag(split, -900.);
+    assert!(s.top(split) > 130., "the board keeps its first rows");
+    s.drag(split, 900.);
+    s.capture("18-taller-board");
+    assert!(s.top(split) < 900. - 170., "the panel keeps its first lines");
+    s.double_click(split);
+    assert_eq!(s.top(split), start, "a double click gives the height back");
 
     // The PR in islote breaks: its row climbs above the ones without failures.
     let left = |s: &mut Screen| s.with(|w, _| w.find_by_label("almacen: 10 Bugs").bounds().left());
@@ -86,6 +115,14 @@ fn main() {
     small.click("Histórico");
     small.settle();
     small.capture("11-smallest-window");
+    let hour = (0..24 * 60).map(|m| format!("Periodo: Última visita {:02}:{:02}", m / 60, m % 60));
+    let button = hour.into_iter().find(|label| small.shows(label)).expect("the period button");
+    small.click(&button);
+    small.settle();
+    small.capture("19-period-menu");
+    small.click("Mes anterior");
+    small.settle();
+    assert!(small.shows("Periodo: Mes anterior") && !small.shows("Hoy"));
     println!("render: ok");
 }
 
@@ -176,7 +213,7 @@ fn reading() {
     s.capture("27-english-dark");
     s.press("escape");
     s.press("escape");
-    s.click("Last week");
+    s.click("This week");
     s.settle();
     s.capture("28-this-week");
     s.click("Copy list");

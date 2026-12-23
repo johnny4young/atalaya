@@ -1,0 +1,417 @@
+//! The list to put repos on the board and take them off.
+use crate::{
+    dashboard::Dashboard,
+    icons::Icon,
+    online::{Access, now, said},
+};
+use atalaya_github::{Fault, Listed, Pick, list};
+use gpui_kit::{
+    base::TestSupportExt as _,
+    component::input::{Input, InputEvent, InputState},
+    prelude::*,
+    *,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    time::Duration,
+};
+
+const ROW_H: f32 = 36.;
+const MOST_ROWS: usize = 13;
+/// Repos an owner shows at first, so the next owner is in sight.
+const AT_FIRST: usize = 10;
+
+pub(crate) struct Picker {
+    search: Entity<InputState>,
+    /// `None` until GitHub answers.
+    all: Option<Vec<Listed>>,
+    rows: Vec<PickRow>,
+    /// Owners the user folded or unfolded.
+    folds: HashMap<String, bool>,
+    /// Owners shown to their last repo.
+    whole: HashSet<String>,
+    /// Owners with something on the board when the list opened. Choosing moves no row.
+    used: Vec<String>,
+    list: UniformListScrollHandle,
+    /// Repos created after this are marked as new.
+    seen: i64,
+    trouble: Option<Fault>,
+    sync: Task<()>,
+    _load: Task<()>,
+    _typed: Subscription,
+}
+
+enum PickRow {
+    Owner { name: String, chosen: usize, all: usize, open: bool },
+    Repo(usize),
+    More { owner: String, left: usize },
+}
+
+impl Dashboard {
+    pub(crate) fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker(None, window, cx);
+        }
+    }
+
+    pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.listed = self.picker.take().and_then(|picker| picker.all);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Asks for the list each time, so a repo created a minute ago is there.
+    pub(crate) fn open_picker(
+        &mut self,
+        all: Option<Vec<Listed>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = self.clock.lang.search_repos();
+        let Some(online) = &self.online else { return };
+        let Access::Open(source) = &online.access else { return self.show_connect(cx) };
+        let search = cx.new(|cx| {
+            let mut search = InputState::new(window, cx);
+            search.set_placeholder(hint, window, cx);
+            search
+        });
+        search.update(cx, |search, cx| search.focus(window, cx));
+        let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(picker) = &mut this.picker {
+                    picker.list = UniformListScrollHandle::new();
+                }
+                this.fill_picker(cx);
+            }
+        });
+        let load = if all.is_none() {
+            let source = source.clone();
+            let all = cx.background_spawn(async move { list(&*source) });
+            cx.spawn(async move |this, cx| {
+                let all = all.await;
+                this.update(cx, |this, cx| {
+                    let Some(picker) = &mut this.picker else { return };
+                    match all {
+                        Ok((_, all)) => picker.all = Some(all),
+                        Err(fault) => picker.trouble = Some(fault),
+                    }
+                    this.fill_picker(cx);
+                })
+                .ok();
+            })
+        } else {
+            Task::ready(())
+        };
+        self.picker = Some(Picker {
+            search,
+            all: all.or_else(|| self.listed.take()),
+            rows: vec![],
+            folds: HashMap::new(),
+            whole: HashSet::new(),
+            used: online.settings.picks.iter().map(|p| p.owner.clone()).collect(),
+            list: UniformListScrollHandle::new(),
+            seen: online.settings.repos_seen,
+            trouble: None,
+            sync: Task::ready(()),
+            _load: load,
+            _typed: typed,
+        });
+        self.keep(|s| s.repos_seen = now());
+        self.close_menu();
+        self.fill_picker(cx);
+    }
+
+    fn is_picked(&self, owner: &str, name: &str) -> bool {
+        let picks = self.online.iter().flat_map(|online| &online.settings.picks);
+        picks.filter(|p| p.owner == owner).any(|p| p.repos.iter().any(|r| r == name))
+    }
+
+    fn fill_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = &self.picker else { return };
+        let all = picker.all.as_deref().unwrap_or_default();
+        let sought = picker.search.read(cx).value().trim().to_lowercase();
+        let mut owners: Vec<&str> = vec![];
+        for repo in all {
+            if !owners.contains(&repo.owner.as_str()) {
+                owners.push(&repo.owner);
+            }
+        }
+        let me = self.online.as_ref().map_or("", |online| &online.me);
+        let mut groups: Vec<_> = owners
+            .into_iter()
+            .map(|owner| {
+                let of = all.iter().enumerate().filter(|(_, r)| r.owner == owner);
+                let of: Vec<_> = of.collect();
+                let chosen = of.iter().filter(|(_, r)| self.is_picked(owner, &r.name)).count();
+                (owner, chosen, of)
+            })
+            .collect();
+        // The ones in use first, so the rest never gets in the way.
+        let used = |owner: &str| owner == me || picker.used.iter().any(|o| o == owner);
+        groups.sort_by_key(|(owner, ..)| (*owner != me, !used(owner)));
+        let mut rows = vec![];
+        for (owner, chosen, of) in groups {
+            let matches = |r: &Listed| {
+                let full = format!("{}/{}", r.owner, r.name).to_lowercase();
+                match sought.is_empty() {
+                    true => !r.archived || self.is_picked(owner, &r.name),
+                    false => sought.split_whitespace().all(|word| full.contains(word)),
+                }
+            };
+            let all = of.len();
+            let found: Vec<_> = of.into_iter().filter(|(_, r)| matches(r)).collect();
+            if found.is_empty() {
+                continue;
+            }
+            let fold = picker.folds.get(owner).copied();
+            let open = !sought.is_empty() || fold.unwrap_or_else(|| used(owner));
+            rows.push(PickRow::Owner { name: owner.into(), chosen, all, open });
+            if open {
+                let whole = !sought.is_empty() || picker.whole.contains(owner);
+                let mut left = 0;
+                for (n, (at, repo)) in found.into_iter().enumerate() {
+                    if whole || n < AT_FIRST || self.is_picked(owner, &repo.name) {
+                        rows.push(PickRow::Repo(at));
+                    } else {
+                        left += 1;
+                    }
+                }
+                if left > 0 {
+                    rows.push(PickRow::More { owner: owner.into(), left });
+                }
+            }
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.rows = rows;
+        }
+        cx.notify();
+    }
+
+    fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo) = self.picker.as_ref().and_then(|p| p.all.as_ref()?.get(n)) else { return };
+        let (owner, name) = (repo.owner.clone(), repo.name.clone());
+        let me = self.online.as_ref().map(|online| online.me.clone()).unwrap_or_default();
+        let on = self.is_picked(&owner, &name);
+        self.keep(|settings| {
+            let picks = &mut settings.picks;
+            let at = picks.iter().position(|p| p.owner == owner).unwrap_or_else(|| {
+                picks.push(Pick { owner: owner.clone(), repos: vec![] });
+                picks.len() - 1
+            });
+            if on {
+                picks[at].repos.retain(|r| *r != name);
+            } else {
+                picks[at].repos.push(name);
+            }
+            picks.retain(|p| p.owner == me || !p.repos.is_empty());
+        });
+        self.arrange(window, cx);
+        self.fill_picker(cx);
+        // Several in a row ask GitHub once.
+        let wait = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(900)).await;
+            this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
+        });
+        if let Some(picker) = &mut self.picker {
+            picker.sync = wait;
+        }
+    }
+
+    /// The number of repos, which opens the list.
+    pub(crate) fn repos_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (p, lang) = (self.palette, self.clock.lang);
+        let count = lang.repos(self.snapshot.spaces[self.space].own().len());
+        if self.online.is_none() {
+            return div().text_color(p.mid).child(count).into_any_element();
+        }
+        let new = self.new_repos();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("repos")
+                    .role(Role::Button)
+                    .aria_label(lang.choose_repos())
+                    .aria_expanded(self.picker.is_some())
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(34.))
+                    .px(px(10.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .text_color(p.mid)
+                    .hover(|d| d.bg(p.card))
+                    .child(count)
+                    .when(new > 0, |d| d.child(self.pill(lang.new_repos(new))))
+                    .child(Icon::Open.draw(14., p.mid))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(window, cx)))
+                    .test_support(),
+            )
+            .children(self.picker_list(cx))
+            .into_any_element()
+    }
+
+    fn pill(&self, text: impl Into<SharedString>) -> Div {
+        let p = self.palette;
+        div()
+            .flex_none()
+            .px(px(7.))
+            .rounded(px(8.))
+            .bg(p.run.opacity(0.12))
+            .text_color(p.run)
+            .text_size(px(12.))
+            .line_height(px(19.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text.into())
+    }
+
+    fn picker_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (p, lang) = (self.palette, self.clock.lang);
+        let picker = self.picker.as_ref()?;
+        let rows = uniform_list(
+            "repos-list",
+            picker.rows.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range.filter_map(|n| this.pick_row(n, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&picker.list)
+        .h(px(picker.rows.len().min(MOST_ROWS) as f32 * ROW_H));
+        let note = match (&picker.all, &picker.trouble) {
+            (None, Some(fault)) => Some(said(fault, lang)),
+            (None, None) => Some(lang.loading()),
+            (Some(_), _) if picker.rows.is_empty() => Some(lang.no_repos()),
+            _ => None,
+        };
+        let list = div()
+            .w(px(420.))
+            .p(px(8.))
+            .rounded(px(14.))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.line)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(6.))
+                    .pl(px(12.))
+                    .rounded(px(9.))
+                    .bg(p.soft)
+                    .child(Icon::Search.draw(16., p.mid))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&picker.search)
+                                .appearance(false)
+                                .aria_label(lang.search_repos()),
+                        ),
+                    ),
+            )
+            .child(match note {
+                Some(note) => div().p(px(12.)).text_color(p.mid).child(note).into_any_element(),
+                None => rows.into_any_element(),
+            });
+        let place = div().absolute().top(px(38.)).left_0().child(deferred(list).with_priority(2));
+        Some(place.into_any_element())
+    }
+
+    fn pick_row(&self, n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (p, lang) = (self.palette, self.clock.lang);
+        let picker = self.picker.as_ref()?;
+        let base = div()
+            .w_full()
+            .h(px(ROW_H))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .px(px(10.))
+            .rounded(px(8.));
+        Some(match picker.rows.get(n)? {
+            PickRow::Owner { name, chosen, all, open } => {
+                let (owner, open) = (name.clone(), *open);
+                base.id(("owner", n))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .aria_expanded(open)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.soft))
+                    .child(if open { Icon::Open } else { Icon::Closed }.draw(15., p.mid))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div().text_size(px(13.)).text_color(p.mid).child(format!("{chosen}/{all}")),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(picker) = &mut this.picker else { return };
+                        picker.folds.insert(owner.clone(), !open);
+                        this.fill_picker(cx);
+                    }))
+                    .test_support()
+                    .into_any_element()
+            }
+            PickRow::More { owner, left } => {
+                let owner = owner.clone();
+                let text = lang.more_repos(*left);
+                base.id(("more", n))
+                    .role(Role::Button)
+                    .aria_label(format!("{owner}: {text}"))
+                    .pl(px(61.))
+                    .cursor_pointer()
+                    .text_color(p.mid)
+                    .hover(|d| d.bg(p.soft))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(picker) = &mut this.picker else { return };
+                        picker.whole.insert(owner.clone());
+                        this.fill_picker(cx);
+                    }))
+                    .test_support()
+                    .into_any_element()
+            }
+            PickRow::Repo(at) => {
+                let at = *at;
+                let repo = picker.all.as_ref()?.get(at)?;
+                let on = self.is_picked(&repo.owner, &repo.name);
+                let icon = if on { Icon::Checked } else { Icon::Unchecked };
+                let lock = div()
+                    .id(("lock", n))
+                    .role(Role::Image)
+                    .aria_label(lang.private())
+                    .child(Icon::Lock.draw(13., p.mid));
+                base.id(("repo", n))
+                    .role(Role::CheckBox)
+                    .aria_label(format!("{}/{}", repo.owner, repo.name))
+                    .aria_selected(on)
+                    .pl(px(34.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.soft))
+                    .child(icon.draw(18., if on { p.ink } else { p.mid }))
+                    .child(div().min_w_0().truncate().child(repo.name.clone()))
+                    .when(repo.private, |d| d.child(lock))
+                    .when(repo.created > picker.seen, |d| d.child(self.pill(lang.new_one())))
+                    .child(div().flex_1())
+                    .children(repo.pushed.map(|t| {
+                        let age = self.clock.age(t);
+                        div().flex_none().text_size(px(13.)).text_color(p.mid).child(age)
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
+                    .test_support()
+                    .into_any_element()
+            }
+        })
+    }
+}

@@ -31,6 +31,16 @@ impl Screen {
         let library = Library::beside(&path);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let snapshot = serde_json::from_slice(&bytes).unwrap();
+        Self::draw(width, height, |window, cx| {
+            Dashboard::new(snapshot, library, Lang::Es, false, window, cx)
+        })
+    }
+
+    pub fn draw(
+        width: f32,
+        height: f32,
+        make: impl FnOnce(&mut Window, &mut Context<Dashboard>) -> Dashboard + 'static,
+    ) -> Self {
         let mut cx = HeadlessAppContext::with_platform(
             platform::current_platform(true).text_system(),
             Arc::new(Assets),
@@ -47,9 +57,7 @@ impl Screen {
             ..component::TitleBar::window_options()
         };
         let opening = cx.update(|cx| {
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| Dashboard::new(snapshot, library, Lang::Es, false, window, cx))
-            })
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| make(window, cx)))
         });
         cx.run_until_parked();
         let (window, view) = ready(opening).unwrap();
@@ -94,6 +102,45 @@ impl Screen {
             window.dispatch_event(up.to_platform_input(), cx);
         });
         self.after(1);
+    }
+
+    /// Drags an element up or down by its middle.
+    pub fn drag(&mut self, label: &str, by: f32) {
+        let start = self.with(|window, _| window.find_by_label(label).bounds().center());
+        let button = MouseButton::Left;
+        let down = MouseDownEvent { position: start, button, click_count: 1, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(down.to_platform_input(), cx));
+        self.after(1);
+        for part in 1..=4 {
+            let position = start + point(px(0.), px(by * part as f32 / 4.));
+            let to =
+                MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() };
+            self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
+            self.after(1);
+        }
+        let position = start + point(px(0.), px(by));
+        let up = MouseUpEvent { position, button, click_count: 1, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(up.to_platform_input(), cx));
+        self.after(1);
+    }
+
+    pub fn double_click(&mut self, label: &str) {
+        let position = self.with(|window, _| window.find_by_label(label).bounds().center());
+        let button = MouseButton::Left;
+        for click_count in 1..=2 {
+            let down = MouseDownEvent { position, button, click_count, ..Default::default() };
+            let up = MouseUpEvent { position, button, click_count, ..Default::default() };
+            self.with(|window, cx| window.dispatch_event(down.to_platform_input(), cx));
+            self.after(1);
+            self.with(|window, cx| window.dispatch_event(up.to_platform_input(), cx));
+            self.after(1);
+        }
+    }
+
+    pub fn write(&mut self, text: &str) {
+        for letter in text.chars() {
+            self.press(&letter.to_string());
+        }
     }
 
     pub fn press(&mut self, key: &str) {

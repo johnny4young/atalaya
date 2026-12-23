@@ -2,12 +2,15 @@ use crate::{
     dashboard::{Dashboard, Selected, ease},
     icons::Icon,
     library::{Picture, Pictures, decode},
+    online::{Access, now},
     palette::{Palette, Tone},
 };
 use atalaya_core::{
-    Column, Detail, File, Item, Kind, Lang, Line, View, github, happened, issue_in, lifespan,
+    Ci, Column, Detail, File, Item, Kind, Lang, Line, View, github, happened, issue_in, lifespan,
     list_markdown,
 };
+use atalaya_github::{Fault, fetch, picture_file, picture_source};
+use futures::StreamExt;
 use gpui_kit::{
     base::TestSupportExt as _,
     component::{
@@ -18,12 +21,19 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    ops::Range,
+    rc::Rc,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 /// About 75 characters, the widest a text reads well.
 const TEXT_W: f32 = 660.;
 const DIFF_LINE: f32 = 18.;
 const DIFF_LINES: usize = 24;
+const PICTURES_AT_ONCE: usize = 4;
 
 /// A text ready to draw. Strings are shared, so a frame copies none of it.
 enum Piece {
@@ -47,13 +57,24 @@ pub(crate) struct Reading {
     /// `None` until the stored text is read.
     pub page: Option<Page>,
     /// Items whose links led here, the latest last.
-    trail: Vec<(usize, usize)>,
+    pub trail: Vec<(usize, usize)>,
     scroll: ScrollHandle,
     /// Folds and files changed against how they start.
     flipped: HashSet<SharedString>,
     /// Side the new text comes in from.
     from: (f32, f32),
+    /// What was stored has already been looked for.
+    looked: bool,
+    /// How the item was the last time its text was asked to GitHub.
+    asked: Option<(i64, Option<Ci>)>,
+    renewing: Option<Task<()>>,
     _load: Task<()>,
+}
+
+/// What arrives from GitHub about the open item.
+enum News {
+    Text(Box<Parsed>),
+    Picture(String, String),
 }
 
 fn pieces(blocks: Vec<github::Block>) -> Vec<Piece> {
@@ -86,13 +107,17 @@ fn parse(detail: Detail, home: &str, kind: Kind) -> Parsed {
     Parsed { detail, body, comments, shots }
 }
 
-impl Dashboard {
-    fn reading_item(&self) -> Option<(&str, &Item)> {
-        let (repo, item) = self.reading.as_ref()?.at;
-        let repo = &self.snapshot.spaces[self.space].repos[repo];
-        Some((&repo.name, &repo.items[item]))
+/// A page that only says why there is no text.
+fn only(why: &str) -> Parsed {
+    Parsed {
+        detail: Detail::default(),
+        body: vec![github::Block::Text(why.into())],
+        comments: vec![],
+        shots: vec![],
     }
+}
 
+impl Dashboard {
     pub(crate) fn open_item(
         &mut self,
         at: (usize, usize),
@@ -108,11 +133,11 @@ impl Dashboard {
         let repo = &space.repos[at.0];
         let item = &repo.items[at.1];
         let library = self.library.clone();
-        let (owner, name, key, kind) =
-            (space.owner.clone(), repo.name.clone(), item.key(), item.kind);
+        let (owner, name, item) =
+            (space.owner_of(at.0).to_string(), repo.name.clone(), item.clone());
         let load = cx.background_spawn(async move {
-            let detail = library.read(&owner, &name, &key);
-            detail.map(|d| d.map(|d| parse(d, &format!("{owner}/{name}"), kind)))
+            let detail = library.read(&owner, &name, &item);
+            detail.map(|d| d.map(|d| parse(d, &format!("{owner}/{name}"), item.kind)))
         });
         let load = cx.spawn(async move |this, cx| {
             let parsed = match load.await {
@@ -122,7 +147,20 @@ impl Dashboard {
                     None
                 }
             };
-            this.update(cx, |this, cx| this.show(parsed, cx)).ok();
+            this.update(cx, |this, cx| {
+                let found = parsed.is_some();
+                if let Some(parsed) = parsed {
+                    this.show(parsed, cx);
+                }
+                if let Some(reading) = &mut this.reading {
+                    reading.looked = true;
+                }
+                this.renew(cx);
+                if !found && this.reading.as_ref().is_some_and(|r| r.renewing.is_none()) {
+                    this.show(only(this.clock.lang.not_stored()), cx);
+                }
+            })
+            .ok();
         });
         self.reading = Some(Reading {
             at,
@@ -131,32 +169,29 @@ impl Dashboard {
             scroll: ScrollHandle::new(),
             flipped: HashSet::new(),
             from: step.map_or((18., 0.), |y| (0., y)),
+            looked: false,
+            asked: None,
+            renewing: None,
             _load: load,
         });
         self.focus.focus(window, cx);
         cx.notify();
     }
 
-    fn show(&mut self, parsed: Option<Parsed>, cx: &mut Context<Self>) {
-        let missing = self.clock.lang.not_stored();
+    fn show(&mut self, parsed: Parsed, cx: &mut Context<Self>) {
         let Some(reading) = &mut self.reading else { return };
-        let Parsed { detail, body, comments, shots } = parsed.unwrap_or_else(|| Parsed {
-            detail: Detail::default(),
-            body: vec![github::Block::Text(missing.into())],
-            comments: vec![],
-            shots: vec![],
-        });
-        let pictures = Pictures::default();
+        let Parsed { detail, body, comments, shots } = parsed;
+        // A newer text keeps the pictures that are already on screen.
+        let pictures = reading.page.take().map(|page| page.pictures).unwrap_or_default();
+        let mut stored = vec![];
         for url in &shots {
-            let Some(file) = detail.images.get(url).cloned() else { continue };
-            pictures.set(url, Picture::Loading);
-            let (library, pictures, url) = (self.library.clone(), pictures.clone(), url.clone());
-            cx.spawn(async move |this, cx| {
-                let ready = cx.background_spawn(async move { decode(&library, &file, false) });
-                pictures.set(&url, ready.await.unwrap_or(Picture::Missing));
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
+            match detail.images.get(url) {
+                Some(file) if !matches!(pictures.get(url), Picture::Ready { .. }) => {
+                    stored.push((url.clone(), file.clone()))
+                }
+                None if self.online.is_some() => pictures.set(url, Picture::Loading),
+                _ => {}
+            }
         }
         let lines = |f: &File| f.patch.lines().map(|l| l.replace('\t', "    ").into()).collect();
         reading.page = Some(Page {
@@ -167,7 +202,122 @@ impl Dashboard {
             shots,
             pictures,
         });
+        for (url, file) in stored {
+            self.load_picture(url, file, cx);
+        }
         cx.notify();
+    }
+
+    fn load_picture(&mut self, url: String, file: String, cx: &mut Context<Self>) {
+        let Some(page) = self.reading.as_mut().and_then(|r| r.page.as_mut()) else { return };
+        let (library, pictures) = (self.library.clone(), page.pictures.clone());
+        page.detail.images.insert(url.clone(), file.clone());
+        if file.is_empty() {
+            pictures.set(&url, Picture::Missing);
+            return cx.notify();
+        }
+        pictures.set(&url, Picture::Loading);
+        cx.spawn(async move |this, cx| {
+            let ready = cx.background_spawn(async move { decode(&library, &file, false) });
+            pictures.set(&url, ready.await.unwrap_or(Picture::Missing));
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// Asks GitHub for the open text when what is stored may be old.
+    pub(crate) fn renew(&mut self, cx: &mut Context<Self>) {
+        let (Some(online), Some(reading)) = (&self.online, &mut self.reading) else { return };
+        let Access::Open(source) = &online.access else { return };
+        let space = &self.snapshot.spaces[self.space];
+        let repo = &space.repos[reading.at.0];
+        let item = &repo.items[reading.at.1];
+        let state = (item.updated, item.ci);
+        let old = |page: &Page| page.detail.as_of == 0 || page.detail.as_of < item.updated;
+        let stale = match reading.asked {
+            Some(asked) => asked != state,
+            // Checks fail without the PR itself changing.
+            None => reading.page.as_ref().is_none_or(old) || item.is_open(Kind::Pr),
+        };
+        if !reading.looked || !stale {
+            return;
+        }
+        reading.asked = Some(state);
+        let (source, home, library) = (source.clone(), online.home.clone(), self.library.clone());
+        let (owner, name, item) =
+            (space.owner_of(reading.at.0).to_string(), repo.name.clone(), item.clone());
+        let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
+        let (send, mut news) = futures::channel::mpsc::unbounded();
+        let done = cx.background_spawn(async move {
+            let (detail, places) = fetch(&*source, &owner, &name, &item, now())?;
+            let mut parsed = parse(detail, &format!("{owner}/{name}"), item.kind);
+            let mut missing = vec![];
+            for url in &parsed.shots {
+                let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
+                if !stored.is_empty() && library.has(&stored) {
+                    parsed.detail.images.insert(url.clone(), stored);
+                } else {
+                    missing.push(url.clone());
+                }
+            }
+            let detail = Mutex::new(parsed.detail.clone());
+            send.unbounded_send(News::Text(Box::new(parsed))).ok();
+            let missing = Mutex::new(missing.into_iter());
+            std::thread::scope(|threads| {
+                for _ in 0..PICTURES_AT_ONCE {
+                    threads.spawn(|| {
+                        loop {
+                            let Some(url) = missing.lock().unwrap().next() else { break };
+                            let read = picture_source(&url, &places).map(|at| source.picture(at));
+                            let file = match read {
+                                Some(Ok(bytes)) => home.save_picture(&url, &bytes).ok(),
+                                Some(Err(Fault::Offline)) => {
+                                    // Read again the next time it is opened.
+                                    detail.lock().unwrap().as_of = 0;
+                                    None
+                                }
+                                _ => None,
+                            };
+                            let file = file.unwrap_or_default();
+                            detail.lock().unwrap().images.insert(url.clone(), file.clone());
+                            send.unbounded_send(News::Picture(url, file)).ok();
+                        }
+                    });
+                }
+            });
+            home.save_detail(&owner, &name, &item, &detail.into_inner().unwrap())?;
+            Ok::<_, Fault>(())
+        });
+        reading.renewing = Some(cx.spawn(async move |this, cx| {
+            while let Some(news) = news.next().await {
+                this.update(cx, |this, cx| match news {
+                    News::Text(parsed) => this.show(*parsed, cx),
+                    News::Picture(url, file) => this.load_picture(url, file, cx),
+                })
+                .ok();
+            }
+            let done = done.await;
+            this.update(cx, |this, cx| {
+                let Err(fault) = done else { return };
+                let lang = this.clock.lang;
+                let Some(reading) = &mut this.reading else { return };
+                // The next refresh of the board tries again.
+                reading.asked = None;
+                match &reading.page {
+                    Some(page) => {
+                        for url in
+                            page.shots.iter().filter(|u| !page.detail.images.contains_key(*u))
+                        {
+                            page.pictures.set(url, Picture::Missing);
+                        }
+                        cx.notify();
+                    }
+                    None if fault == Fault::Offline => this.show(only(lang.offline()), cx),
+                    None => this.show(only(&format!("{}. {fault}", lang.trouble())), cx),
+                }
+            })
+            .ok();
+        }));
     }
 
     pub(crate) fn close_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,7 +416,7 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn copy(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn copy(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         let hide = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1800)).await;
@@ -281,9 +431,11 @@ impl Dashboard {
     }
 
     fn copy_link(&mut self, cx: &mut Context<Self>) {
-        let owner = &self.snapshot.spaces[self.space].owner;
-        let Some((repo, item)) = self.reading_item() else { return };
-        self.copy(item.url(owner, repo), self.clock.lang.link_copied(), cx);
+        let Some(at) = self.reading.as_ref().map(|r| r.at) else { return };
+        let space = &self.snapshot.spaces[self.space];
+        let repo = &space.repos[at.0];
+        let url = repo.items[at.1].url(space.owner_of(at.0), &repo.name);
+        self.copy(url, self.clock.lang.link_copied(), cx);
     }
 
     fn copy_content(&mut self, cx: &mut Context<Self>) {
@@ -292,7 +444,7 @@ impl Dashboard {
         let space = &self.snapshot.spaces[self.space];
         let repo = &space.repos[reading.at.0];
         let item = &repo.items[reading.at.1];
-        let text = page.detail.markdown(&space.owner, repo, item, &self.clock);
+        let text = page.detail.markdown(space.owner_of(reading.at.0), repo, item, &self.clock);
         self.copy(text, self.clock.lang.content_copied(), cx);
     }
 
@@ -307,9 +459,7 @@ impl Dashboard {
             return self.open_picture(picture, window, cx);
         }
         let space = &self.snapshot.spaces[self.space];
-        let known = issue_in(url)
-            .filter(|(owner, ..)| *owner == space.owner)
-            .and_then(|(_, repo, id)| space.find(repo, id));
+        let known = issue_in(url).and_then(|(owner, repo, id)| space.find(owner, repo, id));
         match known {
             Some(at) => self.visit(at, window, cx),
             None => self.copy(url.to_string(), self.clock.lang.link_copied(), cx),
@@ -355,6 +505,7 @@ impl Dashboard {
             View::Status => lang.status(),
             View::History => lang.history(),
             View::Column(c) => lang.column(c),
+            View::Shared => lang.shared(),
         };
         let back = match reading.trail.last() {
             Some(&(r, i)) => {
@@ -403,7 +554,10 @@ impl Dashboard {
             )
             .child(self.expand_button(cx));
         let (x, y) = reading.from;
-        let shown = SharedString::from(format!("reading/{}/{:?}", self.space, reading.at));
+        // By name: a refresh moves the item to another place, and that is not opening it.
+        let repo = &self.snapshot.spaces[self.space].repos[reading.at.0];
+        let key = repo.items[reading.at.1].key();
+        let shown = SharedString::from(format!("reading/{}/{}/{key}", self.space, repo.name));
         let aside = self.aside(reading, cx);
         let two = !aside.is_empty();
         let body = div()

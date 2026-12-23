@@ -1,0 +1,15 @@
+[package]
+name = "atalaya-github"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+atalaya-core = { path = "../core" }
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Only for pictures, which need no session. Everything else goes through `gh`.
+ureq = { version = "3", default-features = false, features = ["rustls"] }

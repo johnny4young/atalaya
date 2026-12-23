@@ -1,5 +1,5 @@
 //! Every word the app shows, with its languages side by side so none can be left out.
-use crate::{Ci, Column, Item, Kind, Severity};
+use crate::{Ci, Column, Item, Kind, Severity, Since};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Lang {
@@ -38,13 +38,40 @@ words! {
     code: "EN", "ES";
     name: "English", "Español";
     // Header
+    period: "Period", "Periodo";
     language: "Language", "Idioma";
+    resize: "Resize the board", "Cambiar el alto del tablero";
     change_theme: "Change theme", "Cambiar tema";
     space: "Space", "Espacio";
-    last_visit: "Last visit", "Última visita";
     today: "Today", "Hoy";
     yesterday: "Yesterday", "Ayer";
-    last_week: "Last week", "Última semana";
+    // Connection
+    refresh: "Refresh", "Actualizar";
+    offline: "No connection", "Sin conexión";
+    limited: "GitHub asked for a pause", "GitHub pidió una pausa";
+    trouble: "Could not refresh", "No se pudo actualizar";
+    connect: "Connect GitHub", "Conectar GitHub";
+    install_gh: "Install GitHub CLI", "Instala GitHub CLI";
+    paste_in_terminal: "Paste this in a terminal. The board goes on by itself when it is done.",
+        "Pega esto en una terminal. El tablero sigue solo cuando termine.";
+    install_from_page: "Get the installer. The board goes on by itself when it is done.",
+        "Descarga el instalador. El tablero sigue solo cuando termine.";
+    open_page: "Open cli.github.com", "Abrir cli.github.com";
+    copy_command: "Copy command", "Copiar comando";
+    command_copied: "Command copied", "Comando copiado";
+    log_in: "Log in with GitHub", "Entrar con GitHub";
+    asking_code: "Asking GitHub for a code…", "Pidiendo un código a GitHub…";
+    type_code: "Type this code in GitHub", "Escribe este código en GitHub";
+    copy_code: "Copy code and open GitHub", "Copiar código y abrir GitHub";
+    code_copied: "Code copied", "Código copiado";
+    waiting: "Waiting for GitHub…", "Esperando a GitHub…";
+    // Repos
+    choose_repos: "Choose repos", "Elegir repos";
+    search_repos: "Search repos", "Buscar repos";
+    loading: "Loading…", "Cargando…";
+    no_repos: "No repos", "Ningún repo";
+    new_one: "New", "Nuevo";
+    private: "Private", "Privado";
     // Board
     projects: "Projects", "Proyectos";
     project: "Project", "Proyecto";
@@ -73,7 +100,10 @@ words! {
     alerts_off: "Alerts are off", "Alertas apagadas";
     ready_to_merge: "Ready to merge", "Listo para merge";
     merged_unchecked: "Merged with unchecked boxes", "Mergeado con casillas sin marcar";
-    this_week: "This week", "Esta semana";
+    shared: "Collaborations", "Colaboraciones";
+    mine_elsewhere: "Mine in other repos", "Lo mío en otros repos";
+    closed_in_period: "Closed in this period", "Cerrados en el periodo";
+    closed_unmerged: "Closed without merging", "Cerrados sin merge";
     copy_list: "Copy list", "Copiar lista";
     list_copied: "List copied", "Lista copiada";
     // Reading
@@ -115,6 +145,9 @@ words! {
 }
 
 counted! {
+    more_repos: ["{} more", "{} more"], ["{} más", "{} más"];
+    new_repos: ["{} new", "{} new"], ["{} nuevo", "{} nuevos"];
+    reading_repos: ["Reading {} repo…", "Reading {} repos…"], ["Leyendo {} repo…", "Leyendo {} repos…"];
     repos: ["{} repo", "{} repos"], ["{} repo", "{} repos"];
     prs_failing: ["{} PR failing", "{} PRs failing"], ["{} PR fallando", "{} PRs fallando"];
     high_alerts: ["{} high alert", "{} high alerts"], ["{} alerta alta", "{} alertas altas"];
@@ -157,11 +190,25 @@ impl Lang {
             (Column::Prs, _) => "PRs",
             (Column::Issues, _) => "Issues",
             (Column::Bugs, _) => "Bugs",
-            (Column::Done, Lang::En) => "Done",
-            (Column::Done, Lang::Es) => "Terminado",
+            (Column::Commits, _) => "Commits",
+            (Column::Merged, Lang::En) => "Merged",
+            (Column::Merged, Lang::Es) => "Mergeados",
             (Column::Unreleased, Lang::En) => "Unreleased",
             (Column::Unreleased, Lang::Es) => "Sin publicar",
         }
+    }
+
+    pub fn since(self, since: Since) -> &'static str {
+        let (en, es) = match since {
+            Since::LastVisit => ("Last visit", "Última visita"),
+            Since::Today => ("Today", "Hoy"),
+            Since::Day => ("24 h", "24 h"),
+            Since::ThisWeek => ("This week", "Esta semana"),
+            Since::LastWeek => ("Last week", "Semana pasada"),
+            Since::ThisMonth => ("This month", "Este mes"),
+            Since::LastMonth => ("Last month", "Mes anterior"),
+        };
+        if self == Lang::En { en } else { es }
     }
 
     pub fn severity(self, severity: Severity) -> &'static str {
@@ -174,6 +221,13 @@ impl Lang {
             (Severity::Moderate, Lang::Es) => "media",
             (Severity::Low, Lang::En) => "low",
             (Severity::Low, Lang::Es) => "baja",
+        }
+    }
+
+    pub fn updated_at(self, hour: &str) -> String {
+        match self {
+            Lang::En => format!("Updated at {hour}"),
+            Lang::Es => format!("Actualizado a las {hour}"),
         }
     }
 
@@ -216,8 +270,8 @@ impl Lang {
     pub fn week(self, now: (usize, usize), before: (usize, usize)) -> String {
         let done = format!("{}, {}", self.prs_merged(now.0), self.issues_closed(now.1));
         match self {
-            Lang::En => format!("{done} (before: {} and {})", before.0, before.1),
-            Lang::Es => format!("{done} (antes: {} y {})", before.0, before.1),
+            Lang::En => format!("{done} (a week before: {} and {})", before.0, before.1),
+            Lang::Es => format!("{done} (una semana antes: {} y {})", before.0, before.1),
         }
     }
 

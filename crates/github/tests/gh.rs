@@ -1,0 +1,53 @@
+//! A made-up `gh`, to check how the real one is called and understood.
+#![cfg(unix)]
+use atalaya_github::{Fault, Gh, Source, log_in};
+use std::{os::unix::fs::PermissionsExt, sync::Mutex};
+
+fn gh(name: &str, script: &str) -> Gh {
+    let folder = std::env::temp_dir().join(format!("atalaya-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("gh");
+    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Gh::at(file)
+}
+
+#[test]
+fn a_query_goes_in_by_its_input_and_a_missing_repo_does_not_spoil_it() {
+    let gh = gh(
+        "query",
+        r#"[ "$*" = "api graphql --input -" ] || exit 9
+grep -q '"query":"{a}"' || exit 8
+echo '{"data":{"a":1,"b":null},"errors":[{"type":"NOT_FOUND"}]}'; echo 'gh: not found' >&2; exit 1"#,
+    );
+    assert_eq!(gh.graphql("{a}").unwrap()["a"], 1);
+}
+
+#[test]
+fn a_lost_session_is_told_apart() {
+    let gh = gh("session", "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1");
+    assert_eq!(gh.rest("user"), Err(Fault::LoggedOut));
+}
+
+#[test]
+fn a_stumble_of_github_is_asked_again() {
+    let gh = gh(
+        "stumble",
+        r#"cat > /dev/null; [ -f "$0.once" ] && { echo '{"data":{"a":1}}'; exit 0; }
+touch "$0.once"; echo 'gh: HTTP 502' >&2; exit 1"#,
+    );
+    assert_eq!(gh.graphql("{a}").unwrap()["a"], 1);
+}
+
+#[test]
+fn logging_in_shows_the_code_and_waits() {
+    let gh = gh(
+        "login",
+        r#"[ "$1 $2" = "auth login" ] || exit 9
+echo '! First copy your one-time code: 1A2B-C3D4' >&2
+echo 'Open this URL to continue in your web browser: https://github.com/login/device' >&2"#,
+    );
+    let said = Mutex::new(vec![]);
+    log_in(&gh, |code| said.lock().unwrap().push(code)).unwrap();
+    assert_eq!(*said.lock().unwrap(), ["1A2B-C3D4"]);
+}

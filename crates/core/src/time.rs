@@ -1,9 +1,9 @@
-use crate::{Lang, Since, Snapshot};
+use crate::{Lang, Period, Since, Snapshot};
 use jiff::{Timestamp, ToSpan, Zoned, tz::TimeZone};
 
 const DAY: i64 = 86_400;
 
-/// "Now", the three starting points of the period switch and the language dates are said in.
+/// "Now", what each option of the period switch covers and the language dates are said in.
 #[derive(Clone)]
 pub struct Clock {
     pub now: i64,
@@ -23,12 +23,32 @@ impl Clock {
         Self::new(snapshot.now, snapshot.last_visit, TimeZone::system(), lang)
     }
 
-    pub fn from(&self, since: Since) -> i64 {
-        match since {
-            Since::LastVisit => self.last_visit,
-            Since::Today => self.today.timestamp().as_second(),
-            Since::Week => (&self.today - 6.days()).timestamp().as_second(),
-        }
+    /// Weeks start on Monday, and both weeks and months follow the calendar.
+    pub fn period(&self, since: Since) -> Period {
+        let at = |day: &Zoned| day.timestamp().as_second();
+        let monday = &self.today - i64::from(self.today.weekday().to_monday_zero_offset()).days();
+        let month = self.today.first_of_month().expect("every month has a first day");
+        let (from, to) = match since {
+            Since::LastVisit => (self.last_visit, i64::MAX),
+            Since::Today => (at(&self.today), i64::MAX),
+            Since::Day => (self.now - DAY, i64::MAX),
+            Since::ThisWeek => (at(&monday), i64::MAX),
+            Since::LastWeek => (at(&(&monday - 7.days())), at(&monday)),
+            Since::ThisMonth => (at(&month), i64::MAX),
+            Since::LastMonth => (at(&(&month - 1.month())), at(&month)),
+        };
+        Period { from, to }
+    }
+
+    /// The same stretch of the week before, so a week in progress is compared fairly.
+    pub(crate) fn week_before(&self, since: Since) -> Option<Period> {
+        let week = self.period(since);
+        let to = match since {
+            Since::ThisWeek => self.now,
+            Since::LastWeek => week.to,
+            _ => return None,
+        };
+        Some(Period { from: week.from - 7 * DAY, to: to - 7 * DAY })
     }
 
     pub fn days_since(&self, t: i64) -> i64 {
@@ -81,4 +101,19 @@ impl Clock {
 
 fn local(t: i64, tz: &TimeZone) -> Zoned {
     Timestamp::from_second(t).expect("timestamp in range").to_zoned(tz.clone())
+}
+
+/// A date as GitHub writes it.
+pub fn epoch(text: &str) -> Option<i64> {
+    text.parse::<Timestamp>().ok().map(Timestamp::as_second)
+}
+
+pub fn iso(t: i64) -> String {
+    Timestamp::from_second(t).expect("timestamp in range").to_string()
+}
+
+/// The oldest moment the board looks at: last month, and the week before it to compare.
+pub fn oldest_shown(now: i64) -> i64 {
+    let clock = Clock::new(now, now, TimeZone::system(), Lang::En);
+    clock.period(Since::LastMonth).from - 8 * DAY
 }

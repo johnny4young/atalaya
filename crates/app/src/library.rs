@@ -1,4 +1,4 @@
-use atalaya_core::Detail;
+use atalaya_core::{Detail, Item};
 use gpui_kit::*;
 use serde_json::value::RawValue;
 use std::{
@@ -18,15 +18,24 @@ impl Library {
         Self { folder: board.parent().unwrap_or(Path::new("")).into() }
     }
 
-    /// Reads one item. The rest of its repo's file is skipped, not kept.
-    pub fn read(&self, owner: &str, repo: &str, key: &str) -> anyhow::Result<Option<Detail>> {
-        let path = self.folder.join("details").join(owner).join(format!("{repo}.json"));
+    /// Reads one item: from its own file, or from the one a board brings for a whole repo.
+    pub fn read(&self, owner: &str, repo: &str, item: &Item) -> anyhow::Result<Option<Detail>> {
+        let folder = self.folder.join("details").join(owner);
+        let own = folder.join(repo).join(format!("{}.json", item.file()));
+        if let Ok(text) = std::fs::read(own) {
+            return Ok(Some(serde_json::from_slice(&text)?));
+        }
+        let path = folder.join(format!("{repo}.json"));
         if !path.exists() {
             return Ok(None);
         }
         let text = std::fs::read_to_string(path)?;
         let all: HashMap<&str, &RawValue> = serde_json::from_str(&text)?;
-        Ok(all.get(key).map(|raw| serde_json::from_str(raw.get())).transpose()?)
+        Ok(all.get(item.key().as_str()).map(|raw| serde_json::from_str(raw.get())).transpose()?)
+    }
+
+    pub fn has(&self, file: &str) -> bool {
+        self.picture(file).is_file()
     }
 
     fn picture(&self, file: &str) -> PathBuf {

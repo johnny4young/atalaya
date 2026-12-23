@@ -1,12 +1,16 @@
 mod columns;
+mod connect;
 mod dashboard;
 mod demo;
 mod frame;
 mod icons;
 mod library;
+mod online;
 mod palette;
 mod panel;
+mod picker;
 mod reading;
+mod stall;
 mod zoom;
 
 pub use dashboard::Dashboard;

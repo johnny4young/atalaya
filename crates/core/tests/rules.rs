@@ -62,8 +62,25 @@ fn a_repo_climbs_when_it_breaks() {
         owner: "s".into(),
         repos: vec![repo("a", json!([])), repo("b", json!([pr("1", "success", 1, &[])]))],
     };
-    let order = |s: &Space| s.order(Sort::Status, false, &clock(), 0);
+    let order = |s: &Space| s.order(Sort::Status, false, &clock(), clock().period(Since::Today));
     assert_eq!(order(&s), [0, 1]);
     s.repos[1].items[0].ci = Some(Ci::Failure);
     assert_eq!(order(&s), [1, 0]);
+}
+
+#[test]
+fn periods_follow_the_calendar_and_do_not_overlap() {
+    let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap().as_second();
+    let bogota = TimeZone::fixed(jiff::tz::offset(-5));
+    // A Monday, the first day of its week.
+    let clock = Clock::new(at("2027-03-01T15:00:00Z"), 0, bogota, Lang::Es);
+    let of = |since| clock.period(since);
+    assert_eq!(of(Since::ThisWeek), of(Since::Today));
+    assert_eq!(of(Since::ThisMonth).from, at("2027-03-01T05:00:00Z"));
+    assert_eq!(of(Since::Day).from, at("2027-02-28T15:00:00Z"));
+    let week = Period { from: at("2027-02-22T05:00:00Z"), to: at("2027-03-01T05:00:00Z") };
+    assert_eq!(of(Since::LastWeek), week);
+    let month = Period { from: at("2027-02-01T05:00:00Z"), to: at("2027-03-01T05:00:00Z") };
+    assert_eq!(of(Since::LastMonth), month);
+    assert!(month.holds(month.from) && !month.holds(month.to));
 }

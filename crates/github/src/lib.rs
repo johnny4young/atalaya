@@ -1,0 +1,45 @@
+//! What the board knows from GitHub. It only reads, and always through the user's own `gh`,
+//! so the app never sees a token.
+
+mod gh;
+mod repos;
+mod store;
+mod sync;
+mod text;
+
+pub use gh::{Door, Fault, Gh, GhDoor, Install, Source, install, log_in};
+pub use repos::{Listed, active, list};
+pub use store::{Home, Pick, Settings};
+pub use sync::{Mark, Report, Saved, arrange, refresh};
+pub use text::{fetch, picture_file, picture_source};
+
+use atalaya_core::epoch;
+use serde_json::Value;
+
+fn text<'a>(node: &'a Value, path: &str) -> &'a str {
+    node.pointer(path).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn number(node: &Value, path: &str) -> usize {
+    node.pointer(path).and_then(Value::as_u64).unwrap_or_default() as usize
+}
+
+fn when(node: &Value, path: &str) -> Option<i64> {
+    epoch(text(node, path))
+}
+
+fn nodes<'a>(node: &'a Value, path: &str) -> impl Iterator<Item = &'a Value> {
+    node.pointer(path).and_then(Value::as_array).into_iter().flatten().filter(|n| !n.is_null())
+}
+
+/// Bots end in `[bot]`, as in the rest of GitHub; deleted accounts are `ghost`.
+fn login(author: &Value) -> String {
+    let name = text(author, "/login");
+    match name {
+        "" => "ghost".into(),
+        _ if text(author, "/__typename") == "Bot" && !name.ends_with("[bot]") => {
+            format!("{name}[bot]")
+        }
+        _ => name.into(),
+    }
+}

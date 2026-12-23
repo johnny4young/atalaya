@@ -9,12 +9,15 @@ use std::ops::Range;
 
 const LINE_H: f32 = 34.;
 
-fn tab_count(row: &Row, view: View) -> Option<SharedString> {
-    let View::Column(column) = view else { return None };
-    Some(row.cells[slot(column)].text.value.clone())
-}
-
 impl Dashboard {
+    fn tab_count(&self, row: &Row, view: View) -> Option<SharedString> {
+        match view {
+            View::Column(column) => Some(row.cells[slot(column)].text.value.clone()),
+            View::Shared => Some(self.shared.to_string().into()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card =
             div().flex_1().min_h_0().bg(self.palette.card).rounded(px(16.)).overflow_hidden();
@@ -28,6 +31,7 @@ impl Dashboard {
         let title = self.selected.repo.clone().unwrap_or_else(|| lang.all().into());
         let mut tabs = vec![(View::Status, lang.status())];
         tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
+        tabs.push((View::Shared, lang.shared()));
         tabs.push((View::History, lang.history()));
         let list = uniform_list(
             "lines",
@@ -86,7 +90,7 @@ impl Dashboard {
                                 })
                                 .gap(px(5.))
                                 .child(name)
-                                .when_some(tab_count(row, view), |d, n| {
+                                .when_some(self.tab_count(row, view), |d, n| {
                                     d.child(
                                         div()
                                             .text_color(p.mid)
