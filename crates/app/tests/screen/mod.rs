@@ -224,8 +224,9 @@ impl Screen {
     }
 
     pub fn capture(&mut self, name: &str) {
-        let Some(folder) = std::env::var_os("CAPTURES") else { return };
+        let Some(folder) = std::env::var_os("CAPTURES").filter(|f| !f.is_empty()) else { return };
         let image = self.cx.capture_screenshot(self.window).expect("off-screen rendering");
+        std::fs::create_dir_all(&folder).unwrap();
         image.save(PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
     }
 }
