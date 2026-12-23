@@ -136,6 +136,7 @@ fn a_new_repo_is_read_whole() {
     assert_eq!((pr.ci, pr.by.as_deref()), (Some(Ci::Success), Some("you")));
     assert_eq!((pr.images, pr.unchecked, pr.size, pr.files.len()), (1, 1, 5, 1));
     assert_eq!(repo.ready, ["1"]);
+    assert!(!repo.unread);
     assert_eq!(find(&saved, Kind::Release, "v1").by.as_deref(), Some("robot[bot]"));
     assert_eq!((repo.ahead, repo.last_commit), (1, Some(NOW - 40_000)));
     // A feature waits since a release with no usual time to the next.

@@ -93,6 +93,8 @@ impl Clock {
             format!("{}, {date}", self.lang.today())
         } else if d.date() == (&self.today - 1.day()).date() {
             format!("{}, {date}", self.lang.yesterday())
+        } else if d.year() != self.today.year() {
+            format!("{date} {}", d.year())
         } else {
             date
         }

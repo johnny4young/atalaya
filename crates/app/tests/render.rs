@@ -23,6 +23,21 @@ fn main() {
     s.point("huerto: Sin avisos");
     s.capture("34-no-warnings-explained");
 
+    s.point("islote: 5 Issues");
+    assert!(s.shows("5 issues abiertos"));
+    s.simulate(2);
+    s.settle();
+    assert!(s.shows("4 issues abiertos"), "an explanation follows its cell");
+    s.simulate(7);
+    s.settle();
+
+    s.click("Todos: brujula #63 Measure search: Conflicto con main");
+    s.load();
+    assert!(s.shows("Copiar enlace"), "also from the totals");
+    s.press("escape");
+    s.press("escape");
+    s.settle();
+
     s.click("almacen: 2 CI falló");
     s.settle();
     assert!(s.is_on("almacen: 3 PRs"), "several PRs open their list");

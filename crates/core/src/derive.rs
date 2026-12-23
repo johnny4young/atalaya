@@ -19,7 +19,8 @@ impl Repo {
             last_commit: None,
             ready: vec![],
             alerts_on: true,
-            alerts_hidden: false,
+            alerts_hidden: true,
+            unread: true,
             alerts: vec![],
             batches: vec![],
             items: vec![],
@@ -41,6 +42,12 @@ impl Repo {
             let kind = i.title.split([':', '(', '!']).next().unwrap_or_default();
             i.kind == Kind::Commit && i.touched > released && matches!(kind, "feat" | "fix")
         };
+        let usual = self.usual_days().unwrap_or(0);
+        now - released >= usual * DAY && self.items.iter().any(worth)
+    }
+
+    /// Days that usually go by between releases, when there are enough of them to tell.
+    pub fn usual_days(&self) -> Option<i64> {
         let mut days: Vec<i64> = self
             .items
             .iter()
@@ -51,8 +58,7 @@ impl Repo {
         days.dedup();
         let mut gaps: Vec<i64> = days.windows(2).map(|d| d[1] - d[0]).collect();
         gaps.sort();
-        let usual = if gaps.len() > 1 { gaps[gaps.len() / 2] } else { 0 };
-        now - released >= usual * DAY && self.items.iter().any(worth)
+        (gaps.len() > 1).then(|| gaps[gaps.len() / 2])
     }
 
     fn batches_of_issues(&self) -> Vec<Batch> {

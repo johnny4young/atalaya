@@ -16,6 +16,7 @@
      "last_commit": 1797975978,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [
       {
        "package": "yaml-lite",
@@ -1020,6 +1021,7 @@
       "62"
      ],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -1335,6 +1337,7 @@
      "last_commit": 1797975978,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -1819,6 +1822,7 @@
       "36"
      ],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2009,6 +2013,7 @@
      "last_commit": 1797835578,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2169,6 +2174,7 @@
      "last_commit": 1797972378,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2224,6 +2230,7 @@
      "last_commit": 1797968778,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2416,6 +2423,7 @@
      "last_commit": 1797972378,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [
       {
        "package": "dom-tools",
@@ -2540,6 +2548,7 @@
      "last_commit": 1797943578,
      "ready": [],
      "alerts_on": false,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2562,6 +2571,7 @@
      "last_commit": 1797975978,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2603,6 +2613,7 @@
      "last_commit": 1797975978,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [
@@ -2787,6 +2798,7 @@
      "last_commit": 1797975978,
      "ready": [],
      "alerts_on": true,
+     "alerts_hidden": false,
      "alerts": [],
      "batches": [],
      "items": [

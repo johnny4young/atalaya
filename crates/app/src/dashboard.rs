@@ -1049,7 +1049,7 @@ impl Dashboard {
         div().absolute().top_0().bottom_0().flex().items_center().children(row.chips.iter().map(
             |chip| {
                 let icon = chip.mark.value.0;
-                let one = row.repo.clone().zip(chip.one.clone());
+                let one = chip.one.clone();
                 let prs = Selected { repo: row.repo.clone(), view: View::Column(Column::Prs) };
                 let dashboard = cx.entity().downgrade();
                 let repo = row.repo.clone();
@@ -1067,7 +1067,8 @@ impl Dashboard {
                     .child(roll(&chip.count).text_size(px(13.)).text_color(p.mid))
                     .tooltip_show_delay(HELP_AFTER)
                     .tooltip(move |window, cx| {
-                        help_card(&dashboard, window, cx, |d| {
+                        let repo = repo.clone();
+                        help_card(&dashboard, window, cx, move |d| {
                             let space = &d.snapshot.spaces[d.space];
                             help::state(space, repo.as_deref(), icon, &d.clock)
                         })
@@ -1092,7 +1093,8 @@ impl Dashboard {
         let dashboard = cx.entity().downgrade();
         let repo = row.repo.clone();
         cell.tooltip_show_delay(HELP_AFTER).tooltip(move |window, cx| {
-            help_card(&dashboard, window, cx, |d| {
+            let repo = repo.clone();
+            help_card(&dashboard, window, cx, move |d| {
                 let space = &d.snapshot.spaces[d.space];
                 help::cell(space, repo.as_deref(), view, d.since, &d.clock)
             })
@@ -1120,18 +1122,26 @@ impl Dashboard {
     }
 }
 
+/// Said again on every frame, so it never tells another number than the cell under it.
 fn help_card(
     dashboard: &WeakEntity<Dashboard>,
     window: &mut Window,
     cx: &mut App,
-    say: impl Fn(&Dashboard) -> Option<Help>,
+    say: impl Fn(&Dashboard) -> Option<Help> + 'static,
 ) -> AnyView {
-    let said = dashboard.upgrade().and_then(|d| Some((say(d.read(cx))?, d.read(cx).palette)));
-    let Some((help, p)) = said else { return Tooltip::new("").build(window, cx) };
-    let (card, line) = (p.card, p.line);
-    Tooltip::element(move |_, _| help.draw(p))
-        .bg(card)
-        .border_color(line)
+    let Some(d) = dashboard.upgrade() else { return Tooltip::new("").build(window, cx) };
+    let p = d.read(cx).palette;
+    let dashboard = dashboard.clone();
+    let card = move |_: &mut Window, cx: &mut App| {
+        let help = dashboard.upgrade().and_then(|d| say(d.read(cx)));
+        div().children(help.map(|help| {
+            let title = help.title.clone();
+            help.draw(p).id("help").role(Role::Tooltip).aria_label(title).test_support()
+        }))
+    };
+    Tooltip::element(card)
+        .bg(p.card)
+        .border_color(p.line)
         .rounded(px(12.))
         .px(px(14.))
         .py(px(10.))

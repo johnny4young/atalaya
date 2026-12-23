@@ -317,6 +317,7 @@ impl Reader<'_> {
         repo.release = Some(release.clone()).filter(|r| !r.is_empty());
         repo.released_at = released;
         (mark.head, mark.release, mark.whole) = (head, release, true);
+        repo.unread = false;
         let mut counted = Ok(());
         if new_head || new_release {
             match self.ahead(repo, text(pulse, "/defaultBranchRef/name")) {

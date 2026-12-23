@@ -3,7 +3,7 @@ use crate::{
     icons::Icon,
     palette::Tone,
 };
-use atalaya_core::{Clock, Column, Delta, Item, Level, Period, Repo, Sort, Space, View};
+use atalaya_core::{Clock, Column, Delta, Level, Period, Repo, Sort, Space, View};
 use gpui_kit::{FontWeight, SharedString};
 
 /// A dot between two reasons, with the gap at each side.
@@ -47,8 +47,8 @@ pub struct Chip {
     pub mark: Live<Mark>,
     pub count: Live<SharedString>,
     pub label: SharedString,
-    /// The only PR of the group, to open it straight away.
-    pub one: Option<String>,
+    /// The repo and the number of the only PR of the group, to open it straight away.
+    pub one: Option<(String, String)>,
 }
 
 /// Everything that needs a look, as many in full as there is room for.
@@ -256,26 +256,25 @@ fn chips_width(row: &Row, measure: &dyn Fn(&str, f32, FontWeight) -> f32) -> f32
     row.chips.iter().map(one).sum()
 }
 
-fn chips<'a>(
-    input: &Input,
-    before: Option<&Row>,
-    prs: impl Iterator<Item = &'a Item>,
-) -> Vec<Chip> {
-    let prs: Vec<_> = prs.map(|pr| (Icon::of(pr), pr)).collect();
+/// With all the repos together, a number alone does not say of which one.
+fn chips(input: &Input, before: Option<&Row>, repos: &[Repo], all: bool) -> Vec<Chip> {
+    let prs = repos.iter().flat_map(|r| r.open_prs().map(move |pr| (Icon::of(pr), pr, r)));
+    let prs: Vec<_> = prs.collect();
     let group = |icon: Icon| {
         let of: Vec<_> = prs.iter().filter(|p| p.0.0 == icon).collect();
-        let ((_, tone), first) = **of.first()?;
+        let ((_, tone), first, repo) = **of.first()?;
         let was = before.and_then(|r| r.chips.iter().find(|c| c.mark.value.0 == icon));
         let count = of.len().to_string();
         let state = input.clock.lang.state(first);
         Some(Chip {
             mark: Live::new((icon, tone), was.map(|w| &w.mark), input.refresh, true),
             label: match of.len() {
+                1 if all => format!("{} #{} {}: {state}", repo.name, first.id, first.title).into(),
                 1 => format!("#{} {}: {state}", first.id, first.title).into(),
                 n => format!("{n} {state}").into(),
             },
             count: Live::new(count.into(), was.map(|w| &w.count), input.refresh, true),
-            one: (of.len() == 1).then(|| first.id.clone()),
+            one: (of.len() == 1).then(|| (repo.name.clone(), first.id.clone())),
         })
     };
     STATES.into_iter().filter_map(group).collect()
@@ -313,13 +312,16 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         let n = levels.iter().filter(|l| **l == level).count();
         (n > 0).then(|| format!("{n} {text}"))
     };
-    let parts: Vec<_> = [say(Level::Bad, lang.failing()), say(Level::Attention, lang.to_check())]
-        .into_iter()
-        .flatten()
-        .collect();
+    let unread = repos.iter().filter(|r| r.unread).count();
+    let unread = (unread > 0).then(|| format!("{unread} {}", lang.not_read().to_lowercase()));
+    let parts: Vec<_> =
+        [say(Level::Bad, lang.failing()), say(Level::Attention, lang.to_check()), unread]
+            .into_iter()
+            .flatten()
+            .collect();
     let reason = if parts.is_empty() { lang.no_warnings().into() } else { parts.join(" · ") };
     let reasons = vec![(reason, Tone::Ink)];
-    let chips = chips(input, before, repos.iter().flat_map(Repo::open_prs));
+    let chips = chips(input, before, repos, true);
     Row {
         repo: None,
         name: lang.all().into(),
@@ -351,6 +353,9 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
             ((Icon::Running, Tone::Running), tone, clock.lang.ci_running())
         }
         Level::Attention => ((Icon::Attention, Tone::Attention), Tone::Attention, ""),
+        Level::Good if repo.unread => {
+            ((Icon::Cancelled, Tone::Muted), Tone::Ink, clock.lang.not_read())
+        }
         Level::Good => ((Icon::Ok, Tone::Ok), Tone::Ink, clock.lang.no_warnings()),
     };
     let tone_of = |level| if level == Level::Bad { Tone::Bad } else { Tone::Attention };
@@ -371,7 +376,7 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
             let known = column != Column::Unreleased || repo.release.is_some();
             (repo.count(column, period), repo.delta(column, period), known)
         }),
-        chips: chips(input, before, repo.open_prs()),
+        chips: chips(input, before, std::slice::from_ref(repo), false),
         release: repo.release.clone().unwrap_or_default().into(),
         release_tone: if repo.release_pending { Tone::Attention } else { Tone::Muted },
         last_commit: repo.last_commit.map(|t| clock.age(t)).unwrap_or_default().into(),
