@@ -1,3 +1,6 @@
+// Without this Windows opens a terminal behind the window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use anyhow::{Context as _, Result};
 use atalaya::{Assets, Dashboard, Library};
 use atalaya_core::{Lang, Snapshot};
@@ -25,6 +28,10 @@ fn main() -> Result<()> {
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--demo" => demo = true,
+            "--version" => {
+                println!("Atalaya {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             _ => path = Some(arg),
         }
     }
@@ -65,6 +72,7 @@ fn main() -> Result<()> {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(20.), px(21.))),
             }),
+            app_id: Some("io.github.johnny4young.atalaya".into()),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {

@@ -1,0 +1,185 @@
+# A tag `v<version>`, equal to the version in Cargo.toml, publishes a release.
+# A pull request that touches the packages only builds and tries them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/bundle.sh
+      - scripts/package.sh
+      - scripts/linux-libraries.sh
+      - packaging/**
+      - assets/**
+      - about.toml
+      - crates/app/build.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST: "1.100.1"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu there is: its libraries decide which systems can run it.
+          - { name: linux-x86_64, runner: ubuntu-22.04 }
+          - { name: linux-arm64, runner: ubuntu-22.04-arm }
+          - { name: macos, runner: macos-15 }
+          - { name: windows-x86_64, runner: windows-2022 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version
+        if: github.ref_type == 'tag'
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
+          [ "$RUNNER_OS" != macOS ] || rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-about@0.9.3
+      - name: What GPUI needs
+        if: runner.os == 'Linux'
+        run: scripts/linux-libraries.sh
+
+      # Without a certificate the app is still built, and macOS asks before opening it.
+      - name: Certificate
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_CODE_SIGN_IDENTITY }}
+          KEY: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.MACOS_NOTARY_KEY_ISSUER_ID }}
+        run: |
+          [ -n "$CERTIFICATE" ] || { echo "::warning::No certificate: the app goes out unsigned"; exit 0; }
+          for name in PASSWORD IDENTITY KEY KEY_ID ISSUER; do
+            [ -n "${!name}" ] || { echo "::error::The certificate is there but $name is not"; exit 1; }
+          done
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          lock="$(openssl rand -hex 16)"
+          base64 --decode <<< "$CERTIFICATE" > "$RUNNER_TEMP/sign.p12"
+          base64 --decode <<< "$KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$lock" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$lock" "$keychain"
+          security import "$RUNNER_TEMP/sign.p12" -P "$PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$lock" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" "$(security default-keychain -d user | tr -d ' "')"
+          rm "$RUNNER_TEMP/sign.p12"
+          {
+            echo "SIGN_IDENTITY=$IDENTITY"
+            echo "NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "NOTARY_KEY_ID=$KEY_ID"
+            echo "NOTARY_ISSUER=$ISSUER"
+          } >> "$GITHUB_ENV"
+      - name: Package
+        run: scripts/package.sh
+      - name: Forget the certificate
+        if: always() && runner.os == 'macOS'
+        run: |
+          rm -f "$RUNNER_TEMP/notary.p8"
+          security delete-keychain "$RUNNER_TEMP/sign.keychain-db" 2> /dev/null || true
+
+      # Installed as a person would, then opened over the invented board.
+      - name: Try it on macOS
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -mountpoint "$RUNNER_TEMP/disk" dist/release/*.dmg
+          app="$RUNNER_TEMP/disk/Atalaya.app"
+          codesign --verify --strict "$app"
+          lipo "$app/Contents/MacOS/atalaya" -verify_arch arm64 x86_64
+          "$app/Contents/MacOS/atalaya" --version
+      - name: Try it on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends ./dist/release/*.deb mesa-vulkan-drivers xvfb imagemagick x11-utils
+          atalaya --version
+          mkdir -p dist/look
+          xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+            atalaya fixtures/board.json & app=$!
+            sleep 15
+            xwininfo -root -tree | grep Atalaya
+            import -window root "dist/look/window.png"
+            kill $app'
+      - name: Try it on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist/release/*-setup.exe
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Atalaya\Atalaya.exe"
+          & $exe --version | Out-Host
+          $app = Start-Process $exe -ArgumentList "$pwd\fixtures\board.json" -PassThru
+          Start-Sleep 15
+          $app.Refresh()
+          if ($app.HasExited -or $app.MainWindowTitle -ne 'Atalaya') { throw "no window: '$($app.MainWindowTitle)'" }
+          New-Item -ItemType Directory -Force dist/look | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$pwd\dist\look\window.png")
+          $app.Kill()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os != 'macOS'
+        with:
+          name: look-${{ matrix.name }}
+          path: dist/look
+          if-no-files-found: warn
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: release
+      - name: Publish
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [ "$(find . -type f | wc -l)" -eq 7 ] || { ls -l; echo "::error::A package is missing"; exit 1; }
+          sha256sum -- * > SHA256SUMS
+          kind=()
+          case "$GITHUB_REF_NAME" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Atalaya ${GITHUB_REF_NAME#v}" --generate-notes "${kind[@]}" -- *
