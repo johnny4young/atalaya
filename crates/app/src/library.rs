@@ -91,6 +91,8 @@ impl Pictures {
     }
 }
 
+/// The longest texture every GPU takes. It also bounds what reducing a picture needs.
+const LONGEST_SIDE: u32 = 16_384;
 /// Enough for 50 megapixels.
 const MOST_MEMORY: u64 = 200 * 1024 * 1024;
 
@@ -103,7 +105,10 @@ pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Pictu
     // A small file can claim to be a huge picture, and in memory every pixel takes four bytes.
     let (width, height) = open()?.into_dimensions()?;
     let memory = u64::from(width) * u64::from(height) * 4;
-    anyhow::ensure!(memory <= MOST_MEMORY, "{width} x {height} is too large");
+    anyhow::ensure!(
+        width.max(height) <= LONGEST_SIDE && memory <= MOST_MEMORY,
+        "{width} x {height} is too large"
+    );
     let mut reader = open()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(2 * MOST_MEMORY);
@@ -126,7 +131,7 @@ pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Pictu
 
 #[cfg(test)]
 mod tests {
-    use super::{Library, decode};
+    use super::{LONGEST_SIDE, Library, decode};
 
     #[test]
     fn a_picture_that_claims_to_be_huge_is_not_decoded() {
@@ -140,9 +145,11 @@ mod tests {
         };
         save("fine", 300, 200);
         save("huge", 8_000, 8_000);
+        save("long", LONGEST_SIDE + 1, 1);
         assert!(decode(&library, "fine", false).is_ok());
         assert!(decode(&library, "huge", false).is_err());
         assert!(decode(&library, "huge", true).is_err());
+        assert!(decode(&library, "long", false).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
