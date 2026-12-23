@@ -91,7 +91,6 @@ impl Pictures {
     }
 }
 
-const LONGEST_SIDE: u32 = 20_000;
 /// Enough for 50 megapixels.
 const MOST_MEMORY: u64 = 200 * 1024 * 1024;
 
@@ -100,11 +99,14 @@ pub static DECODING: Semaphore = Semaphore::new(3);
 
 /// Decodes a stored picture, reduced to reading size unless `full`.
 pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Picture> {
-    let mut reader = image::ImageReader::open(library.picture(file))?.with_guessed_format()?;
-    // A small file can claim to be a huge picture.
+    let open = || image::ImageReader::open(library.picture(file))?.with_guessed_format();
+    // A small file can claim to be a huge picture, and in memory every pixel takes four bytes.
+    let (width, height) = open()?.into_dimensions()?;
+    let memory = u64::from(width) * u64::from(height) * 4;
+    anyhow::ensure!(memory <= MOST_MEMORY, "{width} x {height} is too large");
+    let mut reader = open()?;
     let mut limits = image::Limits::default();
-    (limits.max_image_width, limits.max_image_height) = (Some(LONGEST_SIDE), Some(LONGEST_SIDE));
-    limits.max_alloc = Some(MOST_MEMORY);
+    limits.max_alloc = Some(2 * MOST_MEMORY);
     reader.limits(limits);
     let picture = reader.decode()?;
     let size = (picture.width(), picture.height());
@@ -124,7 +126,7 @@ pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Pictu
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_SIDE, Library, decode};
+    use super::{Library, decode};
 
     #[test]
     fn a_picture_that_claims_to_be_huge_is_not_decoded() {
@@ -137,11 +139,10 @@ mod tests {
             picture.save_with_format(file, image::ImageFormat::Png).unwrap();
         };
         save("fine", 300, 200);
-        save("long", LONGEST_SIDE + 1, 1);
-        save("heavy", 15_000, 15_000);
+        save("huge", 8_000, 8_000);
         assert!(decode(&library, "fine", false).is_ok());
-        assert!(decode(&library, "long", false).is_err());
-        assert!(decode(&library, "heavy", false).is_err());
+        assert!(decode(&library, "huge", false).is_err());
+        assert!(decode(&library, "huge", true).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }
