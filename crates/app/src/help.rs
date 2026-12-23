@@ -30,17 +30,24 @@ struct Teller<'a> {
     clock: &'a Clock,
 }
 
-pub fn cell(space: &Space, repo: Option<&str>, view: View, since: Since, clock: &Clock) -> Help {
-    let teller = Teller::new(space, repo, since, clock);
-    match view {
+/// None when the repo has just left the board.
+pub fn cell(
+    space: &Space,
+    repo: Option<&str>,
+    view: View,
+    since: Since,
+    clock: &Clock,
+) -> Option<Help> {
+    let teller = Teller::new(space, repo, since, clock)?;
+    Some(match view {
         View::Column(column) => teller.column(column),
         _ => teller.status(),
-    }
+    })
 }
 
 /// The PRs behind one icon of a row.
-pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Help {
-    Teller::new(space, repo, Since::default(), clock).state(icon)
+pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Option<Help> {
+    Some(Teller::new(space, repo, Since::default(), clock)?.state(icon))
 }
 
 fn quiet(text: String) -> Note {
@@ -52,9 +59,11 @@ fn plain(text: String) -> Note {
 }
 
 impl<'a> Teller<'a> {
-    fn new(space: &'a Space, repo: Option<&str>, since: Since, clock: &'a Clock) -> Self {
+    fn new(space: &'a Space, repo: Option<&str>, since: Since, clock: &'a Clock) -> Option<Self> {
         let own = space.own().iter().filter(|r| repo.is_none_or(|name| r.name == name));
-        Self { repos: own.collect(), all: repo.is_none(), since, clock }
+        let repos: Vec<_> = own.collect();
+        let all = repo.is_none();
+        (all || !repos.is_empty()).then_some(Self { repos, all, since, clock })
     }
 
     fn list(&self, names: Vec<String>) -> String {
@@ -322,7 +331,8 @@ mod tests {
         (board, clock)
     }
 
-    fn say(help: Help) -> Vec<String> {
+    fn say(help: Option<Help>) -> Vec<String> {
+        let help = help.unwrap();
         [help.title].into_iter().chain(help.notes.into_iter().map(|n| n.text)).collect()
     }
 
@@ -373,6 +383,16 @@ mod tests {
         let blind = of(Some("jardin"));
         assert_eq!(blind[1..], [checked, "Security alerts are off: not checked"]);
         assert_eq!(of(None).last().unwrap(), "Security alerts are off: jardin");
+    }
+
+    #[test]
+    fn a_repo_that_left_the_board_has_nothing_to_say() {
+        let (board, clock) = board(Lang::En);
+        let space = &board.spaces[0];
+        for view in [View::Status, View::Column(Column::Unreleased)] {
+            assert_eq!(cell(space, Some("gone"), view, Since::Today, &clock), None);
+        }
+        assert_eq!(state(space, Some("gone"), Icon::Bad, &clock), None);
     }
 
     #[test]
