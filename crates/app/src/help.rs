@@ -4,7 +4,7 @@ use crate::{
     icons::Icon,
     palette::{Palette, Tone},
 };
-use atalaya_core::{Clock, Column, Item, Level, Repo, Since, Space, View};
+use atalaya_core::{Ci, Clock, Column, Item, Level, Repo, Since, Sort, Space, View};
 use gpui_kit::{prelude::*, *};
 
 /// Names written in a line before the rest is only counted.
@@ -45,9 +45,97 @@ pub fn cell(
     })
 }
 
+/// What a column counts and the rules behind its colours.
+pub fn title(sort: Sort, since: Since, clock: &Clock) -> Help {
+    let lang = clock.lang;
+    let sign = |icon, tone, text: &str| marked(icon, tone, text.into());
+    let when = when(since, clock);
+    let moves = |closes| quiet(format!("{when}: {}", lang.moves(closes)));
+    let say = |text: &str| plain(text.into());
+    let warn = |text: &str| sign(Icon::Attention, Tone::Attention, text);
+    let (title, notes) = match sort {
+        Sort::Name => (lang.project(), vec![say(lang.about_project())]),
+        Sort::Status => {
+            let notes = vec![
+                say(lang.about_status()),
+                sign(Icon::Bad, Tone::Bad, lang.status_bad()),
+                warn(lang.status_attention()),
+                sign(Icon::Running, Tone::Running, lang.ci_running()),
+                sign(Icon::Ok, Tone::Ok, lang.status_good()),
+                sign(Icon::Cancelled, Tone::Muted, lang.not_read()),
+            ];
+            (lang.status(), notes)
+        }
+        Sort::LastCommit => (
+            lang.last_commit(),
+            vec![say(lang.about_last_commit()), warn(lang.asleep_is_warning())],
+        ),
+        Sort::Column(column) => {
+            let notes = match column {
+                Column::Prs => {
+                    let mut notes = vec![
+                        say(lang.about_prs()),
+                        moves(true),
+                        quiet(lang.closed_has_merged().into()),
+                    ];
+                    // In the order of `frame::STATES`.
+                    notes.extend(
+                        [
+                            (Some(Ci::Failure), false),
+                            (Some(Ci::Pending), false),
+                            (None, true),
+                            (Some(Ci::Cancelled), false),
+                            (None, false),
+                            (Some(Ci::Success), false),
+                        ]
+                        .map(|(ci, conflict)| {
+                            let (icon, tone) = Icon::of_pr(ci, conflict);
+                            let text = match (ci, conflict) {
+                                (None, false) => lang.no_checks(),
+                                _ => lang.standing_of(ci, conflict),
+                            };
+                            sign(icon, tone, text)
+                        }),
+                    );
+                    notes
+                }
+                Column::Issues => {
+                    vec![say(lang.about_issues()), moves(true), warn(lang.old_is_warning())]
+                }
+                Column::Bugs => {
+                    vec![say(lang.about_bugs()), moves(true), say(lang.also_in_issues())]
+                }
+                Column::Commits => vec![say(lang.about_commits()), quiet(when)],
+                Column::Merged => {
+                    vec![say(lang.about_merged()), quiet(when), say(lang.also_closed())]
+                }
+                Column::Unreleased => vec![
+                    say(lang.about_unreleased()),
+                    moves(false),
+                    warn(lang.amber_release()),
+                    quiet(lang.dash_release().into()),
+                ],
+            };
+            (lang.column(column), notes)
+        }
+    };
+    Help { title: title.into(), notes }
+}
+
 /// The PRs behind one icon of a row.
 pub fn state(space: &Space, repo: Option<&str>, icon: Icon, clock: &Clock) -> Option<Help> {
     Some(Teller::new(space, repo, Since::default(), clock)?.state(icon))
+}
+
+fn when(since: Since, clock: &Clock) -> String {
+    match since {
+        Since::Day => clock.lang.last_24_hours().into(),
+        since => clock.named(since),
+    }
+}
+
+fn marked(icon: Icon, tone: Tone, text: String) -> Note {
+    Note { mark: Some((icon, tone)), text, quiet: false }
 }
 
 fn quiet(text: String) -> Note {
@@ -193,10 +281,7 @@ impl<'a> Teller<'a> {
         let count = sum(&|r| r.count(column, period));
         let opened = sum(&|r| r.delta(column, period).opened);
         let closed = sum(&|r| r.delta(column, period).closed);
-        let when = match self.since {
-            Since::Day => lang.last_24_hours().into(),
-            since => self.clock.named(since),
-        };
+        let when = when(self.since, self.clock);
         let some = |n: usize, text: String| (n > 0).then_some(text);
         let moved = |parts: Vec<Option<String>>| {
             let parts: Vec<_> = parts.into_iter().flatten().collect();
@@ -334,7 +419,7 @@ impl Help {
 
 #[cfg(test)]
 mod tests {
-    use super::{Help, Since, View, cell, state};
+    use super::{Help, Since, Sort, View, cell, state, title};
     use crate::icons::Icon;
     use atalaya_core::{Clock, Column, Item, Kind, Lang, Repo, Snapshot};
 
@@ -397,6 +482,21 @@ mod tests {
         let blind = of(Some("jardin"));
         assert_eq!(blind[1..], [checked, "Security alerts are off: not checked"]);
         assert_eq!(of(None).last().unwrap(), "Security alerts are off: jardin");
+    }
+
+    #[test]
+    fn every_column_says_what_it_counts() {
+        let (_, clock) = board(Lang::En);
+        let mut sorts = vec![Sort::Name, Sort::Status, Sort::LastCommit];
+        sorts.extend(Column::ALL.map(Sort::Column));
+        for sort in sorts {
+            let said = say(Some(title(sort, Since::ThisWeek, &clock)));
+            assert!(said.len() > 1 && said.iter().all(|s| !s.is_empty()), "{sort:?}: {said:?}");
+        }
+        let issues = say(Some(title(Sort::Column(Column::Issues), Since::ThisWeek, &clock)));
+        assert_eq!(issues[2], "This week: + new, − closed");
+        let status = say(Some(title(Sort::Status, Since::ThisWeek, &clock)));
+        assert!(status.contains(&"Not read yet".into()), "{status:?}");
     }
 
     #[test]
