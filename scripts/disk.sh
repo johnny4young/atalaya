@@ -11,6 +11,7 @@ disk="$(mktemp -d)"
 trap 'rm -rf "$disk"' EXIT
 cp -R "$app" "$disk/"
 ln -s /Applications "$disk/Applications"
+mkdir -p dist/release
 dmg="dist/release/Atalaya-$version-macos.dmg"
 hdiutil create -quiet -ov -volname Atalaya -srcfolder "$disk" -format UDZO "$dmg"
 if [ -n "${SIGN_IDENTITY:-}" ]; then
