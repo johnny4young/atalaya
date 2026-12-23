@@ -29,6 +29,13 @@ pub struct Repo {
     pub last_commit: Option<i64>,
     pub ready: Vec<String>,
     pub alerts_on: bool,
+    /// Without permission GitHub answers that there are none. A board that does not say it was
+    /// kept before this was asked.
+    #[serde(default = "yes")]
+    pub alerts_hidden: bool,
+    /// Chosen but still not read, so having nothing says nothing.
+    #[serde(default)]
+    pub unread: bool,
     pub alerts: Vec<Alert>,
     pub batches: Vec<Batch>,
     pub items: Vec<Item>,
@@ -237,6 +244,10 @@ impl std::ops::Add for Delta {
     fn add(self, o: Delta) -> Delta {
         Delta { opened: self.opened + o.opened, closed: self.closed + o.closed }
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Repo {

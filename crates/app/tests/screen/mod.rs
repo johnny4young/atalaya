@@ -100,6 +100,16 @@ impl Screen {
         self.after(1);
     }
 
+    /// Rests the pointer on an element until its explanation shows.
+    pub fn point(&mut self, label: &str) {
+        let position = self.with(|window, _| window.find_by_label(label).bounds().center());
+        let to = MouseMoveEvent { position, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
+        self.after(1);
+        self.after(600);
+        self.settle();
+    }
+
     /// Clicks a point, for text that has no label of its own.
     pub fn click_at(&mut self, x: f32, y: f32) {
         let position = point(px(x), px(y));
@@ -215,6 +225,13 @@ impl Screen {
 
     pub fn shows(&mut self, label: &str) -> bool {
         self.with(|window, _| window.try_find_by_label(label).is_some())
+    }
+
+    /// The card over a column title, which is named after it.
+    pub fn explains(&mut self, title: &str) -> bool {
+        self.with(|window, _| {
+            window.find_all_by_role(Role::Tooltip).iter().any(|e| e.label() == Some(title))
+        })
     }
 
     pub fn simulate(&mut self, step: usize) {
