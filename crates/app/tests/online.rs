@@ -83,7 +83,7 @@ impl Fake {
                 "state": world.ci, "contexts": {"checkRunCountsByState": [{"state": world.ci, "count": 1}], "statusContextCountsByState": []}}})
             };
             answer[format!("r{n}")] = json!({
-                "defaultBranchRef": null, "latestRelease": null, "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
+                "defaultBranchRef": null, "latestRelease": null, "viewerPermission": "ADMIN", "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
                 "lastIssue": {"nodes": []}, "issues": {"totalCount": 0},
                 "lastPull": {"nodes": if with_pr { vec![json!({"updatedAt": iso(self.start + world.changed)})] } else { vec![] }},
                 "pullRequests": {"totalCount": if with_pr { world.open.len() } else { 0 }, "nodes": if with_pr { world.open.iter().map(open).collect() } else { vec![] }},

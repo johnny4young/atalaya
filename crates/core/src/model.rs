@@ -29,6 +29,9 @@ pub struct Repo {
     pub last_commit: Option<i64>,
     pub ready: Vec<String>,
     pub alerts_on: bool,
+    /// Without permission GitHub answers that there are none.
+    #[serde(default)]
+    pub alerts_hidden: bool,
     pub alerts: Vec<Alert>,
     pub batches: Vec<Batch>,
     pub items: Vec<Item>,

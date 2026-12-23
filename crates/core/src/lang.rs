@@ -103,6 +103,8 @@ words! {
     no_old_issues: "no issues over 30 days", "sin issues de +30 días";
     no_alerts: "no security alerts", "sin alertas de seguridad";
     security_off: "Security alerts are off", "Alertas de seguridad apagadas";
+    alerts_hidden: "No permission to see security alerts",
+        "Sin permiso para ver alertas de seguridad";
     not_checked: "not checked", "no se revisan";
     no_changes: "no changes", "sin cambios";
     also_in_issues: "Also counted in Issues", "También cuentan en Issues";

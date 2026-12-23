@@ -228,14 +228,20 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let off: Vec<_> = repos.iter().map(|&r| &space.repos[r]).filter(|r| !r.alerts_on).collect();
-        if !off.is_empty() && (open || total == 0) {
-            let names: Vec<_> = off.iter().map(|r| r.name.as_str()).collect();
-            self.out.push(Line::Note(if self.all {
-                format!("{}: {}", lang.alerts_off(), names.join(", "))
-            } else {
-                lang.alerts_off().into()
-            }));
+        let named = |unread: fn(&Repo) -> bool| -> Vec<&str> {
+            let of = repos.iter().map(|&r| &space.repos[r]).filter(|r| unread(r));
+            of.map(|r| r.name.as_str()).collect()
+        };
+        let off = named(|r| !r.alerts_on && !r.alerts_hidden);
+        let hidden = named(|r| r.alerts_hidden);
+        for (names, what) in [(off, lang.alerts_off()), (hidden, lang.alerts_hidden())] {
+            if !names.is_empty() && (open || total == 0) {
+                self.out.push(Line::Note(if self.all {
+                    format!("{what}: {}", names.join(", "))
+                } else {
+                    what.into()
+                }));
+            }
         }
     }
 

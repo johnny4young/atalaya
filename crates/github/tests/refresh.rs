@@ -78,7 +78,7 @@ fn pulse(head: &str, pulls: i64, open: Vec<Value>) -> Value {
             "latestRelease": {"tagName": "v1", "publishedAt": iso(NOW - 50_000)},
             "lastIssue": {"nodes": []}, "issues": {"totalCount": 0},
             "lastPull": {"nodes": [{"updatedAt": iso(pulls)}]},
-            "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
+            "viewerPermission": "ADMIN", "hasVulnerabilityAlertsEnabled": true, "vulnerabilityAlerts": {"nodes": []},
             "pullRequests": {"totalCount": open.len(), "nodes": open},
         },
     })
@@ -162,6 +162,26 @@ fn ci_changes_without_reading_the_pr_again() {
     assert_eq!(fake.asked().len(), 1);
     assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Cancelled));
     assert!(saved.board.spaces[0].repos[0].ready.is_empty());
+}
+
+#[test]
+fn alerts_that_may_not_be_seen_are_not_none() {
+    let hidden = |field: &str, value: Value| {
+        let (fake, mut saved) = first();
+        let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+        answer["r0"][field] = value;
+        let fake = fake.says("rateLimit", answer);
+        refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        saved.board.spaces[0].repos[0].alerts_hidden
+    };
+    assert!(!hidden("viewerPermission", json!("WRITE")));
+    assert!(hidden("viewerPermission", json!("READ")));
+    assert!(hidden("viewerPermission", Value::Null));
+    assert!(hidden("vulnerabilityAlerts", Value::Null));
+    assert!(hidden("hasVulnerabilityAlertsEnabled", Value::Null));
+    let seen = json!({"nodes": [{"securityAdvisory": {"summary": "x"}, "securityVulnerability":
+        {"severity": "HIGH", "package": {"name": "p"}, "firstPatchedVersion": null}}]});
+    assert!(!hidden("vulnerabilityAlerts", seen));
 }
 
 #[test]

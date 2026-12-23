@@ -117,14 +117,18 @@ impl<'a> Teller<'a> {
             }
         }
         // A green sign must not pass for a check that nobody makes.
-        let off: Vec<_> = self.repos.iter().filter(|r| !r.alerts_on).collect();
-        if !off.is_empty() {
-            let who = match self.all {
-                true => self.list(off.iter().map(|r| r.name.clone()).collect()),
-                false => lang.not_checked().into(),
-            };
-            let text = format!("{}: {who}", lang.security_off());
-            notes.push(Note { mark: Some((Icon::Cancelled, Tone::Muted)), text, quiet: false });
+        let named = |unread: fn(&Repo) -> bool| -> Vec<String> {
+            self.repos.iter().filter(|r| unread(r)).map(|r| r.name.clone()).collect()
+        };
+        let off = named(|r| !r.alerts_on && !r.alerts_hidden);
+        let hidden = named(|r| r.alerts_hidden);
+        for (names, what) in [(off, lang.security_off()), (hidden, lang.alerts_hidden())] {
+            if names.is_empty() {
+                continue;
+            }
+            let who = if self.all { self.list(names) } else { lang.not_checked().into() };
+            let mark = Some((Icon::Cancelled, Tone::Muted));
+            notes.push(Note { mark, text: format!("{what}: {who}"), quiet: false });
         }
         Help { title: title.into(), notes }
     }
@@ -133,7 +137,7 @@ impl<'a> Teller<'a> {
     fn checked(&self) -> String {
         let lang = self.clock.lang;
         let mut all = vec![lang.no_failing_checks(), lang.no_overlaps(), lang.no_old_issues()];
-        if self.repos[0].alerts_on {
+        if self.repos[0].alerts_on && !self.repos[0].alerts_hidden {
             all.push(lang.no_alerts());
         }
         all.join(", ")
@@ -353,9 +357,16 @@ mod tests {
 
     #[test]
     fn no_warnings_says_what_was_checked_and_what_is_open() {
-        let (board, clock) = board(Lang::En);
-        let of = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
+        let (mut board, clock) = board(Lang::En);
+        let huerto = board.spaces[0].repos.iter().position(|r| r.name == "huerto").unwrap();
+        board.spaces[0].repos[huerto].alerts_hidden = true;
         let checked = "No failing checks, no overlapping PRs, no issues over 30 days";
+        let unseen = "No permission to see security alerts: not checked";
+        let status = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
+        let reader = status(Some("huerto"));
+        assert_eq!((reader[1].as_str(), reader.last().unwrap().as_str()), (checked, unseen));
+        board.spaces[0].repos[huerto].alerts_hidden = false;
+        let of = |repo| say(cell(&board.spaces[0], repo, View::Status, Since::Today, &clock));
         let calm = of(Some("huerto"));
         assert_eq!(calm[1], format!("{checked}, no security alerts"));
         assert_eq!(calm[2..], ["9 open issues", "5 commits unreleased"]);
