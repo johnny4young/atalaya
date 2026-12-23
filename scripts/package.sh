@@ -60,7 +60,7 @@ Maintainer: johnny4young <johnny4young@users.noreply.github.com>
 Section: devel
 Priority: optional
 Homepage: https://github.com/johnny4young/atalaya
-Depends: $linked, libvulkan1
+Depends: $linked, libvulkan1, fonts-dejavu-core | fonts-noto-core | fonts-ubuntu | fonts-cantarell
 Recommends: gh, mesa-vulkan-drivers
 Description: Every GitHub repository of yours on one native board
  Open PRs with their CI, issues, bugs, commits and unreleased work of all your
