@@ -61,7 +61,7 @@ On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as
 
 On macOS, and on Windows with the installer, Atalaya finds new versions, checks that they are signed by its author and offers to install them. It sends nothing about you or your repositories. In the other packages, the header shows the new version and a click copies the command that installs it.
 
-You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, or has no session, the window guides you.
+You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, is too old or has no session, the window guides you.
 
 While the packages are not signed, the system asks before opening them the first time. On macOS, open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
 

@@ -1,14 +1,21 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
-use atalaya_github::{Fault, Gh, Source, log_in};
-use std::{os::unix::fs::PermissionsExt, sync::Mutex};
+use atalaya_github::{Fault, Gh, Source, access, first, log_in};
+use std::{path::PathBuf, process::Command, sync::Mutex};
+
+fn at(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("atalaya-{}-{name}/gh", std::process::id()))
+}
 
 fn gh(name: &str, script: &str) -> Gh {
-    let folder = std::env::temp_dir().join(format!("atalaya-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("gh");
-    std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let file = at(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // Another program writes it: a file open here would also be open in what the other tests
+    // start meanwhile, and Linux does not run a file that someone can still write.
+    let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
+    let mut writer = Command::new("sh");
+    writer.args(["-c", write, "sh"]).arg(&file).arg(script);
+    assert!(writer.status().unwrap().success());
     Gh::at(file)
 }
 
@@ -69,4 +76,71 @@ echo 'Open this URL to continue in your web browser: https://github.com/login/de
     let said = Mutex::new(vec![]);
     log_in(&gh, |code| said.lock().unwrap().push(code)).unwrap();
     assert_eq!(*said.lock().unwrap(), ["1A2B-C3D4"]);
+}
+
+#[test]
+fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
+    let gh = gh(
+        "old-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
+[ "$*" = "auth token --hostname=github.com" ]"#,
+    );
+    assert_eq!(access(&gh), Ok(()));
+    assert!(!at("old-session").with_extension("asked").exists());
+}
+
+#[test]
+fn without_a_session_only_a_gh_known_to_be_old_has_to_be_updated() {
+    for (version, old) in [
+        ("2.4.0+dfsg1 (2022-03-23 Ubuntu 2.4.0+dfsg1-2)", true),
+        ("2.47.0 (2024-04-03)", true),
+        ("2.48.0 (2024-04-17)", false),
+        ("DEV", false),
+    ] {
+        let script = format!("[ \"$1\" = --version ] && echo 'gh version {version}' || exit 1");
+        let name = format!("version-{version}").replace(['/', ' '], "-");
+        let gh = gh(&name, &script);
+        let expected = if old { Fault::Outdated(at(&name)) } else { Fault::LoggedOut };
+        assert_eq!(access(&gh), Err(expected), "{version}");
+    }
+}
+
+#[test]
+fn a_login_an_old_gh_does_not_know_asks_for_an_update() {
+    let script = |version| {
+        format!(
+            "[ \"$1\" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
+echo 'unknown flag: --skip-ssh-key' >&2; exit 1"
+        )
+    };
+    let login = |name, version| log_in(&gh(name, &script(version)), |_| {});
+    assert_eq!(login("login-old", "2.47.0"), Err(Fault::Outdated(at("login-old"))));
+    let other = Fault::Other("unknown flag: --skip-ssh-key".into());
+    assert_eq!(login("login-dev", "DEV"), Err(other));
+}
+
+#[test]
+fn an_old_gh_gives_way_to_a_newer_one_in_another_folder() {
+    let make = |name: &str, version: &str, does: &str| {
+        let version =
+            format!("[ \"$1\" = --version ] && {{ echo 'gh version {version}'; exit 0; }}");
+        gh(name, &format!("{version}\n{does}"))
+    };
+    let old = || make("way-old", "2.4.0", "exit 1");
+    let older = || make("way-older", "2.3.0", "exit 1");
+    let new = || make("way-new", "2.80.0", "exit 0");
+    let working = || make("way-working", "2.17.0", "exit 0");
+    let empty = || make("way-empty", "2.60.0", "exit 1");
+    let used = |all: Vec<Gh>| {
+        let is = |gh: &Gh, other: &str| format!("{gh:?}").contains(&format!("-{other}/"));
+        first(all.into_iter(), |gh| access(&gh).map(|_| gh))
+            .map(|gh| ["way-new", "way-working"].into_iter().find(|name| is(&gh, name)).unwrap())
+    };
+    assert_eq!(used(vec![old(), new()]), Ok("way-new"));
+    assert_eq!(used(vec![working(), new()]), Ok("way-working"), "an old one that works stays");
+    assert_eq!(used(vec![empty(), new()]), Err(Fault::LoggedOut), "nobody changes of account");
+    assert_eq!(used(vec![old(), empty()]), Err(Fault::LoggedOut), "the newer one can log in");
+    assert_eq!(used(vec![old(), older()]), Err(Fault::Outdated(at("way-old"))));
+    assert_eq!(used(vec![]), Err(Fault::NoGh));
+    assert_eq!(first([old(), new()].into_iter(), |gh| log_in(&gh, |_| {})), Ok(()));
 }

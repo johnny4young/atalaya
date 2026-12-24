@@ -8,7 +8,7 @@ mod store;
 mod sync;
 mod text;
 
-pub use gh::{Door, Fault, Gh, GhDoor, Install, Source, install, log_in};
+pub use gh::{Door, Fault, Gh, GhDoor, Install, NEEDED, Source, access, first, install, log_in};
 pub use release::{REPO, newer};
 pub use repos::{Listed, active, list};
 pub use store::{Home, Own, Pick, Settings, Store};

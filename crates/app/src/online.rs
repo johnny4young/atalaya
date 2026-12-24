@@ -14,6 +14,8 @@ use std::{
 
 const IN_VIEW: i64 = 60;
 const OUT_OF_VIEW: i64 = 5 * 60;
+/// The user may be putting in place what is missing.
+const AFTER_CLOSED: Duration = Duration::from_secs(3);
 const AFTER_TROUBLE: i64 = 20;
 const AFTER_A_LIMIT: i64 = 10 * 60;
 /// Requests kept for the user's other tools.
@@ -75,7 +77,8 @@ impl Online {
     fn failed(&mut self, fault: Fault) {
         if matches!(fault, Fault::NoGh | Fault::LoggedOut) {
             self.refused = true;
-            self.access = Access::Closed(fault);
+            let old = self.connect.old.clone().filter(|_| fault == Fault::LoggedOut);
+            self.access = Access::Closed(old.unwrap_or(fault));
         } else {
             self.home.log(&format!("{} {fault}", now()));
             self.fault = Some(fault);
@@ -286,7 +289,7 @@ impl Dashboard {
                 online.access = Access::Closed(fault);
                 // The user may be installing it or logging in from a terminal right now.
                 online.timer = cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    cx.background_executor().timer(AFTER_CLOSED).await;
                     this.update_in(cx, |this, window, cx| this.knock(window, cx)).ok();
                 });
             }
@@ -523,6 +526,7 @@ impl Dashboard {
             Err(fault) => {
                 online.failed(fault);
                 if online.refused {
+                    self.schedule(window, cx);
                     return cx.notify();
                 }
             }
@@ -539,8 +543,11 @@ impl Dashboard {
     }
 
     /// Sets when to refresh next. Nothing runs in between.
-    fn schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &mut self.online else { return };
+        if online.refused && matches!(online.access, Access::Closed(Fault::Outdated(_))) {
+            return self.await_update(window, cx);
+        }
         if online.busy.is_some() || !matches!(online.access, Access::Open(_)) {
             return;
         }
@@ -557,6 +564,28 @@ impl Dashboard {
         online.timer = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(wait)).await;
             this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
+        });
+    }
+
+    /// Waits for a newer `gh` without asking GitHub, which already turned down the session.
+    fn await_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(online) = &mut self.online else { return };
+        let door = online.door.clone();
+        online.timer = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AFTER_CLOSED).await;
+                let door = door.clone();
+                if cx.background_spawn(async move { door.updated() }).await.is_ok() {
+                    break;
+                }
+            }
+            this.update_in(cx, |this, window, cx| {
+                if let Some(online) = &mut this.online {
+                    online.connect.old = None;
+                }
+                this.knock(window, cx);
+            })
+            .ok();
         });
     }
 
