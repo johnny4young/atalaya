@@ -4,18 +4,13 @@ use anyhow::Result;
 use atalaya_core::Lang;
 use gpui_kit::*;
 
+pub(crate) use system::can_check;
+
 actions!(atalaya, [CheckForUpdates]);
 
 /// Starts the updater this package brings, before the window opens. Says whether there is one.
 pub fn start(lang: Lang, cx: &mut App) -> Result<bool> {
-    let Some(updater) = system::start(lang, cx)? else { return Ok(false) };
-    cx.on_action(|_: &CheckForUpdates, cx| cx.global::<system::Updater>().check());
-    cx.set_global(updater);
-    Ok(true)
-}
-
-pub(crate) fn can_check(cx: &App) -> bool {
-    cx.has_global::<system::Updater>()
+    system::start(lang, cx)
 }
 
 /// What installs a version from a terminal, in the packages without an updater.
@@ -56,23 +51,27 @@ mod system {
     };
     use objc2_foundation::{NSBundle, NSString, ns_string};
 
-    pub struct Updater(Retained<AnyObject>);
+    struct Updater(Retained<AnyObject>);
 
     impl Global for Updater {}
 
-    pub fn start(_: Lang, _: &App) -> Result<Option<Updater>> {
+    pub fn can_check(cx: &App) -> bool {
+        cx.has_global::<Updater>()
+    }
+
+    pub fn start(_: Lang, cx: &mut App) -> Result<bool> {
         let app = NSBundle::mainBundle();
         // Sparkle complains in a dialog when it has nothing to verify with.
         let key = app.objectForInfoDictionaryKey(ns_string!("SUPublicEDKey"));
         let key = key.and_then(|key| key.downcast::<NSString>().ok());
         if key.is_none_or(|key| key.length() == 0) {
-            return Ok(None);
+            return Ok(false);
         }
         let folder = app.privateFrameworksPath().context("no folder for Sparkle")?;
         let path = NSString::from_str(&format!("{folder}/Sparkle.framework"));
         let framework = NSBundle::bundleWithPath(&path).context("no Sparkle")?;
         // SAFETY: it is the framework this package brings, and its class has this initializer.
-        unsafe {
+        let updater = unsafe {
             ensure!(framework.load(), "Sparkle did not load");
             let class =
                 AnyClass::get(c"SPUStandardUpdaterController").context("another Sparkle")?;
@@ -84,13 +83,16 @@ mod system {
                 updaterDelegate: none,
                 userDriverDelegate: none
             ];
-            Ok(updater.map(Updater))
-        }
+            updater.context("Sparkle did not start")?
+        };
+        cx.on_action(|_: &CheckForUpdates, cx| cx.global::<Updater>().check());
+        cx.set_global(Updater(updater));
+        Ok(true)
     }
 
     impl Updater {
         /// Later, because its dialogs run their own loop and the app is busy in an action.
-        pub fn check(&self) {
+        fn check(&self) {
             // SAFETY: the action takes its sender, which may be nil.
             unsafe {
                 let _: () = msg_send![
@@ -117,10 +119,6 @@ mod system {
         sync::OnceLock,
     };
 
-    pub struct Updater(Library);
-
-    impl Global for Updater {}
-
     static LEAVE: OnceLock<mpsc::UnboundedSender<()>> = OnceLock::new();
 
     extern "C" fn can_leave() -> c_int {
@@ -137,19 +135,24 @@ mod system {
         text.encode_utf16().chain([0]).collect()
     }
 
-    pub fn start(lang: Lang, cx: &App) -> Result<Option<Updater>> {
+    /// It looks by itself, and the window has no menu to ask from.
+    pub fn can_check(_: &App) -> bool {
+        false
+    }
+
+    pub fn start(lang: Lang, cx: &mut App) -> Result<bool> {
         let program = std::env::current_exe()?;
         let path = program.with_file_name("WinSparkle.dll");
         let Ok(known) = std::fs::read_to_string(program.with_file_name("updates.txt")) else {
-            return Ok(None);
+            return Ok(false);
         };
         let mut lines = known.lines().map(str::trim).filter(|line| !line.is_empty());
-        let (Some(feed), Some(key)) = (lines.next(), lines.next()) else { return Ok(None) };
+        let (Some(feed), Some(key)) = (lines.next(), lines.next()) else { return Ok(false) };
         let (feed, key) = (CString::new(feed)?, CString::new(key)?);
         let lang = CString::new(lang.code().to_lowercase())?;
         let texts = ["johnny4young", "Atalaya", env!("CARGO_PKG_VERSION")].map(wide);
         // SAFETY: the names and types are those of winsparkle.h, and it copies every text.
-        let library = unsafe {
+        unsafe {
             let library = Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH)?;
             type Text = unsafe extern "C" fn(*const c_char);
             type Details = unsafe extern "C" fn(*const u16, *const u16, *const u16);
@@ -175,8 +178,9 @@ mod system {
                 b"win_sparkle_set_automatic_check_for_updates\0",
             )?(1);
             library.get::<unsafe extern "C" fn()>(b"win_sparkle_init\0")?();
-            library
-        };
+            // Its threads run until the process ends, so it cannot be unloaded before.
+            std::mem::forget(library);
+        }
         // The installer waits for the program to end, and asks from a thread of its own.
         let (send, mut asked) = mpsc::unbounded();
         LEAVE.set(send).ok();
@@ -186,20 +190,7 @@ mod system {
             }
         })
         .detach();
-        Ok(Some(Updater(library)))
-    }
-
-    impl Updater {
-        pub fn check(&self) {
-            // SAFETY: it takes nothing and returns at once.
-            unsafe {
-                if let Ok(check) =
-                    self.0.get::<unsafe extern "C" fn()>(b"win_sparkle_check_update_with_ui\0")
-                {
-                    check();
-                }
-            }
-        }
+        Ok(true)
     }
 }
 
@@ -207,15 +198,11 @@ mod system {
 mod system {
     use super::*;
 
-    pub struct Updater;
-
-    impl Global for Updater {}
-
-    pub fn start(_: Lang, _: &App) -> Result<Option<Updater>> {
-        Ok(None)
+    pub fn can_check(_: &App) -> bool {
+        false
     }
 
-    impl Updater {
-        pub fn check(&self) {}
+    pub fn start(_: Lang, _: &mut App) -> Result<bool> {
+        Ok(false)
     }
 }
