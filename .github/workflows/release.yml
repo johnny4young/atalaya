@@ -1,5 +1,6 @@
 # A tag `v<version>`, equal to the version in Cargo.toml, publishes a release.
-# A pull request that touches the packages only builds and tries them.
+# A pull request that touches the packages only builds and tries them. Run by hand, it also
+# signs and notarizes the app of macOS, and publishes nothing.
 name: Release
 
 on:
@@ -55,6 +56,19 @@ jobs:
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
         run: scripts/feed.sh --check
+      # Only whether each one is there: their values stay in the job that signs.
+      - name: The certificate of macOS is there
+        if: github.event_name != 'pull_request'
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          MACOS_CODE_SIGN_IDENTITY: ${{ secrets.MACOS_CODE_SIGN_IDENTITY != '' }}
+          MACOS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 != '' }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID != '' }}
+          MACOS_NOTARY_KEY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_KEY_ISSUER_ID != '' }}
+        run: |
+          missing="$(env | sed -n 's/^\(MACOS_[A-Z0-9_]*\)=false$/\1/p' | sort | tr '\n' ' ')"
+          [ -z "$missing" ] || { echo "::error::scripts/signing-secrets.sh keeps what is missing: $missing"; exit 1; }
       # With a key made here and packages with nothing inside.
       - name: What announces a version can be signed
         run: scripts/try-feed.sh
@@ -130,19 +144,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: scripts/try-update.ps1
-      # In a tag, the package of macOS comes from its own job. A tar keeps what can be run.
+      # Out of a pull request, the package of macOS comes from its own job. A tar keeps what
+      # can be run.
       - name: App to sign
-        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         run: tar --no-mac-metadata -C dist -cf dist/app.tar Atalaya.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         with:
           name: app-macos
           path: dist/app.tar
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os != 'macOS' || github.ref_type != 'tag'
+        if: runner.os != 'macOS' || github.event_name == 'pull_request'
         with:
           name: package-${{ matrix.name }}
           path: dist/release/*
@@ -203,10 +218,10 @@ jobs:
   # The certificate only exists here, on a machine that did not build the app. What the build
   # made is still signed as it comes, but it is never run.
   sign-macos:
-    if: github.ref_type == 'tag'
+    if: github.event_name != 'pull_request'
     needs: package
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -220,7 +235,6 @@ jobs:
           path: ${{ runner.temp }}/app
       - name: App
         run: mkdir -p dist && tar -C dist -xf "$RUNNER_TEMP/app/app.tar" Atalaya.app
-      # Without one the app stays unsigned, and macOS asks before opening it.
       - name: Certificate
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -230,10 +244,6 @@ jobs:
           KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           ISSUER: ${{ secrets.MACOS_NOTARY_KEY_ISSUER_ID }}
         run: |
-          [ -n "$CERTIFICATE" ] || { echo "::warning::No certificate: the app goes out unsigned"; exit 0; }
-          for name in PASSWORD IDENTITY KEY KEY_ID ISSUER; do
-            [ -n "${!name}" ] || { echo "::error::The certificate is there but $name is not"; exit 1; }
-          done
           keychain="$RUNNER_TEMP/sign.keychain-db"
           lock="$(openssl rand -hex 16)"
           # Both secrets are kept in base64.
@@ -265,6 +275,10 @@ jobs:
           app="$RUNNER_TEMP/disk/Atalaya.app"
           codesign --verify --deep --strict "$app"
           for arch in arm64 x86_64; do lipo "$app/Contents/MacOS/atalaya" -verify_arch "$arch"; done
+          # What a Mac that has never seen it checks before opening it.
+          for part in "$app" dist/release/*.dmg; do xcrun stapler validate "$part"; done
+          spctl --assess --type execute --verbose "$app"
+          spctl --assess --type open --context context:primary-signature --verbose dist/release/*.dmg
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macos
