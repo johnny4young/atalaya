@@ -1,14 +1,15 @@
 #!/bin/bash
 # Keeps in the repository what signs and notarizes the macOS app, from the Mac that has the
-# Developer ID. Nothing is shown. Usage: scripts/signing-secrets.sh <AuthKey_ID.p8> <issuer id>
-# Both come from App Store Connect > Users and Access > Integrations. Run it again with a new
-# certificate or key.
+# Developer ID. Nothing is shown. Usage: scripts/signing-secrets.sh <key.p8> <issuer id> [key id]
+# All come from App Store Connect > Users and Access > Integrations; the key id is only needed
+# when the file is no longer called AuthKey_<key id>.p8. Run it again with a new certificate or key.
 set -euo pipefail
-[ $# -eq 2 ] && [ -s "$1" ] || { sed -n '2,5s/^# //p' "$0" >&2; exit 1; }
+{ [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ -s "$1" ] || { sed -n '2,5s/^# //p' "$0" >&2; exit 1; }
 key="$1"
 issuer="$2"
 key_id="$(basename "$key" .p8)"
-key_id="${key_id#AuthKey_}"
+key_id="${3:-${key_id#AuthKey_}}"
+[[ "$key_id" =~ ^[A-Z0-9]{10}$ ]] || { echo "\"$key_id\" is not a key id: give the 10 characters App Store Connect shows for the key, after the issuer id" >&2; exit 1; }
 repo="johnny4young/atalaya"
 umask 077
 work="$(mktemp -d)"
