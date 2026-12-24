@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds dist/Atalaya.app for this Mac. Usage: scripts/bundle.sh [board.json]
 # A board given here is what the app shows the first time, before GitHub answers.
-# With UNIVERSAL=1 it runs on Apple Silicon and Intel.
+# With UNIVERSAL=1 it runs on Apple Silicon and Intel, and with UPDATES=1 it installs new versions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 data="${1:-}"
@@ -34,6 +34,24 @@ if [ -n "$data" ]; then
     [ ! -d "$(dirname "$data")/$part" ] || cp -R "$(dirname "$data")/$part" "$app/Contents/Resources/$part"
   done
 fi
+rm -rf "$app/Contents/Frameworks"
+updates=""
+if [ -n "${UPDATES:-}" ]; then
+  key="$(tr -d '[:space:]' < packaging/update-key.txt)"
+  sparkle="$(scripts/updater.sh)"
+  mkdir "$app/Contents/Frameworks"
+  cp -R "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/"
+  cp "$sparkle/LICENSE" "$app/Contents/Resources/LICENSE-Sparkle"
+  # Its services are for apps in a sandbox, and the headers for compiling.
+  for part in XPCServices Headers PrivateHeaders Modules; do
+    rm -rf "$app/Contents/Frameworks/Sparkle.framework/$part" "$app/Contents/Frameworks/Sparkle.framework/Versions/B/$part"
+  done
+  updates="<key>SUFeedURL</key><string>https://github.com/johnny4young/atalaya/releases/latest/download/appcast-macos.xml</string>
+<key>SUPublicEDKey</key><string>$key</string>
+<key>SUEnableAutomaticChecks</key><true/>
+<key>SUVerifyUpdateBeforeExtraction</key><true/>"
+fi
+# Sparkle stops reading at a hyphen, and takes 0.1.0-rc.1 for 0.1.0.
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -44,10 +62,14 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleIconFile</key><string>atalaya</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>${version/-/}</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array>
 <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
 <key>NSHighResolutionCapable</key><true/>
+$updates
 </dict></plist>
 P
-codesign --force --sign - "$app"
+scripts/sign.sh - "$app"
 echo "$app"

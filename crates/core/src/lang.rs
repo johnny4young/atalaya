@@ -46,6 +46,7 @@ words! {
     today: "Today", "Hoy";
     yesterday: "Yesterday", "Ayer";
     // Menu of macOS
+    check_updates: "Check for Updates…", "Buscar actualizaciones…";
     hide_app: "Hide Atalaya", "Ocultar Atalaya";
     hide_others: "Hide Others", "Ocultar otros";
     show_all: "Show All", "Mostrar todo";
@@ -67,6 +68,8 @@ words! {
     open_page: "Open cli.github.com", "Abrir cli.github.com";
     copy_command: "Copy command", "Copiar comando";
     command_copied: "Command copied", "Comando copiado";
+    install_version: "Copy the command that installs it", "Copiar el comando que la instala";
+    download_version: "Copy the command that downloads it", "Copiar el comando que la descarga";
     log_in: "Log in with GitHub", "Entrar con GitHub";
     asking_code: "Asking GitHub for a code…", "Pidiendo un código a GitHub…";
     type_code: "Type this code in GitHub", "Escribe este código en GitHub";

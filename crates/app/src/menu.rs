@@ -1,4 +1,5 @@
 //! The menu macOS shows at the top of the screen, and the shortcuts it lists.
+use crate::updates::{CheckForUpdates, can_check};
 use atalaya_core::Lang;
 use gpui_kit::*;
 
@@ -37,14 +38,16 @@ pub(crate) fn write(lang: Lang, cx: &App) {
     if !cfg!(target_os = "macos") {
         return;
     }
+    let updates = can_check(cx)
+        .then(|| [MenuItem::action(lang.check_updates(), CheckForUpdates), MenuItem::separator()]);
     cx.set_menus([
-        Menu::new("Atalaya").items([
+        Menu::new("Atalaya").items(updates.into_iter().flatten().chain([
             MenuItem::action(lang.hide_app(), Hide),
             MenuItem::action(lang.hide_others(), HideOthers),
             MenuItem::action(lang.show_all(), ShowAll),
             MenuItem::separator(),
             MenuItem::action(lang.quit(), Quit),
-        ]),
+        ])),
         Menu::new(lang.window()).items([
             MenuItem::action(lang.minimize(), Minimize),
             MenuItem::action(lang.close(), CloseWindow),

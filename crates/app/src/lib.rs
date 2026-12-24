@@ -13,6 +13,7 @@ mod panel;
 mod picker;
 mod reading;
 mod stall;
+pub mod updates;
 mod zoom;
 
 pub use dashboard::Dashboard;

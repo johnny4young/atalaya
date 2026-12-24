@@ -19,7 +19,7 @@ target="$(cargo metadata --no-deps --format-version 1 | sed -n 's/.*"target_dire
 
 case "$(uname -s)" in
   Darwin)
-    UNIVERSAL=1 scripts/bundle.sh
+    UNIVERSAL=1 UPDATES=1 scripts/bundle.sh
     scripts/disk.sh
     ;;
   Linux)
@@ -73,6 +73,13 @@ C
     cp dist/THIRD-PARTY.html "$folder/"
     cp LICENSE "$folder/LICENSE.txt"
     (cd dist && 7z a -bso0 "release/Atalaya-$version-windows-x86_64.zip" Atalaya)
+    # Only the installed one updates itself: the updater runs the next installer.
+    rm -rf dist/installed
+    mkdir -p dist/installed
+    sparkle="$(scripts/updater.sh)"
+    cp "$sparkle/x64/Release/WinSparkle.dll" dist/installed/
+    cp "$sparkle/COPYING" dist/installed/LICENSE-WinSparkle.txt
+    { echo "https://github.com/johnny4young/atalaya/releases/latest/download/appcast-windows.xml"; cat packaging/update-key.txt; } > dist/installed/updates.txt
     MSYS2_ARG_CONV_EXCL='*' "${ISCC:-/c/Program Files (x86)/Inno Setup 6/ISCC.exe}" /Qp "/DVersion=$version" packaging/windows.iss
     ;;
   *) echo "no package for $(uname -s)" >&2; exit 1 ;;
