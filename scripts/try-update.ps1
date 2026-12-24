@@ -34,6 +34,12 @@ $feed = "$site\appcast-windows.xml"
 $at = '127.0.0.1:8099'
 (Get-Content $feed) -replace 'https://github.com/.*/', "http://$at/" | Set-Content $feed
 $server = Start-Process python -ArgumentList '-m', 'http.server', '8099', '--bind', '127.0.0.1', '--directory', $site -PassThru -WindowStyle Hidden -RedirectStandardError "$work\asked"
+# The updater asks as soon as it opens, and until the next day it does not ask again.
+foreach ($second in 1..30) {
+  try { $answer = Invoke-WebRequest "http://$at/appcast-windows.xml" -UseBasicParsing; break } catch { Start-Sleep 1 }
+}
+if (-not $answer) { throw 'the test server did not start' }
+Add-Type -Namespace Win -Name User -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);'
 
 function Look($name) {
   $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -42,33 +48,36 @@ function Look($name) {
   $picture.Save("$root\dist\look\$name.png")
 }
 
-# Opens the app and accepts what the updater offers, until $done or for two minutes: the first
-# time, Windows looks for a proxy before asking anything.
+# Opens the app and accepts what the updater offers, until $done or for two minutes.
 function Update($name, [scriptblock]$done) {
   Remove-Item -Recurse HKCU:\Software\johnny4young -ErrorAction SilentlyContinue
   Set-Content $known "http://${at}/appcast-windows.xml", (Half "$work\public")
   $script:app = Start-Process "$folder\Atalaya.exe" -PassThru
   $of = [System.Windows.Automation.AutomationElement]
   $mine = [System.Windows.Automation.PropertyCondition]::new($of::ProcessIdProperty, $app.Id)
-  $button = [System.Windows.Automation.PropertyCondition]::new($of::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   $script:pressed = $null
   $end = (Get-Date).AddMinutes(2)
   while ((Get-Date) -lt $end) {
     Start-Sleep 1
     if (& $done) { break }
-    foreach ($window in $of::RootElement.FindAll('Children', $mine)) {
-      foreach ($found in $window.FindAll('Descendants', $button)) {
-        if ($found.Current.Name -match '^Install' -and $found.Current.IsEnabled) {
-          Look "$name-offer"
-          $found.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-          $script:pressed = Get-Date
+    try {
+      foreach ($window in $of::RootElement.FindAll('Children', $mine)) {
+        foreach ($found in $window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) {
+          if ($found.Current.Name -match '^Install' -and $found.Current.IsEnabled) {
+            Look "$name-offer"
+            # BM_CLICK: automation sees these buttons as plain panes, with nothing to invoke.
+            [Win.User]::PostMessage([IntPtr]$found.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            $script:pressed = Get-Date
+          }
         }
       }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+      # It closed while it was being read.
     }
   }
   Look "$name-end"
 }
-$replaced = { (Get-Content $known -Raw) -eq $original }
+$replaced = { (Get-Content $known -Raw -ErrorAction SilentlyContinue) -eq $original }
 
 try {
   Copy-Item $setup "$work\good.exe"
