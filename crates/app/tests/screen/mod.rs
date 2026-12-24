@@ -47,6 +47,7 @@ impl Screen {
             platform::current_headless_renderer,
         );
         cx.update(gpui_kit::init);
+        cx.update(atalaya::menu::init);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Default::default(),
@@ -232,6 +233,36 @@ impl Screen {
         self.with(|window, _| {
             window.find_all_by_role(Role::Tooltip).iter().any(|e| e.label() == Some(title))
         })
+    }
+
+    /// The menus of macOS, each item with the keys that run it.
+    pub fn menus(&mut self) -> Vec<(String, Vec<String>)> {
+        let (menus, keymap, os) = self.cx.update(|cx| {
+            (cx.get_menus().unwrap_or_default(), cx.key_bindings(), cx.platform_info().os)
+        });
+        let keymap = keymap.borrow();
+        let named = |item| match item {
+            OwnedMenuItem::Action { name, action, .. } => {
+                let bound = keymap.bindings_for_action(action.as_ref()).next();
+                let keys = bound.map(|b| format!(" {}", b.keystrokes()[0].unparse(os)));
+                Some(name + &keys.unwrap_or_default())
+            }
+            _ => None,
+        };
+        let names = |menu: OwnedMenu| {
+            (menu.name.to_string(), menu.items.into_iter().filter_map(named).collect())
+        };
+        menus.into_iter().map(names).collect()
+    }
+
+    /// Presses a key that leaves no window behind.
+    pub fn closes_with(mut self, key: &str) -> bool {
+        self.with(|window, cx| {
+            window.activate_window();
+            window.press(key, cx);
+        });
+        self.cx.run_until_parked();
+        self.cx.update(|cx| cx.windows().is_empty())
     }
 
     pub fn simulate(&mut self, step: usize) {

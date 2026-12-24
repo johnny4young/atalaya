@@ -45,6 +45,13 @@ words! {
     space: "Space", "Espacio";
     today: "Today", "Hoy";
     yesterday: "Yesterday", "Ayer";
+    // Menu of macOS
+    hide_app: "Hide Atalaya", "Ocultar Atalaya";
+    hide_others: "Hide Others", "Ocultar otros";
+    show_all: "Show All", "Mostrar todo";
+    quit: "Quit Atalaya", "Salir de Atalaya";
+    window: "Window", "Ventana";
+    minimize: "Minimize", "Minimizar";
     // Connection
     refresh: "Refresh", "Actualizar";
     offline: "No connection", "Sin conexión";

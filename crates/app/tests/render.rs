@@ -151,6 +151,9 @@ fn main() {
     s.capture("10-other-space");
 
     reading();
+    if cfg!(target_os = "macos") {
+        menu();
+    }
 
     // Every number still fits at the smallest size the window allows.
     let mut small = Screen::open(1200., 620.);
@@ -174,6 +177,27 @@ fn main() {
     small.settle();
     assert!(small.shows("Periodo: Mes anterior") && !small.shows("Hoy"));
     println!("render: ok");
+}
+
+/// The menu speaks the language of the app, names its shortcuts, and ⌘W closes the window.
+fn menu() {
+    let mut s = Screen::open(1440., 900.);
+    let named = |app: &[&str], window: &[&str], title: &str| {
+        let own = |items: &[&str]| items.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        vec![("Atalaya".to_string(), own(app)), (title.to_string(), own(window))]
+    };
+    let app = [
+        "Ocultar Atalaya cmd-h",
+        "Ocultar otros alt-cmd-h",
+        "Mostrar todo",
+        "Salir de Atalaya cmd-q",
+    ];
+    assert_eq!(s.menus(), named(&app, &["Minimizar cmd-m", "Cerrar cmd-w"], "Ventana"));
+    s.click("Idioma: Español");
+    s.settle();
+    let app = ["Hide Atalaya cmd-h", "Hide Others alt-cmd-h", "Show All", "Quit Atalaya cmd-q"];
+    assert_eq!(s.menus(), named(&app, &["Minimize cmd-m", "Close cmd-w"], "Window"));
+    assert!(s.closes_with("cmd-w"));
 }
 
 /// Opens items in place, looks at their pictures and copies them.
