@@ -15,10 +15,14 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
+/// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
+pub const NEEDED: (u32, u32) = (2, 48);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
     NoGh,
+    /// The one there is older than `NEEDED`, and what was asked of it did not work.
+    Outdated(PathBuf),
     LoggedOut,
     Offline,
     /// GitHub asked to slow down.
@@ -34,6 +38,10 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Fault::NoGh => f.write_str("gh is not installed"),
+            Fault::Outdated(at) => {
+                let (at, (major, minor)) = (at.display(), NEEDED);
+                write!(f, "{at} is too old: {major}.{minor} or later is needed")
+            }
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
             Fault::Limited => f.write_str("rate limited"),
@@ -55,12 +63,13 @@ pub trait Source: Send + Sync {
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
 }
 
+#[derive(Debug)]
 pub struct Gh {
     program: PathBuf,
 }
 
 /// An app opened from the Finder or the Start menu does not get the PATH of the terminal.
-fn find(name: &str) -> Option<PathBuf> {
+fn find(name: &str) -> Vec<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
@@ -76,16 +85,39 @@ fn find(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from),
     );
     folders.extend(dirs::home_dir().map(|h| h.join(".local/bin")));
-    folders.into_iter().map(|f| f.join(&file)).find(|f| f.is_file())
+    let mut found = vec![];
+    for file in folders.into_iter().map(|f| f.join(&file)).filter(|f| f.is_file()) {
+        if !found.contains(&file) {
+            found.push(file);
+        }
+    }
+    found
 }
 
 impl Gh {
     pub fn find() -> Result<Self, Fault> {
-        find("gh").map(|program| Self { program }).ok_or(Fault::NoGh)
+        Self::all().next().ok_or(Fault::NoGh)
+    }
+
+    fn all() -> impl Iterator<Item = Self> {
+        find("gh").into_iter().map(Self::at)
     }
 
     pub fn at(program: PathBuf) -> Self {
         Self { program }
+    }
+
+    fn check_age(&self) -> Result<(), Fault> {
+        let said = self.run(&["--version"], None);
+        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
+        let old = version.is_some_and(|version| version < NEEDED);
+        if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
+    }
+
+    /// An old `gh` fails without saying that its age is why. Only asked then, so what works
+    /// costs nothing more.
+    fn blame(&self, fault: Fault) -> Fault {
+        self.check_age().err().unwrap_or(fault)
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -159,6 +191,13 @@ fn wait(child: &mut Child) -> std::io::Result<bool> {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// `None` for a development build, which names no version or a commit after a dash.
+fn version(said: &str) -> Option<(u32, u32)> {
+    let number = said.strip_prefix("gh version ")?.split_whitespace().next()?;
+    let mut parts = number.split('.').filter(|_| !number.contains('-'));
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 fn fault(said: &str) -> Fault {
@@ -258,29 +297,50 @@ impl Source for Gh {
 pub trait Door: Send + Sync {
     fn open(&self) -> Result<Arc<dyn Source>, Fault>;
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault>;
+    /// Whether `gh` is new enough for `log_in`. It asks nothing to GitHub.
+    fn updated(&self) -> Result<(), Fault>;
 }
 
 pub struct GhDoor;
 
 impl Door for GhDoor {
     fn open(&self) -> Result<Arc<dyn Source>, Fault> {
-        Ok(Arc::new(access()?))
+        first(Gh::all(), |gh| access(&gh).map(|_| Arc::new(gh) as _))
     }
 
     fn log_in(&self, say: &dyn Fn(String)) -> Result<(), Fault> {
-        log_in(&Gh::find()?, say)
+        first(Gh::all(), |gh| log_in(&gh, say))
+    }
+
+    fn updated(&self) -> Result<(), Fault> {
+        first(Gh::all(), |gh| gh.check_age())
     }
 }
 
-/// Whether `gh` is there and has a session. It asks nothing to GitHub.
-fn access() -> Result<Gh, Fault> {
-    let gh = Gh::find()?;
+/// What the first `gh` answers. Only one that is too old gives way to the next: the update may
+/// be in another folder.
+pub fn first<T>(
+    all: impl Iterator<Item = Gh>,
+    ask: impl Fn(Gh) -> Result<T, Fault>,
+) -> Result<T, Fault> {
+    let mut old = None;
+    for gh in all {
+        match ask(gh) {
+            Err(fault @ Fault::Outdated(_)) => old = old.or(Some(fault)),
+            answer => return answer,
+        }
+    }
+    Err(old.unwrap_or(Fault::NoGh))
+}
+
+/// Whether `gh` has a session. It asks nothing to GitHub.
+pub fn access(gh: &Gh) -> Result<(), Fault> {
     // The token goes nowhere: only whether there is one matters.
     let mut asks = gh.command(&["auth", "token", HOST]);
     let status = asks.stdout(Stdio::null()).stderr(Stdio::null()).status();
     match status {
-        Ok(status) if status.success() => Ok(gh),
-        Ok(_) => Err(Fault::LoggedOut),
+        Ok(status) if status.success() => Ok(()),
+        Ok(_) => Err(gh.blame(Fault::LoggedOut)),
         Err(e) => Err(Fault::Other(format!("gh: {e}"))),
     }
 }
@@ -293,7 +353,7 @@ pub struct Install {
 
 pub fn install() -> Install {
     let command = if cfg!(target_os = "macos") {
-        find("brew").map(|_| "brew install gh")
+        (!find("brew").is_empty()).then_some("brew install gh")
     } else if cfg!(windows) {
         Some("winget install --id GitHub.cli")
     } else {
@@ -330,7 +390,7 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
         said += &line;
         said.push('\n');
     }
-    if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(fault(&said)) }
+    if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(gh.blame(fault(&said))) }
 }
 
 #[cfg(test)]
@@ -342,6 +402,16 @@ mod tests {
         let line = "! First copy your one-time code: 1A2B-C3D4";
         assert_eq!(code(line), Some("1A2B-C3D4"));
         assert_eq!(code("Open this one-time URL: https://github.com/login/device"), None);
+    }
+
+    #[test]
+    fn only_a_released_gh_has_a_version() {
+        assert_eq!(version("gh version 2.108.0 (2026-12-16)\nhttps://github.com"), Some((2, 108)));
+        assert_eq!(version("gh version 2.4.0+dfsg1 (2022-03-23 Ubuntu)"), Some((2, 4)));
+        for build in ["DEV", "2.0.0-20240102030405-abcdef123456", "2.40.1-12-gabcdef1"] {
+            assert_eq!(version(&format!("gh version {build}\n")), None, "{build}");
+        }
+        assert_eq!(version(""), None);
     }
 
     #[test]

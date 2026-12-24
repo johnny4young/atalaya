@@ -52,6 +52,7 @@ words! {
     trouble: "Could not refresh", "No se pudo actualizar";
     connect: "Connect GitHub", "Conectar GitHub";
     install_gh: "Install GitHub CLI", "Instala GitHub CLI";
+    update_gh: "Update GitHub CLI", "Actualiza GitHub CLI";
     paste_in_terminal: "Paste this in a terminal. The board goes on by itself when it is done.",
         "Pega esto en una terminal. El tablero sigue solo cuando termine.";
     install_from_page: "Get the installer. The board goes on by itself when it is done.",
@@ -325,6 +326,15 @@ impl Lang {
         match self {
             Lang::En => format!("Updated at {hour}"),
             Lang::Es => format!("Actualizado a las {hour}"),
+        }
+    }
+
+    pub fn gh_too_old(self, at: &str, (major, minor): (u32, u32)) -> String {
+        match self {
+            Lang::En => format!("{at} is too old: you need {major}.{minor} or later."),
+            Lang::Es => {
+                format!("{at} es muy viejo: necesitas la {major}.{minor} o posterior.")
+            }
         }
     }
 

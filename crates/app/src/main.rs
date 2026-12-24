@@ -23,17 +23,42 @@ fn read(path: &str) -> Result<(Snapshot, Library)> {
 }
 
 /// What is said reaches the terminal that opened it, which Windows does not give by itself.
-fn speak() {
-    #[cfg(windows)]
+/// Returns whether there was one to give.
+#[cfg(windows)]
+fn speak() -> bool {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     // SAFETY: it takes no pointers, and without a terminal it only fails.
-    unsafe {
-        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-        AttachConsole(ATTACH_PARENT_PROCESS);
-    }
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 }
 }
 
+#[cfg(not(windows))]
+fn speak() {}
+
+/// Whether nobody would read an error. A program that takes the output is not at the screen to
+/// close a box, and would wait for it for ever.
+#[cfg(any(windows, test))]
+fn unheard(terminal: bool, output: *mut std::ffi::c_void) -> bool {
+    !terminal && output.is_null()
+}
+
+#[cfg(windows)]
+fn complain(error: &anyhow::Error) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+    if !unheard(speak(), std::io::stderr().as_raw_handle()) {
+        return;
+    }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (text, title) = (wide(&format!("{error:#}")), wide("Atalaya did not open"));
+    // SAFETY: both texts end in zero and outlive the call.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
+#[cfg(not(windows))]
+fn complain(_: &anyhow::Error) {}
+
 fn main() -> Result<()> {
-    start().inspect_err(|_| speak())
+    start().inspect_err(complain)
 }
 
 fn start() -> Result<()> {
@@ -104,4 +129,17 @@ fn start() -> Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unheard;
+    use std::ptr::{dangling_mut, null_mut};
+
+    #[test]
+    fn a_box_never_waits_on_whoever_reads_the_output() {
+        assert!(unheard(false, null_mut()), "opened from the Start menu");
+        assert!(!unheard(false, dangling_mut()), "a test, a script or a terminal of its own");
+        assert!(!unheard(true, null_mut()) && !unheard(true, dangling_mut()), "a terminal");
+    }
 }
