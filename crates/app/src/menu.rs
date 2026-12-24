@@ -1,4 +1,4 @@
-//! The menu macOS shows at the top of the screen. Its shortcuts work only through it.
+//! The menu macOS shows at the top of the screen, and the shortcuts it lists.
 use atalaya_core::Lang;
 use gpui_kit::*;
 
