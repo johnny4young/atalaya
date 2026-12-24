@@ -122,6 +122,8 @@ To publish a version, change it in `Cargo.toml`, run `cargo build` so `Cargo.loc
 
 `scripts/update-key.sh` makes the key that signs them, once, on a Mac: its private half stays in the Keychain and in the `UPDATE_KEY` secret, and `packaging/update-key.txt` has the other one. Without both, no version is published. `scripts/try-update.sh` and `scripts/try-update.ps1` check that an installed app replaces itself.
 
+`scripts/signing-secrets.sh` keeps in the repository the Developer ID of that Mac and the key that notarizes, and without them no version is published either. To try both without publishing, run the workflow by hand: `gh workflow run release.yml`.
+
 ## Credits
 
 Outline icons come from [Lucide](https://lucide.dev) under the ISC license, in `crates/app/LICENSE-LUCIDE`.
