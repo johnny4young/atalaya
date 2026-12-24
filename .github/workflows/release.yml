@@ -20,6 +20,8 @@ on:
       - assets/**
       - about.toml
       - crates/app/build.rs
+      - crates/app/src/main.rs
+      - crates/app/src/updates.rs
   workflow_dispatch:
 
 permissions:

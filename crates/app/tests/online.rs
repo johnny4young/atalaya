@@ -33,7 +33,7 @@ struct World {
     /// What the login ends with.
     login: Option<Fault>,
     asked: Vec<String>,
-    /// The last version of Atalaya.
+    /// The last version of Atalaya. While it is empty, GitHub does not say.
     version: &'static str,
 }
 
@@ -168,8 +168,10 @@ impl Source for Fake {
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
         if path.ends_with("atalaya/releases/latest") {
-            let version = self.world.lock().unwrap().version;
-            return Ok(json!({ "tag_name": version }).to_string());
+            return match self.world.lock().unwrap().version {
+                "" => Err(Fault::Offline),
+                version => Ok(json!({ "tag_name": version }).to_string()),
+            };
         }
         Ok("[]".into())
     }
@@ -580,9 +582,14 @@ fn main() {
         live.announce(|version| format!("instala {version}"));
         live
     });
+    let first = "Atalaya 99.0.0: Copiar el comando que la instala";
     let news = "Atalaya 99.1.0: Copiar el comando que la instala";
     s.load();
-    assert!(!s.shows(news));
+    assert!(!s.shows(first));
+    world.lock().unwrap().version = "v99.0.0";
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows(first), "without an answer it asks again");
     world.lock().unwrap().version = "v99.1.0";
     s.click("Actualizar");
     s.load();

@@ -5,6 +5,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 keys="$(scripts/updater.sh)/bin/generate_keys"
+# Installed apps only trust the key they came with, so another one never takes its place.
+known="$(tr -d '[:space:]' < packaging/update-key.txt || true)"
+if [ -n "$known" ] && [ "$("$keys" --account atalaya -p || true)" != "$known" ]; then
+  echo "The Keychain of this Mac does not have the key of packaging/update-key.txt" >&2
+  exit 1
+fi
 # It uses the key already there, if there is one.
 "$keys" --account atalaya > /dev/null
 work="$(mktemp -d)"

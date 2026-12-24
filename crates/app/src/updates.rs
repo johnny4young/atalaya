@@ -35,7 +35,10 @@ pub fn command() -> Option<fn(&str) -> String> {
 
 fn get(version: &str, file: &str, folder: &str) -> String {
     let repo = atalaya_github::REPO;
-    format!("gh release download v{version} -R {repo} -p \"{file}\" -D {folder} --clobber")
+    // With its server, because `GH_HOST` may point `gh` to another one.
+    format!(
+        "gh release download v{version} -R github.com/{repo} -p \"{file}\" -D {folder} --clobber"
+    )
 }
 
 /// Sparkle, inside the app.
@@ -151,6 +154,9 @@ mod system {
         let (feed, key) = (CString::new(feed)?, CString::new(key)?);
         let lang = CString::new(lang.code().to_lowercase())?;
         let texts = ["johnny4young", "Atalaya", env!("CARGO_PKG_VERSION")].map(wide);
+        // The installer waits for the program to end, and asks from a thread of its own.
+        let (send, mut asked) = mpsc::unbounded();
+        LEAVE.set(send).ok();
         // SAFETY: the names and types are those of winsparkle.h, and it copies every text.
         unsafe {
             let library = Library::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH)?;
@@ -181,9 +187,6 @@ mod system {
             // Its threads run until the process ends, so it cannot be unloaded before.
             std::mem::forget(library);
         }
-        // The installer waits for the program to end, and asks from a thread of its own.
-        let (send, mut asked) = mpsc::unbounded();
-        LEAVE.set(send).ok();
         cx.spawn(async move |cx| {
             if asked.next().await.is_some() {
                 cx.update(|cx| cx.quit());
@@ -204,5 +207,18 @@ mod system {
 
     pub fn start(_: Lang, _: &mut App) -> Result<bool> {
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get;
+
+    #[test]
+    fn the_command_asks_github_wherever_gh_points() {
+        assert_eq!(
+            get("0.2.0", "a.zip", "~/Downloads"),
+            "gh release download v0.2.0 -R github.com/johnny4young/atalaya -p \"a.zip\" -D ~/Downloads --clobber"
+        );
     }
 }

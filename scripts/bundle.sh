@@ -51,6 +51,7 @@ if [ -n "${UPDATES:-}" ]; then
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>"
 fi
+# Sparkle stops reading at a hyphen, and takes 0.1.0-rc.1 for 0.1.0.
 cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,7 +62,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleIconFile</key><string>atalaya</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>$version</string>
+<key>CFBundleVersion</key><string>${version/-/}</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string><string>es</string></array>

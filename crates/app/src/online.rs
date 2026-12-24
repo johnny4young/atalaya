@@ -442,10 +442,14 @@ impl Dashboard {
             let found = found.await;
             this.update(cx, |this, cx| {
                 let Some(online) = &mut this.online else { return };
-                match (found, &mut online.news) {
-                    (Ok(version), Some(news)) => news.version = version,
-                    (Err(fault), _) => online.home.log(&format!("{} version: {fault}", now())),
-                    _ => {}
+                let Some(news) = &mut online.news else { return };
+                match found {
+                    Ok(version) => news.version = version,
+                    Err(fault) => {
+                        // Without an answer, the next refresh asks again.
+                        news.looked = None;
+                        online.home.log(&format!("{} version: {fault}", now()));
+                    }
                 }
                 cx.notify();
             })
