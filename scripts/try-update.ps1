@@ -12,6 +12,7 @@ $work = New-Item -ItemType Directory "$env:TEMP\atalaya-try-$PID"
 $site = New-Item -ItemType Directory "$work\dist\release"
 New-Item -ItemType Directory "$work\scripts", "$work\packaging", "$root\dist\look" -Force | Out-Null
 $env:ATALAYA_HOME = "$work\home"
+$env:RUST_BACKTRACE = '1'
 
 function Half($file) {
   $bytes = [IO.File]::ReadAllBytes($file)
@@ -52,7 +53,9 @@ function Look($name) {
 function Update($name, [scriptblock]$done) {
   Remove-Item -Recurse HKCU:\Software\johnny4young -ErrorAction SilentlyContinue
   Set-Content $known "http://${at}/appcast-windows.xml", (Half "$work\public")
-  $script:app = Start-Process "$folder\Atalaya.exe" -PassThru
+  $script:app = Start-Process "$folder\Atalaya.exe" -PassThru -RedirectStandardError "$work\said"
+  # Without asking for it now, there is no exit code later.
+  $null = $app.Handle
   $of = [System.Windows.Automation.AutomationElement]
   $mine = [System.Windows.Automation.PropertyCondition]::new($of::ProcessIdProperty, $app.Id)
   $script:pressed = $null
@@ -93,6 +96,7 @@ try {
   Copy-Item "$work\good.exe" $setup -Force
   Update 'updated' $replaced
   if (-not (& $replaced)) { throw 'it did not install the new one' }
+  if (-not $app.HasExited -or $app.ExitCode) { throw 'it did not end well' }
   Start-Sleep 10
   $back = Get-Process Atalaya -ErrorAction SilentlyContinue
   Look 'back'
@@ -102,7 +106,15 @@ try {
   # What each side knew.
   Get-Content "$work\asked", "$env:ATALAYA_HOME\atalaya.log", $feed -ErrorAction SilentlyContinue
   Get-ItemProperty HKCU:\Software\johnny4young\Atalaya\WinSparkle -ErrorAction SilentlyContinue
-  Get-Process Atalaya -ErrorAction SilentlyContinue | ForEach-Object { $_.Modules.ModuleName -match 'sparkle|wininet' }
+  # How it ended. One thread left is a process already ending; a crash also says why.
+  "exited: $($app.HasExited), code: $(if ($app.HasExited) { '0x{0:X}' -f $app.ExitCode })"
+  Get-Content "$work\said" -ErrorAction SilentlyContinue
+  Get-Process Atalaya -ErrorAction SilentlyContinue | ForEach-Object {
+    "process $($_.Id), window: $($_.MainWindowHandle)"
+    $_.Threads | ForEach-Object { "  thread $($_.Id): $($_.ThreadState) $($_.WaitReason)" }
+  }
+  Get-CimInstance Win32_Process | Where-Object Name -match 'atalaya|setup|werfault|jitdebugger' | ForEach-Object { "$($_.ProcessId) of $($_.ParentProcessId): $($_.CommandLine)" }
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001, 1002 } -MaxEvents 5 -ErrorAction SilentlyContinue | ForEach-Object { "$($_.TimeCreated) $($_.Message)" }
   throw
 } finally {
   Stop-Process -Name Atalaya -Force -ErrorAction SilentlyContinue
