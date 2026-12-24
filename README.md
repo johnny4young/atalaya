@@ -59,7 +59,7 @@ Download it from [Releases](https://github.com/johnny4young/atalaya/releases):
 
 On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as in a virtual machine.
 
-On macOS, and on Windows with the installer, Atalaya finds new versions, checks that they are signed by its author and offers to install them. It sends nothing about you or your repositories. In the other packages, the header shows the new version and a click copies the command that installs it.
+On macOS, and on Windows with the installer, Atalaya finds new versions, checks that they are signed by its author and offers to install them. It sends nothing about you or your repositories. In the other packages, the header shows the new version and a click copies the command that installs the `.deb` or downloads the others.
 
 You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, is too old or has no session, the window guides you.
 

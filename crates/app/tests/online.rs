@@ -1,7 +1,7 @@
 //! The window over a made-up GitHub: logging in, choosing repos, refreshing and reading.
 mod screen;
 
-use atalaya::Dashboard;
+use atalaya::{Dashboard, updates::Way};
 use atalaya_core::{Lang, iso};
 use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
 use screen::Screen;
@@ -575,15 +575,18 @@ fn main() {
     assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
     drop(s);
 
-    // Without an updater, a new version shows how to install it. It is looked for once a day.
+    // Without an updater, a new version shows how to get it. It is looked for once a day.
     let (home, door) = (Home { folder: folder.clone() }, Arc::new(fake.clone()));
     let mut s = Screen::draw(1440., 900., move |window, cx| {
         let mut live = Dashboard::online(home, door, Lang::Es, window, cx);
-        live.announce(|version| format!("instala {version}"));
+        live.announce(Way {
+            says: Lang::download_version,
+            command: |version| format!("descarga {version}"),
+        });
         live
     });
-    let first = "Atalaya 99.0.0: Copiar el comando que la instala";
-    let news = "Atalaya 99.1.0: Copiar el comando que la instala";
+    let first = "Atalaya 99.0.0: Copiar el comando que la descarga";
+    let news = "Atalaya 99.1.0: Copiar el comando que la descarga";
     s.load();
     assert!(!s.shows(first));
     world.lock().unwrap().version = "v99.0.0";
@@ -600,7 +603,7 @@ fn main() {
     s.load();
     s.capture("30-version");
     s.click(news);
-    assert_eq!(s.copied(), "instala 99.1.0");
+    assert_eq!(s.copied(), "descarga 99.1.0");
     drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

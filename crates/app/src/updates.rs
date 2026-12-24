@@ -13,23 +13,45 @@ pub fn start(lang: Lang, cx: &mut App) -> Result<bool> {
     system::start(lang, cx)
 }
 
-/// What installs a version from a terminal, in the packages without an updater.
-pub fn command() -> Option<fn(&str) -> String> {
+/// How to get a version from a terminal, and the words for what that does.
+#[derive(Clone, Copy)]
+pub struct Way {
+    pub says: fn(Lang) -> &'static str,
+    pub command: fn(&str) -> String,
+}
+
+const ZIP: Way = Way {
+    says: Lang::download_version,
+    command: |version| get(version, "*-windows-x86_64.zip", "\"$HOME\\Downloads\""),
+};
+
+const DEB: Way = Way {
+    says: Lang::install_version,
+    command: |version| {
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+        let file = format!("atalaya_{version}_{arch}.deb");
+        format!("{} && sudo apt install ~/Downloads/{file}", get(version, &file, "~/Downloads"))
+    },
+};
+
+const TAR: Way = Way {
+    says: Lang::download_version,
+    command: |version| {
+        let file = format!("*-linux-{}.tar.gz", std::env::consts::ARCH);
+        get(version, &file, "~/Downloads")
+    },
+};
+
+/// The one of this package, if it has no updater.
+pub fn way() -> Option<Way> {
     if cfg!(debug_assertions) || cfg!(target_os = "macos") {
         None
     } else if cfg!(windows) {
-        Some(|version| get(version, "*-windows-x86_64.zip", "\"$HOME\\Downloads\""))
+        Some(ZIP)
     } else if std::env::current_exe().is_ok_and(|exe| exe.starts_with("/usr/bin")) {
-        Some(|version| {
-            let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
-            let file = format!("atalaya_{version}_{arch}.deb");
-            format!("{} && sudo apt install ~/Downloads/{file}", get(version, &file, "~/Downloads"))
-        })
+        Some(DEB)
     } else {
-        Some(|version| {
-            let file = format!("*-linux-{}.tar.gz", std::env::consts::ARCH);
-            get(version, &file, "~/Downloads")
-        })
+        Some(TAR)
     }
 }
 
@@ -218,7 +240,19 @@ mod system {
 
 #[cfg(test)]
 mod tests {
-    use super::get;
+    use super::{DEB, TAR, ZIP, get};
+    use atalaya_core::Lang;
+
+    #[test]
+    fn only_a_command_that_installs_says_so() {
+        for way in [ZIP, DEB, TAR] {
+            let installs = (way.command)("0.2.0").contains(" install ");
+            let says = if installs { Lang::install_version } else { Lang::download_version };
+            for lang in [Lang::En, Lang::Es] {
+                assert_eq!((way.says)(lang), says(lang), "{}", (way.command)("0.2.0"));
+            }
+        }
+    }
 
     #[test]
     fn the_command_asks_github_wherever_gh_points() {

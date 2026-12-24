@@ -1,5 +1,5 @@
 //! The board kept up to date from GitHub, with few requests and out of the window's thread.
-use crate::{dashboard::Dashboard, icons::Icon, library::Library};
+use crate::{dashboard::Dashboard, icons::Icon, library::Library, updates::Way};
 use atalaya_core::{Clock, Lang, Snapshot, Space};
 use atalaya_github::{
     Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, newer,
@@ -66,7 +66,7 @@ pub(crate) struct Online {
 
 /// Says there is a new version when nothing installs it by itself.
 struct News {
-    command: fn(&str) -> String,
+    way: Way,
     looked: Option<Instant>,
     version: Option<String>,
     look: Task<()>,
@@ -418,11 +418,11 @@ impl Dashboard {
         cx.notify();
     }
 
-    /// From now on shows new versions, with the command that installs them.
-    pub fn announce(&mut self, command: fn(&str) -> String) {
+    /// From now on shows new versions, with the command that gets them.
+    pub fn announce(&mut self, way: Way) {
         if let Some(online) = &mut self.online {
             let look = Task::ready(());
-            online.news = Some(News { command, looked: None, version: None, look });
+            online.news = Some(News { way, looked: None, version: None, look });
         }
     }
 
@@ -457,17 +457,17 @@ impl Dashboard {
         });
     }
 
-    /// The new version. One click copies the command that installs it.
+    /// The new version. One click copies the command that gets it.
     pub(crate) fn new_version(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
         let news = self.online.as_ref()?.news.as_ref()?;
         let version = news.version.as_ref()?;
-        let command = (news.command)(version);
+        let (command, says) = ((news.way.command)(version), (news.way.says)(lang));
         let text = format!("Atalaya {version}");
         let chip = div()
             .id("version")
             .role(Role::Button)
-            .aria_label(format!("{text}: {}", lang.install_version()))
+            .aria_label(format!("{text}: {says}"))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -480,7 +480,7 @@ impl Dashboard {
             .hover(|d| d.bg(p.card))
             .child(Icon::Download.draw(15., p.run))
             .child(text)
-            .tooltip(move |window, cx| Tooltip::new(lang.install_version()).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(says).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.copy(command.clone(), this.clock.lang.command_copied(), cx)
             }));

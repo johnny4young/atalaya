@@ -128,8 +128,8 @@ fn start() -> Result<()> {
                 None => {
                     let mut live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
                     live.watch(window, cx);
-                    if let Some(command) = atalaya::updates::command().filter(|_| !updater) {
-                        live.announce(command);
+                    if let Some(way) = atalaya::updates::way().filter(|_| !updater) {
+                        live.announce(way);
                     }
                     live
                 }
