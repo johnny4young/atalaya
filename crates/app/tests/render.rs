@@ -179,19 +179,24 @@ fn main() {
     println!("render: ok");
 }
 
-/// The menu speaks the language of the app, and its shortcut closes the window.
+/// The menu speaks the language of the app, names its shortcuts, and ⌘W closes the window.
 fn menu() {
     let mut s = Screen::open(1440., 900.);
     let named = |app: &[&str], window: &[&str], title: &str| {
         let own = |items: &[&str]| items.iter().map(|i| i.to_string()).collect::<Vec<_>>();
         vec![("Atalaya".to_string(), own(app)), (title.to_string(), own(window))]
     };
-    let app = ["Ocultar Atalaya", "Ocultar otros", "Mostrar todo", "Salir de Atalaya"];
-    assert_eq!(s.menus(), named(&app, &["Minimizar", "Cerrar"], "Ventana"));
+    let app = [
+        "Ocultar Atalaya cmd-h",
+        "Ocultar otros alt-cmd-h",
+        "Mostrar todo",
+        "Salir de Atalaya cmd-q",
+    ];
+    assert_eq!(s.menus(), named(&app, &["Minimizar cmd-m", "Cerrar cmd-w"], "Ventana"));
     s.click("Idioma: Español");
     s.settle();
-    let app = ["Hide Atalaya", "Hide Others", "Show All", "Quit Atalaya"];
-    assert_eq!(s.menus(), named(&app, &["Minimize", "Close"], "Window"));
+    let app = ["Hide Atalaya cmd-h", "Hide Others alt-cmd-h", "Show All", "Quit Atalaya cmd-q"];
+    assert_eq!(s.menus(), named(&app, &["Minimize cmd-m", "Close cmd-w"], "Window"));
     assert!(s.closes_with("cmd-w"));
 }
 

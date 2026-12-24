@@ -235,15 +235,22 @@ impl Screen {
         })
     }
 
-    /// The menus of macOS, each with its items.
+    /// The menus of macOS, each item with the keys that run it.
     pub fn menus(&mut self) -> Vec<(String, Vec<String>)> {
-        let menus = self.cx.update(|cx| cx.get_menus()).unwrap_or_default();
+        let (menus, keymap, os) = self.cx.update(|cx| {
+            (cx.get_menus().unwrap_or_default(), cx.key_bindings(), cx.platform_info().os)
+        });
+        let keymap = keymap.borrow();
+        let named = |item| match item {
+            OwnedMenuItem::Action { name, action, .. } => {
+                let bound = keymap.bindings_for_action(action.as_ref()).next();
+                let keys = bound.map(|b| format!(" {}", b.keystrokes()[0].unparse(os)));
+                Some(name + &keys.unwrap_or_default())
+            }
+            _ => None,
+        };
         let names = |menu: OwnedMenu| {
-            let items = menu.items.into_iter().filter_map(|item| match item {
-                OwnedMenuItem::Action { name, .. } => Some(name),
-                _ => None,
-            });
-            (menu.name.to_string(), items.collect())
+            (menu.name.to_string(), menu.items.into_iter().filter_map(named).collect())
         };
         menus.into_iter().map(names).collect()
     }
