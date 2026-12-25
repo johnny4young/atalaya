@@ -2,9 +2,10 @@
 use crate::{
     icons::Icon,
     palette::{Palette, Tone},
-    theme::{Lift, control, icon, radius, text},
+    theme::{Lift, control, ease, icon, motion, radius, text},
 };
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// What a control sits on, which decides the colours of its states.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +51,8 @@ pub trait Pressable: Sized {
     fn pressable(self, p: Palette, on: On) -> Self;
     /// The one of a group that is on: it stands out and no longer answers the pointer.
     fn chosen(self, p: Palette, on: On) -> Self;
+    /// The one that is on, over a box that a track draws and slides.
+    fn riding(self, p: Palette) -> Self;
     /// Stays in its place but does nothing.
     fn off(self) -> Self;
 }
@@ -70,14 +73,30 @@ impl Pressable for Stateful<Div> {
             .cursor_pointer()
             .bg(p.hover(on))
             .font_weight(FontWeight::SEMIBOLD)
-            // Over the background it is a card of its own.
             .when(on == On::Ground, |d| d.shadow(p.shadow(Lift::Card)))
+            .focus_visible(move |d| d.shadow(ring))
+    }
+
+    fn riding(self, p: Palette) -> Self {
+        let ring = p.ring();
+        self.rounded(px(radius::SM))
+            .cursor_pointer()
+            .font_weight(FontWeight::SEMIBOLD)
             .focus_visible(move |d| d.shadow(ring))
     }
 
     fn off(self) -> Self {
         self.rounded(px(radius::SM)).opacity(0.38)
     }
+}
+
+/// The box of the one that is on, in a group.
+fn chosen_box(p: Palette, on: On) -> Div {
+    div()
+        .rounded(px(radius::SM))
+        .bg(p.hover(on))
+        // Over the background it is a card of its own.
+        .when(on == On::Ground, |d| d.shadow(p.shadow(Lift::Card)))
 }
 
 /// The box of a button, before it takes a state.
@@ -113,9 +132,14 @@ pub fn icon_button(
     icon: Icon,
     on: On,
     enabled: bool,
+    keys: Option<&'static str>,
 ) -> Stateful<Div> {
     let label = label.into();
-    let base = frame(id, label.clone()).child(icon.draw(icon::MD, p.ink)).tooltip(tip(p, label));
+    let base = frame(id, label.clone()).child(icon.draw(icon::MD, p.ink));
+    let base = match keys {
+        Some(keys) => base.tooltip(tip_keys(p, label, keys)),
+        None => base.tooltip(tip(p, label)),
+    };
     if enabled { base.pressable(p, on) } else { base.off() }
 }
 
@@ -176,12 +200,14 @@ pub fn option(
 }
 
 /// One of several that share a place, like a period or a tab.
+/// `rides` when a track already draws the box of the chosen one.
 pub fn segment(
     p: Palette,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     chosen: bool,
     on: On,
+    rides: bool,
 ) -> Stateful<Div> {
     let base = div()
         .id(id)
@@ -193,7 +219,113 @@ pub fn segment(
         .gap(px(control::GAP))
         .h(px(control::MD))
         .px(px(control::PAD));
-    if chosen { base.chosen(p, on) } else { base.text_color(p.mid).pressable(p, on) }
+    match (chosen, rides) {
+        (true, true) => base.riding(p),
+        (true, false) => base.chosen(p, on),
+        _ => base.text_color(p.mid).pressable(p, on),
+    }
+}
+
+/// Where the parts of a group were last drawn, so one box slides from the old choice to the new.
+#[derive(Clone, Default)]
+pub struct Track(Rc<RefCell<Slide>>);
+
+#[derive(Default)]
+struct Slide {
+    /// The group itself, then each of its parts.
+    drawn: Vec<Bounds<Pixels>>,
+    chosen: Option<usize>,
+    from: Option<Bounds<Pixels>>,
+    moves: usize,
+    /// The last frame that drew the group.
+    seen: u64,
+}
+
+impl Slide {
+    /// Measured from the corner of the group.
+    fn part(&self, n: usize) -> Option<Bounds<Pixels>> {
+        let (group, part) = (self.drawn.first()?, self.drawn.get(n + 1)?);
+        Some(Bounds { origin: part.origin - group.origin, size: part.size })
+    }
+}
+
+impl Track {
+    /// Whether the box of this part is drawn by the track. Until it knows where, the part draws it.
+    pub fn holds(&self, n: usize) -> bool {
+        self.0.borrow().part(n).is_some()
+    }
+
+    /// The group, with the box under its parts. They are added to it as children.
+    pub fn row(&self, p: Palette, on: On, chosen: Option<usize>, frame: u64) -> Div {
+        let mut slide = self.0.borrow_mut();
+        // A group that was off screen comes back with its box at rest.
+        if slide.seen + 1 < frame {
+            slide.chosen = None;
+        }
+        slide.seen = frame;
+        if slide.chosen != chosen {
+            slide.from = slide.chosen.and_then(|was| slide.part(was));
+            slide.chosen = chosen;
+            slide.moves += usize::from(slide.from.is_some());
+        }
+        let moves = slide.moves;
+        let to = chosen.and_then(|n| slide.part(n));
+        let moving = to.map(|to| {
+            let from = slide.from.unwrap_or(to);
+            let place = move |d: Div, t: f32| {
+                let at = |a: Pixels, b: Pixels| a + (b - a) * t;
+                d.left(at(from.origin.x, to.origin.x))
+                    .top(at(from.origin.y, to.origin.y))
+                    .w(at(from.size.width, to.size.width))
+                    .h(at(from.size.height, to.size.height))
+            };
+            let shape = chosen_box(p, on).absolute();
+            match moves {
+                0 => place(shape, 1.).into_any_element(),
+                n => shape.with_animation(("box", n), ease(motion::BASE), place).into_any_element(),
+            }
+        });
+        drop(slide);
+        let track = self.clone();
+        div()
+            .relative()
+            .flex()
+            .child(div().absolute().top_0().left_0().size_full().children(moving))
+            .on_children_prepainted(move |drawn, window, _| {
+                let mut slide = track.0.borrow_mut();
+                if slide.drawn != drawn {
+                    slide.drawn = drawn;
+                    window.request_animation_frame();
+                }
+            })
+    }
+}
+
+/// Comes in from a few points away, the first time it is drawn.
+pub fn arrive<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    (x, y): (f32, f32),
+) -> AnimationElement<E> {
+    element.with_animation(id, ease(motion::FAST), move |d, t| {
+        d.relative().left(px(x * (1. - t))).top(px(y * (1. - t))).opacity(t)
+    })
+}
+
+/// Stands where a text will be while it is read, as wide as that text is likely to be.
+pub fn skeleton(
+    p: Palette,
+    id: impl Into<ElementId>,
+    width: impl Clone + Into<Length>,
+) -> AnimationElement<Div> {
+    let breath = Animation::new(Duration::from_millis(motion::PULSE))
+        .repeat_synced()
+        .with_easing(pulsating_between(0.45, 1.));
+    div().flex_none().w(width).h(px(10.)).rounded(px(5.)).bg(p.line).with_animation(
+        id,
+        breath,
+        |d, t| d.opacity(t),
+    )
 }
 
 /// A word that marks a line. Without a tone it stays quiet.
@@ -251,12 +383,59 @@ pub fn floating(tooltip: Tooltip, p: Palette) -> Tooltip {
         .shadow(p.shadow(Lift::Overlay))
 }
 
+/// A shortcut, as this system writes it.
+pub fn keys(p: Palette, keys: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(radius::SM))
+        .border_1()
+        .border_color(p.line)
+        .text_color(p.mid)
+        .text_size(px(text::XS))
+        .line_height(px(18.))
+        .child(crate::keys::written(keys))
+}
+
+/// Says what is under the pointer and the keys that do the same. The keys alone when it says it.
+pub fn tip_keys(
+    p: Palette,
+    said: impl Into<SharedString>,
+    shortcut: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let said = said.into();
+    // Like `tip`, not with the colours of a theme still changing.
+    let p = Palette::new(p.dark);
+    move |window, cx| {
+        let said = said.clone();
+        let both = move |_: &mut Window, _: &mut App| {
+            // Alone, the keys need no box of their own inside the one of the tooltip.
+            match said.is_empty() {
+                true => div().text_color(p.mid).child(crate::keys::written(shortcut)),
+                false => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(said.clone())
+                    .child(keys(p, shortcut)),
+            }
+        };
+        floating(Tooltip::element(both), p)
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(text::SM))
+            .build(window, cx)
+    }
+}
+
 /// Says in a few words what is under the pointer.
 pub fn tip(
     p: Palette,
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
+    // Built after the pointer rests, so not with the colours of a theme still changing.
+    let p = Palette::new(p.dark);
     move |window, cx| {
         floating(Tooltip::new(text.clone()), p)
             .px(px(8.))

@@ -109,6 +109,8 @@ pub struct Row {
     /// Row it slid from, and the refresh that moved it.
     pub from: usize,
     pub moved: u64,
+    /// Chosen but still not read: its zeros say nothing.
+    pub unread: bool,
 }
 
 /// Everything the board shows, worked out once per change instead of once per frame.
@@ -342,6 +344,7 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         last_commit: SharedString::default(),
         from: 0,
         moved: 0,
+        unread: false,
     }
 }
 
@@ -385,5 +388,6 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
         last_commit: repo.last_commit.map(|t| clock.age(t)).unwrap_or_default().into(),
         from: 0,
         moved: 0,
+        unread: repo.unread,
     }
 }

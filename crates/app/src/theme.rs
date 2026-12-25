@@ -1,8 +1,10 @@
 //! The measures every screen shares, so a change here reaches all of them.
 //! Colour lives in the palette.
 use crate::palette::Palette;
-use gpui_kit::{App, BoxShadow, Result, black, point, px};
-use std::borrow::Cow;
+use gpui_kit::{
+    Animation, App, BoxShadow, Result, base::animation::cubic_bezier, black, point, px,
+};
+use std::{borrow::Cow, time::Duration};
 
 /// Packed with the app, so the board measures the same on every system.
 pub const FONT: &str = "Inter";
@@ -71,6 +73,27 @@ pub mod icon {
     pub const SM: f32 = 14.;
     pub const MD: f32 = 16.;
     pub const LG: f32 = 18.;
+}
+
+/// How long something takes to move, in milliseconds.
+pub mod motion {
+    /// What answers a press: a menu, a list.
+    pub const FAST: u64 = 140;
+    /// What goes from one place to another.
+    pub const BASE: u64 = 200;
+    /// What covers the window, and its colours.
+    pub const SLOW: u64 = 260;
+    /// One breath of what is still being read.
+    pub const PULSE: u64 = 1400;
+}
+
+/// Leaves fast and settles, like something with weight.
+pub fn curve(t: f32) -> f32 {
+    cubic_bezier(0.2, 0.8, 0.2, 1.)(t)
+}
+
+pub fn ease(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(curve)
 }
 
 /// How far something stands from what is under it.

@@ -2,6 +2,7 @@
 use crate::{
     dashboard::{Dashboard, Menu},
     icons::Icon,
+    keys,
     online::{Access, now, said},
     palette::Tone,
     theme::{control, icon, radius, text},
@@ -30,6 +31,8 @@ pub(crate) struct Picker {
     /// `None` until GitHub answers.
     all: Option<Vec<Listed>>,
     rows: Vec<PickRow>,
+    /// The line the arrows reached, which Enter presses.
+    at: Option<usize>,
     /// Owners the user folded or unfolded.
     folds: HashMap<String, bool>,
     /// Owners shown to their last repo.
@@ -61,6 +64,24 @@ fn with_chosen(mut all: Vec<Listed>, picks: &[Pick]) -> Vec<Listed> {
         }
     }
     all
+}
+
+impl Picker {
+    /// What a line is, which its number stops saying when the list changes.
+    fn line(&self, n: usize) -> Option<(String, String)> {
+        Some(match self.rows.get(n)? {
+            PickRow::Owner { name, .. } => (name.clone(), String::new()),
+            PickRow::More { owner, .. } => (owner.clone(), "…".into()),
+            &PickRow::Repo(at) => {
+                let repo = self.all.as_ref()?.get(at)?;
+                (repo.owner.clone(), repo.name.clone())
+            }
+        })
+    }
+
+    fn reached(&self) -> Option<(String, String)> {
+        self.at.and_then(|n| self.line(n))
+    }
 }
 
 impl Dashboard {
@@ -97,14 +118,25 @@ impl Dashboard {
             search
         });
         search.update(cx, |search, cx| search.focus(window, cx));
-        let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if let Some(picker) = &mut this.picker {
-                    picker.list = UniformListScrollHandle::new();
-                }
-                this.fill_picker(cx);
-            }
-        });
+        let typed =
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(picker) = &mut this.picker {
+                            (picker.list, picker.at) = (UniformListScrollHandle::new(), None);
+                        }
+                        this.fill_picker(cx);
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(at) = this.picker.as_ref().and_then(|picker| picker.at) {
+                            this.press_pick(at, window, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            );
         let load = if all.is_none() {
             let source = source.clone();
             let all = cx.background_spawn(async move { list(&*source) });
@@ -125,11 +157,12 @@ impl Dashboard {
                     let (Some(picker), Some(online)) = (&mut this.picker, &this.online) else {
                         return;
                     };
+                    let reached = picker.reached();
                     match all {
                         Ok((_, all)) => picker.all = Some(with_chosen(all, &online.own.picks)),
                         Err(fault) => picker.trouble = Some(fault),
                     }
-                    this.fill_picker(cx);
+                    this.refill_picker(reached, cx);
                 })
                 .ok();
             })
@@ -140,6 +173,7 @@ impl Dashboard {
             search,
             all: all.or_else(|| self.listed.take()),
             rows: vec![],
+            at: None,
             folds: HashMap::new(),
             whole: HashSet::new(),
             used: online.own.picks.iter().map(|p| p.owner.clone()).collect(),
@@ -150,6 +184,7 @@ impl Dashboard {
             _typed: typed,
         });
         self.keep_own(|own| own.repos_seen = now());
+        self.commands = None;
         self.close_menu();
         self.fill_picker(cx);
     }
@@ -224,6 +259,50 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// The arrows stay on the line they reached, wherever it moved, and on none if it left.
+    fn refill_picker(&mut self, reached: Option<(String, String)>, cx: &mut Context<Self>) {
+        self.fill_picker(cx);
+        if let Some(picker) = &mut self.picker {
+            picker.at = reached.and_then(|line| {
+                (0..picker.rows.len()).find(|n| picker.line(*n).as_ref() == Some(&line))
+            });
+        }
+    }
+
+    /// The arrows, from the search of the list.
+    pub(crate) fn step_pick(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| !picker.rows.is_empty()) else {
+            return;
+        };
+        let of = picker.rows.len() as isize;
+        let from = picker.at.map_or(if by > 0 { -1 } else { 0 }, |at| at as isize);
+        let at = (from + by).rem_euclid(of) as usize;
+        picker.at = Some(at);
+        picker.list.scroll_to_item(at, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// What a click on a line does: it folds an owner, shows the rest or takes a repo.
+    fn press_pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else { return };
+        let reached = picker.reached();
+        match picker.rows.get(n) {
+            Some(PickRow::Owner { name, open, .. }) => {
+                picker.folds.insert(name.clone(), !open);
+            }
+            Some(PickRow::More { owner, .. }) => {
+                picker.whole.insert(owner.clone());
+                // The first of the rest takes the place of this line.
+                if picker.at == Some(n) {
+                    return self.fill_picker(cx);
+                }
+            }
+            Some(&PickRow::Repo(at)) => return self.pick(at, window, cx),
+            None => return,
+        }
+        self.refill_picker(reached, cx);
+    }
+
     fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.picker.as_ref().and_then(|p| p.all.as_ref()?.get(n)) else { return };
         let (owner, name) = (repo.owner.clone(), repo.name.clone());
@@ -246,15 +325,16 @@ impl Dashboard {
                 picks.push(Pick { owner: me, repos: vec![] });
             }
         });
+        let reached = self.picker.as_ref().and_then(Picker::reached);
         self.arrange(window, cx);
-        self.fill_picker(cx);
+        self.refill_picker(reached, cx);
         // Several in a row ask GitHub once.
         let wait = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(900)).await;
             this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
         });
         if let Some(online) = &mut self.online {
-            online.chosen = wait;
+            (online.chosen, online.due) = (wait, true);
         }
     }
 
@@ -284,6 +364,7 @@ impl Dashboard {
                     .child(count)
                     .when(new > 0, |d| d.child(self.pill(lang.new_repos(new))))
                     .child(Icon::Open.draw(icon::SM, p.mid))
+                    .tooltip(ui::tip_keys(p, lang.choose_repos(), keys::REPOS))
                     .on_click(
                         cx.listener(|this, click, window, cx| {
                             this.toggle_picker(click, window, cx)
@@ -313,12 +394,33 @@ impl Dashboard {
         .h(px(picker.rows.len().min(MOST_ROWS) as f32 * ROW_H));
         let note = match (&picker.all, &picker.trouble) {
             (None, Some(fault)) => Some(said(fault, lang)),
-            (None, None) => Some(lang.loading()),
             (Some(_), _) if picker.rows.is_empty() => Some(lang.no_repos()),
             _ => None,
         };
+        // Lines the size of the ones to come, so the list does not jump when they do.
+        let awaited = picker.all.is_none() && picker.trouble.is_none();
+        let ghosts = [0.42, 0.3, 0.5, 0.36, 0.46, 0.28].into_iter().enumerate().map(|(n, wide)| {
+            div()
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .pl(px(34.))
+                .child(
+                    ui::skeleton(p, ("ghost-box", n), px(icon::LG))
+                        .map_element(|d| d.h(px(icon::LG))),
+                )
+                .child(ui::skeleton(p, ("ghost", n), relative(wide)))
+        });
+        let ghosts = div()
+            .id("repos-awaited")
+            .role(Role::Status)
+            .aria_label(lang.loading())
+            .children(ghosts)
+            .test_support();
         let list = ui::overlay(p)
             .w(px(420.))
+            .key_context(keys::CHOOSING)
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                 this.dismissed = Some((Menu::Repos, press.position));
                 this.close_picker(window, cx)
@@ -343,8 +445,10 @@ impl Dashboard {
             )
             .child(match note {
                 Some(note) => div().p(px(12.)).text_color(p.mid).child(note).into_any_element(),
+                None if awaited => ghosts.into_any_element(),
                 None => rows.into_any_element(),
             });
+        let list = ui::arrive(list, "repos-in", (0., -4.));
         let place = div().absolute().top(px(38.)).left_0().child(deferred(list).with_priority(2));
         Some(place.into_any_element())
     }
@@ -352,11 +456,19 @@ impl Dashboard {
     fn pick_row(&self, n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
         let picker = self.picker.as_ref()?;
-        let base =
-            div().w_full().h(px(ROW_H)).flex().items_center().gap(px(9.)).px(px(control::PAD));
+        let base = div()
+            .w_full()
+            .h(px(ROW_H))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .px(px(control::PAD))
+            .when(picker.at == Some(n), |d| d.bg(p.soft));
+        let press =
+            cx.listener(move |this, _: &ClickEvent, window, cx| this.press_pick(n, window, cx));
         Some(match picker.rows.get(n)? {
             PickRow::Owner { name, chosen, all, open } => {
-                let (owner, open) = (name.clone(), *open);
+                let open = *open;
                 base.id(("owner", n))
                     .role(Role::Button)
                     .aria_label(name.clone())
@@ -377,11 +489,7 @@ impl Dashboard {
                             .text_color(p.mid)
                             .child(format!("{chosen}/{all}")),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(picker) = &mut this.picker else { return };
-                        picker.folds.insert(owner.clone(), !open);
-                        this.fill_picker(cx);
-                    }))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }
@@ -395,11 +503,7 @@ impl Dashboard {
                     .text_color(p.mid)
                     .pressable(p, On::Card)
                     .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(picker) = &mut this.picker else { return };
-                        picker.whole.insert(owner.clone());
-                        this.fill_picker(cx);
-                    }))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }
@@ -428,7 +532,7 @@ impl Dashboard {
                         let age = self.clock.age(t);
                         div().flex_none().text_size(px(text::SM)).text_color(p.mid).child(age)
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }

@@ -1,8 +1,8 @@
 use crate::{
-    dashboard::{Dashboard, ease},
+    dashboard::Dashboard,
     icons::Icon,
     library::{DECODING, Picture, Pictures, decode},
-    theme::{icon, radius},
+    theme::{ease, icon, motion, radius},
 };
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::sync::Arc;
@@ -213,7 +213,7 @@ impl Dashboard {
         let image = img(source).absolute().object_fit(ObjectFit::Fill);
         let image = match zoom.from {
             Some(from) => image
-                .with_animation(("lens", zoom.step), ease(200), move |i, t| {
+                .with_animation(("lens", zoom.step), ease(motion::BASE), move |i, t| {
                     place(i, from.mix(lens, t))
                 })
                 .into_any_element(),

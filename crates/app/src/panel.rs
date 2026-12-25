@@ -1,8 +1,9 @@
 use crate::{
-    dashboard::{Dashboard, Selected, ease},
+    dashboard::{Dashboard, Selected},
     frame::{Row, slot},
     icons::Icon,
-    theme::{control, icon, text},
+    keys,
+    theme::{control, ease, icon, motion, text},
     ui::{self, On, Pressable},
 };
 use atalaya_core::{Column, Item, Kind, Line, View};
@@ -34,6 +35,7 @@ impl Dashboard {
         tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
         tabs.push((View::Shared, lang.shared()));
         tabs.push((View::History, lang.history()));
+        let chosen = tabs.iter().position(|(view, _)| *view == self.selected.view);
         let list = uniform_list(
             "lines",
             self.lines.len(),
@@ -71,10 +73,10 @@ impl Dashboard {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(div().flex().gap(px(2.)).children(tabs.into_iter().enumerate().map(
-                        |(i, (view, name))| {
+                    .child(self.tabs.row(p, On::Card, chosen, self.frames).gap(px(2.)).children(
+                        tabs.into_iter().enumerate().map(|(i, (view, name))| {
                             let on = view == self.selected.view;
-                            ui::segment(p, ("tab", i), name, on, On::Card)
+                            ui::segment(p, ("tab", i), name, on, On::Card, self.tabs.holds(i))
                                 .role(Role::Tab)
                                 .child(name)
                                 .when_some(self.tab_count(row, view), |d, n| {
@@ -90,8 +92,8 @@ impl Dashboard {
                                     this.select(Selected { repo, view }, window, cx)
                                 }))
                                 .test_support()
-                        },
-                    )))
+                        }),
+                    ))
                     .child(div().flex_1())
                     .child(
                         ui::icon_button(
@@ -101,6 +103,7 @@ impl Dashboard {
                             Icon::Copy,
                             On::Card,
                             true,
+                            Some(keys::COPY_LIST),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.copy_list(cx)))
                         .test_support(),
@@ -108,17 +111,25 @@ impl Dashboard {
                     .child(self.expand_button(cx))
                     .when(!home, |d| {
                         d.child(
-                            ui::icon_button(p, "close", lang.close(), Icon::Cross, On::Card, true)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.select(Selected::home(), window, cx)
-                                }))
-                                .test_support(),
+                            ui::icon_button(
+                                p,
+                                "close",
+                                lang.close(),
+                                Icon::Cross,
+                                On::Card,
+                                true,
+                                Some("escape"),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select(Selected::home(), window, cx)
+                            }))
+                            .test_support(),
                         )
                     }),
             )
             .child(div().relative().flex_1().min_h_0().child(list).with_animation(
                 SharedString::from(shown),
-                ease(180),
+                ease(motion::BASE),
                 |d, t| d.top(px(8. * (1. - t))).opacity(t),
             ))
     }
