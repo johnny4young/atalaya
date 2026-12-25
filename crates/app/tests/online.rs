@@ -301,6 +301,18 @@ fn main() {
     assert!(s.shows("viejo: Histórico") && s.shows("faro: 1 PRs"));
     s.capture("25-board");
     assert_eq!(home.store("ana").unwrap().own().picks.len(), 2);
+    assert!(s.shows("Espacio: Todos") && s.shows("taller-api: Histórico"), "nothing goes unseen");
+    s.click("Espacio: Todos");
+    s.settle();
+    s.click("Personal");
+    s.settle();
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Personal") && !s.shows("taller-api: Histórico"), "it stays there");
+    s.click("Espacio: Personal");
+    s.settle();
+    s.click("Todos");
+    s.settle();
 
     // Open a PR: its text and picture are read and kept.
     s.click("faro: 1 PRs");
@@ -566,7 +578,7 @@ fn main() {
         world.lock().unwrap().me = me;
         s.click("Actualizar");
         s.load();
-        s.click("Espacio: Personal");
+        s.click("Espacio: Todos");
         s.settle();
         s.click("taller");
         s.settle();

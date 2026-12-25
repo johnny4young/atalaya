@@ -447,7 +447,7 @@ pub fn list_markdown(lines: &[Line], space: &Space) -> String {
     let item = |repo_at: usize, item: usize| {
         let repo = &space.repos[repo_at];
         let i = &repo.items[item];
-        let url = i.url(space.owner_of(repo_at), &repo.name);
+        let url = i.url(space.owner_of(repo_at), repo.plain_name());
         format!("[{} {}]({url}): {}", repo.name, i.reference(), i.title)
     };
     for line in lines {

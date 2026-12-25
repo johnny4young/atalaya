@@ -16,6 +16,7 @@ fn main() {
     s.capture("1-start");
     assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
+    assert!(s.shows("taller-api: Histórico"), "it opens with the repos of every owner");
 
     s.point("almacen: 3 PRs");
     s.capture("31-explained");
@@ -142,9 +143,14 @@ fn main() {
     s.settle();
     s.capture("8-other-theme");
 
-    s.click("Espacio: Personal");
+    s.click("Espacio: Todos");
     s.settle();
     s.capture("9-spaces");
+    s.click("Personal");
+    s.settle();
+    assert!(s.shows("almacen: Histórico") && !s.shows("taller-api: Histórico"));
+    s.click("Espacio: Personal");
+    s.settle();
     s.click("taller");
     s.settle();
     assert!(s.shows("taller-api: Histórico") && !s.shows("almacen: Histórico"));

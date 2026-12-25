@@ -155,7 +155,7 @@ fn frame_of(
 
 impl Dashboard {
     pub fn new(
-        snapshot: Snapshot,
+        mut snapshot: Snapshot,
         library: Library,
         lang: Lang,
         demo: bool,
@@ -164,6 +164,7 @@ impl Dashboard {
     ) -> Self {
         gpui_kit::component::set_locale(&lang.code().to_lowercase());
         crate::menu::write(lang, cx);
+        snapshot.gather();
         let clock = Clock::of(&snapshot, lang);
         let period = clock.period(Since::default());
         let frame =
@@ -417,6 +418,10 @@ impl Dashboard {
         }
     }
 
+    fn space_name(&self, space: &Space) -> SharedString {
+        if space.is_all() { self.clock.lang.all().into() } else { space.name.clone().into() }
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
@@ -435,7 +440,7 @@ impl Dashboard {
             let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
                 this.open_space(i, window, cx)
             });
-            self.option(("space", i), s.name.clone().into(), i == self.space).on_click(open)
+            self.option(("space", i), self.space_name(s), i == self.space).on_click(open)
         });
         let spaces = (self.menu == Some(Menu::Spaces)).then(|| spaces.collect::<Vec<_>>());
         let spaces = spaces.map(|options| self.menu(options, cx).left_0());
@@ -488,8 +493,8 @@ impl Dashboard {
                     .child(
                         self.opener(
                             "spaces",
-                            format!("{}: {}", lang.space(), space.name),
-                            space.name.clone().into(),
+                            format!("{}: {}", lang.space(), self.space_name(space)),
+                            self.space_name(space),
                             Menu::Spaces,
                             cx,
                         )
@@ -1052,7 +1057,9 @@ impl Dashboard {
     /// Opens one PR of a row, next to the other PRs of its repo.
     fn open_pr(&mut self, repo: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let space = &self.snapshot.spaces[self.space];
-        let Some(at) = space.find(&space.owner, repo, id) else { return };
+        let Some(r) = space.own().iter().position(|r| r.name == repo) else { return };
+        let at = space.find(space.owner_of(r), space.repos[r].plain_name(), id);
+        let Some(at) = at else { return };
         let view = view_of(&space.repos[at.0].items[at.1]);
         self.select(Selected { repo: Some(repo.to_string().into()), view }, window, cx);
         self.open_item(at, window, cx);

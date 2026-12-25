@@ -100,7 +100,7 @@ pub fn issue_in(url: &str) -> Option<(&str, &str, &str)> {
 
 impl Space {
     pub fn find(&self, owner: &str, repo: &str, ids: &str) -> Option<(usize, usize)> {
-        let at = |&r: &usize| self.repos[r].name == repo && self.owner_of(r) == owner;
+        let at = |&r: &usize| self.repos[r].plain_name() == repo && self.owner_of(r) == owner;
         let r = (0..self.repos.len()).find(at)?;
         let numbered = |i: &Item| matches!(i.kind, Kind::Pr | Kind::Issue) && i.id == ids;
         Some((r, self.repos[r].items.iter().position(numbered)?))
@@ -160,7 +160,7 @@ impl Detail {
     /// The whole item as Markdown, ready to paste somewhere else.
     pub fn markdown(&self, owner: &str, repo: &Repo, item: &Item, clock: &Clock) -> String {
         let lang = clock.lang;
-        let mut out = format!("# {}\n\n- Repo: {owner}/{}\n", item.title, repo.name);
+        let mut out = format!("# {}\n\n- Repo: {owner}/{}\n", item.title, repo.plain_name());
         out += &format!("- {}: {}\n", lang.status(), lang.state(item));
         if !self.author.is_empty() {
             out += &format!("- {}: {}\n", lang.author(), self.author);
@@ -170,7 +170,7 @@ impl Detail {
             Some(t) => format!("- {}: {opened} → {}\n", lang.date_word(), clock.stamp(t)),
             None => format!("- {}: {opened}\n", lang.date_word()),
         };
-        out += &format!("- URL: {}\n", item.url(owner, &repo.name));
+        out += &format!("- URL: {}\n", item.url(owner, repo.plain_name()));
         if !self.body.trim().is_empty() {
             out += &format!("\n{}\n", self.body.trim());
         }

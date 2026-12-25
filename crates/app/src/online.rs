@@ -344,6 +344,7 @@ impl Dashboard {
     pub(crate) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &self.online else { return };
         let mut board = self.snapshot.clone();
+        board.spaces.retain(|s| !s.is_all());
         atalaya_github::arrange(&mut board, &online.me, &online.own.picks);
         self.replace(board, window, cx);
     }
@@ -598,7 +599,7 @@ impl Dashboard {
         let name = |board: &Snapshot, space: usize, (r, i): (usize, usize)| {
             let space = &board.spaces[space];
             let repo = &space.repos[r];
-            (space.owner_of(r).to_string(), repo.name.clone(), repo.items[i].key())
+            (space.owner_of(r).to_string(), repo.plain_name().to_string(), repo.items[i].key())
         };
         let (space, old) = (self.space, &self.snapshot);
         let place = self.reading.as_ref().and_then(|r| self.position(r.at));
@@ -613,7 +614,11 @@ impl Dashboard {
             board.last_visit = online.own.last_visit;
         }
         board.now = now();
-        let found = board.spaces.iter().position(|s| s.owner == owner);
+        board.gather();
+        // The first repo of another owner would go unseen from the space there was.
+        let first = board.spaces[0].is_all() && !old.spaces[0].is_all();
+        let found =
+            if first { Some(0) } else { board.spaces.iter().position(|s| s.owner == owner) };
         self.space = found.unwrap_or(0);
         let old = std::mem::replace(&mut self.snapshot, board);
         cx.background_spawn(async move { drop(old) }).detach();
@@ -621,7 +626,7 @@ impl Dashboard {
         let space = &self.snapshot.spaces[self.space];
         let find = |(owner, repo, key): &(String, String, String)| {
             let r = (0..space.repos.len())
-                .find(|&r| space.repos[r].name == *repo && space.owner_of(r) == owner)?;
+                .find(|&r| space.repos[r].plain_name() == repo && space.owner_of(r) == owner)?;
             Some((r, space.repos[r].items.iter().position(|i| i.key() == *key)?))
         };
         let places = places
