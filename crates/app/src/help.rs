@@ -3,6 +3,7 @@ use crate::{
     frame::Mark,
     icons::Icon,
     palette::{Palette, Tone},
+    theme::{icon, text},
 };
 use atalaya_core::{Ci, Clock, Column, Item, Level, Repo, Since, Sort, Space, View};
 use gpui_kit::{prelude::*, *};
@@ -389,8 +390,8 @@ impl Help {
             div()
                 .flex()
                 .gap(px(8.))
-                .children(note.mark.map(|(icon, tone)| {
-                    div().flex_none().pt(px(2.)).child(icon.draw(16., p.tone(tone)))
+                .children(note.mark.map(|(mark, tone)| {
+                    div().flex_none().pt(px(2.)).child(mark.draw(icon::MD, p.tone(tone)))
                 }))
                 .child(
                     div()
@@ -404,12 +405,12 @@ impl Help {
             .flex_col()
             .gap(px(4.))
             .max_w(px(360.))
-            .text_size(px(13.))
-            .line_height(px(20.))
+            .text_size(px(text::MD))
+            .line_height(px(text::LINE))
             .text_color(p.ink)
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(px(text::BASE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )

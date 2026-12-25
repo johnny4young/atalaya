@@ -2,6 +2,7 @@ use crate::{
     dashboard::{Dashboard, ease},
     icons::Icon,
     library::{DECODING, Picture, Pictures, decode},
+    theme::{icon, radius},
 };
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::sync::Arc;
@@ -233,10 +234,11 @@ impl Dashboard {
                 .items_center()
                 .justify_center()
                 .size(px(36.))
-                .rounded(px(9.))
+                .rounded(px(radius::SM))
                 .cursor_pointer()
                 .hover(|d| d.bg(rgba(0xffffff22)))
-                .child(icon.draw(18., white.into()))
+                .active(|d| d.bg(rgba(0xffffff38)))
+                .child(icon.draw(icon::LG, white.into()))
         };
         let several = zoom.urls.len() > 1;
         let count = several.then(|| lang.of(zoom.index + 1, zoom.urls.len()));
@@ -272,9 +274,14 @@ impl Dashboard {
                     .role(Role::Button)
                     .aria_label(format!("{}: {:.0} %", lang.fit(), lens.scale * 100.))
                     .w(px(60.))
+                    .h(px(36.))
                     .flex()
+                    .items_center()
                     .justify_center()
+                    .rounded(px(radius::SM))
                     .cursor_pointer()
+                    .hover(|d| d.bg(rgba(0xffffff22)))
+                    .active(|d| d.bg(rgba(0xffffff38)))
                     .child(format!("{:.0} %", lens.scale * 100.))
                     .on_click(cx.listener(|this, _, w, cx| this.picture_key("0", w, cx)))
                     .test_support(),

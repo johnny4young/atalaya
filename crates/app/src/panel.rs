@@ -2,12 +2,14 @@ use crate::{
     dashboard::{Dashboard, Selected, ease},
     frame::{Row, slot},
     icons::Icon,
+    theme::{control, icon, text},
+    ui::{self, On, Pressable},
 };
 use atalaya_core::{Column, Item, Kind, Line, View};
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::ops::Range;
 
-const LINE_H: f32 = 34.;
+const LINE_H: f32 = control::ROW;
 
 impl Dashboard {
     fn tab_count(&self, row: &Row, view: View) -> Option<SharedString> {
@@ -19,8 +21,7 @@ impl Dashboard {
     }
 
     pub(crate) fn panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let card =
-            div().flex_1().min_h_0().bg(self.palette.card).rounded(px(16.)).overflow_hidden();
+        let card = ui::surface(self.palette).flex_1().min_h_0().overflow_hidden();
         card.child(self.reader(cx).unwrap_or_else(|| self.list(cx).into_any_element()))
     }
 
@@ -66,29 +67,15 @@ impl Dashboard {
                     .child(
                         div()
                             .mr(px(10.))
-                            .text_size(px(17.))
+                            .text_size(px(text::LG))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
                     .child(div().flex().gap(px(2.)).children(tabs.into_iter().enumerate().map(
                         |(i, (view, name))| {
                             let on = view == self.selected.view;
-                            div()
-                                .id(("tab", i))
+                            ui::segment(p, ("tab", i), name, on, On::Card)
                                 .role(Role::Tab)
-                                .aria_label(name)
-                                .aria_selected(on)
-                                .flex()
-                                .items_center()
-                                .h(px(32.))
-                                .px(px(10.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .map(|d| match on {
-                                    true => d.bg(p.soft).font_weight(FontWeight::SEMIBOLD),
-                                    false => d.text_color(p.mid).hover(|d| d.bg(p.soft)),
-                                })
-                                .gap(px(5.))
                                 .child(name)
                                 .when_some(self.tab_count(row, view), |d, n| {
                                     d.child(
@@ -107,14 +94,21 @@ impl Dashboard {
                     )))
                     .child(div().flex_1())
                     .child(
-                        self.button("copy-list", lang.copy_list(), Icon::Copy)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_list(cx)))
-                            .test_support(),
+                        ui::icon_button(
+                            p,
+                            "copy-list",
+                            lang.copy_list(),
+                            Icon::Copy,
+                            On::Card,
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_list(cx)))
+                        .test_support(),
                     )
                     .child(self.expand_button(cx))
                     .when(!home, |d| {
                         d.child(
-                            self.button("close", lang.close(), Icon::Cross)
+                            ui::icon_button(p, "close", lang.close(), Icon::Cross, On::Card, true)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.select(Selected::home(), window, cx)
                                 }))
@@ -140,14 +134,12 @@ impl Dashboard {
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .aria_expanded(*open)
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.soft))
-                    .child(if *open { Icon::Open } else { Icon::Closed }.draw(16., p.mid))
+                    .pressable(p, On::Card)
+                    .child(if *open { Icon::Open } else { Icon::Closed }.draw(icon::MD, p.mid))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                     .children(count(n))
                     .child(div().flex_1())
-                    .child(div().text_size(px(13.)).text_color(p.mid).child(detail.clone()))
+                    .child(div().text_size(px(text::SM)).text_color(p.mid).child(detail.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.flipped.remove(&key) {
                             this.flipped.insert(key.clone());
@@ -161,7 +153,7 @@ impl Dashboard {
             Line::Group { title, count: n } => base
                 .items_end()
                 .pb(px(4.))
-                .text_size(px(14.))
+                .text_size(px(text::MD))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                 .children(count(n))
                 .into_any_element(),
@@ -173,7 +165,7 @@ impl Dashboard {
                 self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
             }
             Line::Link { repo, item, text } => {
-                let row = base.pl(px(38.)).child(Icon::Ok.draw(17., p.ok)).child(text.clone());
+                let row = base.pl(px(38.)).child(Icon::Ok.draw(icon::LG, p.ok)).child(text.clone());
                 self.opens(row, index, text.clone(), (*repo, *item), cx)
             }
             Line::Fact { title, text } => base
@@ -181,7 +173,7 @@ impl Dashboard {
                 .child(text.clone())
                 .into_any_element(),
             Line::Alert { title, package, urgent, detail } => base
-                .child(Icon::Attention.draw(18., if *urgent { p.bad } else { p.attention }))
+                .child(Icon::Attention.draw(icon::LG, if *urgent { p.bad } else { p.attention }))
                 .when(!title.is_empty(), |d| d.child(self.repo_name(title)))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(package.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_color(p.mid).child(detail.clone()))
@@ -202,9 +194,7 @@ impl Dashboard {
         row.id(("line", index))
             .role(Role::Button)
             .aria_label(label)
-            .rounded(px(9.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.soft))
+            .pressable(p, On::Card)
             .on_click(cx.listener(move |this, _, window, cx| this.open_item(at, window, cx)))
             .test_support()
             .into_any_element()
@@ -216,14 +206,14 @@ impl Dashboard {
             .flex_none()
             .w(px(100.))
             .truncate()
-            .text_size(px(13.))
+            .text_size(px(text::SM))
             .text_color(self.palette.mid)
             .child(name)
     }
 
     fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {
         let p = self.palette;
-        let (icon, tone) = Icon::of(item);
+        let (mark, tone) = Icon::of(item);
         // Suggested merge orders already say the repo in their heading.
         let whose = self.selected.repo.is_none() && rank.is_none();
         let title = match (item.kind, rank) {
@@ -231,45 +221,39 @@ impl Dashboard {
             (_, Some(_)) => format!("#{} {}", item.id, item.title),
             _ => item.title.clone(),
         };
-        let tally = |icon: Icon, n: usize| {
+        let tally = |sign: Icon, n: usize| {
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(3.))
-                .text_size(px(13.))
+                .text_size(px(text::SM))
                 .text_color(p.mid)
-                .child(icon.draw(15., p.mid))
+                .child(sign.draw(icon::SM, p.mid))
                 .child(n.to_string())
         };
         let bug = item.is_bug() && self.selected.view != View::Column(Column::Bugs);
         base.children(rank.map(|n| {
-            div().flex_none().w(px(16.)).text_size(px(13.)).text_color(p.mid).child(n.to_string())
+            div()
+                .flex_none()
+                .w(px(16.))
+                .text_size(px(text::SM))
+                .text_color(p.mid)
+                .child(n.to_string())
         }))
-        .child(icon.draw(18., p.tone(tone)))
+        .child(mark.draw(icon::LG, p.tone(tone)))
         .when(whose, |d| d.child(self.repo_name(repo)))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(14.5)).child(title))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(text::MD)).child(title))
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
-        .when(bug, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .px(px(8.))
-                    .rounded(px(9.))
-                    .bg(p.soft)
-                    .text_size(px(12.))
-                    .text_color(p.mid)
-                    .child("bug"),
-            )
-        })
+        .when(bug, |d| d.child(ui::badge(p, "bug", None)))
         .child(
             div()
                 .flex_none()
                 .min_w(px(52.))
                 .flex()
                 .justify_end()
-                .text_size(px(13.))
+                .text_size(px(text::SM))
                 .text_color(p.mid)
                 .child(note.to_string()),
         )

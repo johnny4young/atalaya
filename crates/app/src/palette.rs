@@ -8,10 +8,13 @@ pub struct Palette {
     pub mid: Hsla,
     pub line: Hsla,
     pub soft: Hsla,
+    /// Under the pointer while it is held down.
+    pub press: Hsla,
     pub ok: Hsla,
     pub run: Hsla,
     pub attention: Hsla,
     pub bad: Hsla,
+    pub dark: bool,
 }
 
 /// Colour only ever means state; everything else is ink or muted.
@@ -35,10 +38,12 @@ impl Palette {
             mid: c(0x59626b, 0xa0a9b1),
             line: c(0xdfe3e6, 0x2a2f34),
             soft: c(0xf3f5f6, 0x202428),
+            press: c(0xd3d8dc, 0x353b41),
             ok: c(0x1a7f45, 0x5fd08c),
             run: c(0x1765c1, 0x75b5ff),
             attention: c(0x8f5a00, 0xf0b44c),
             bad: c(0xc02a20, 0xff8b7e),
+            dark,
         }
     }
 

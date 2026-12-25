@@ -47,6 +47,7 @@ impl Screen {
             platform::current_headless_renderer,
         );
         cx.update(gpui_kit::init);
+        cx.update(|cx| atalaya::load_fonts(cx).expect("the packed fonts load"));
         cx.update(atalaya::menu::init);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
