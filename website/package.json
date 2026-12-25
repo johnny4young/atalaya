@@ -15,5 +15,11 @@
     "@fontsource-variable/chivo": "^5.3.1",
     "@fontsource-variable/chivo-mono": "^5.3.1",
     "astro": "^7.5.3"
+  },
+  "overrides": {
+    "svgo": {
+      "css-select": "^7.0.0",
+      "css-what": "^8.1.0"
+    }
   }
 }
