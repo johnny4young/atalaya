@@ -23,9 +23,18 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Files]
 Source: "..\dist\Atalaya\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\installed\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Atalaya"; Filename: "{app}\Atalaya.exe"
 
 [Run]
 Filename: "{app}\Atalaya.exe"; Description: "{cm:LaunchProgram,Atalaya}"; Flags: nowait postinstall skipifsilent
+; After an update, the program that asked for it comes back.
+Filename: "{app}\Atalaya.exe"; Flags: nowait skipifnotsilent; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;

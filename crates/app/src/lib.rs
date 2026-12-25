@@ -15,6 +15,7 @@ mod reading;
 mod stall;
 mod theme;
 mod ui;
+pub mod updates;
 mod zoom;
 
 pub use dashboard::Dashboard;

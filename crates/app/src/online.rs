@@ -5,10 +5,12 @@ use crate::{
     library::Library,
     theme::{control, icon},
     ui::{self, On},
+    updates::Way,
 };
 use atalaya_core::{Clock, Lang, Snapshot, Space};
 use atalaya_github::{
-    Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, refresh,
+    Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, newer,
+    refresh,
 };
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
@@ -25,6 +27,8 @@ const AFTER_TROUBLE: i64 = 20;
 const AFTER_A_LIMIT: i64 = 10 * 60;
 /// Requests kept for the user's other tools.
 const RESERVE: usize = 1000;
+/// Between two looks for a new version of Atalaya.
+const VERSION: Duration = Duration::from_secs(24 * 60 * 60);
 /// Coming back later than this starts a new visit.
 const AWAY: i64 = 60 * 60;
 
@@ -64,6 +68,15 @@ pub(crate) struct Online {
     /// The refresh after choosing repos, which goes on when the list closes.
     pub chosen: Task<()>,
     pub connect: crate::connect::Connect,
+    news: Option<News>,
+}
+
+/// Says there is a new version when nothing installs it by itself.
+struct News {
+    way: Way,
+    looked: Option<Instant>,
+    version: Option<String>,
+    look: Task<()>,
 }
 
 impl Online {
@@ -153,6 +166,7 @@ impl Dashboard {
             work: Task::ready(()),
             chosen: Task::ready(()),
             connect: Default::default(),
+            news: None,
         };
         let (dark, split) = (online.settings.dark, online.settings.split);
         board.now = now();
@@ -411,6 +425,65 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// From now on shows new versions, with the command that gets them.
+    pub fn announce(&mut self, way: Way) {
+        if let Some(online) = &mut self.online {
+            let look = Task::ready(());
+            online.news = Some(News { way, looked: None, version: None, look });
+        }
+    }
+
+    fn look_for_version(&mut self, cx: &mut Context<Self>) {
+        let Some(Online { news: Some(news), access: Access::Open(source), .. }) = &mut self.online
+        else {
+            return;
+        };
+        let clock = cx.background_executor().now();
+        if news.looked.is_some_and(|looked| clock - looked < VERSION) {
+            return;
+        }
+        news.looked = Some(clock);
+        let source = source.clone();
+        let found = cx.background_spawn(async move { newer(&*source, env!("CARGO_PKG_VERSION")) });
+        news.look = cx.spawn(async move |this, cx| {
+            let found = found.await;
+            this.update(cx, |this, cx| {
+                let Some(online) = &mut this.online else { return };
+                let Some(news) = &mut online.news else { return };
+                match found {
+                    Ok(version) => news.version = version,
+                    Err(fault) => {
+                        // Without an answer, the next refresh asks again.
+                        news.looked = None;
+                        online.home.log(&format!("{} version: {fault}", now()));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The new version. One click copies the command that gets it.
+    pub(crate) fn new_version(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (p, lang) = (self.palette, self.clock.lang);
+        let news = self.online.as_ref()?.news.as_ref()?;
+        let version = news.version.as_ref()?;
+        let (command, says) = ((news.way.command)(version), (news.way.says)(lang));
+        let text = format!("Atalaya {version}");
+        let chip = ui::button(p, "version", format!("{text}: {says}"), On::Ground)
+            .px(px(control::PAD))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.run)
+            .child(Icon::Download.draw(icon::SM, p.run))
+            .child(text)
+            .tooltip(ui::tip(p, says))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy(command.clone(), this.clock.lang.command_copied(), cx)
+            }));
+        Some(chip.test_support().into_any_element())
+    }
+
     fn synced(
         &mut self,
         done: Result<(Snapshot, String, Report), Fault>,
@@ -444,6 +517,7 @@ impl Dashboard {
                 if current {
                     self.replace(board, window, cx);
                 }
+                self.look_for_version(cx);
             }
             Err(Fault::Switched(me)) if !online.me.eq_ignore_ascii_case(&me) => {
                 if self.enter(&me, window, cx) {

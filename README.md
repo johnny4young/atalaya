@@ -52,12 +52,14 @@ Download it from [Releases](https://github.com/johnny4young/atalaya/releases):
 
 | System | File |
 |---|---|
-| macOS, Apple Silicon or Intel | `Atalaya-<version>-macos.dmg` |
+| macOS 12 or later, Apple Silicon or Intel | `Atalaya-<version>-macos.dmg` |
 | Windows 10 or 11 | `Atalaya-<version>-windows-x86_64-setup.exe`, or the `.zip` to run it without installing |
 | Debian 12 or later, Ubuntu 22.04 or later | `atalaya_<version>_amd64.deb` or `arm64` |
 | Other Linux with glibc 2.35 or later | `atalaya-<version>-linux-<processor>.tar.gz` |
 
 On Ubuntu 22.04 and Debian 12 the window stays black without a graphics card, as in a virtual machine.
+
+On macOS, and on Windows with the installer, Atalaya finds new versions, checks that they are signed by its author and offers to install them. It sends nothing about you or your repositories. In the other packages, the header shows the new version and a click copies the command that installs the `.deb` or downloads the others.
 
 You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, is too old or has no session, the window guides you.
 
@@ -117,6 +119,10 @@ cargo test --workspace
 The window tests drive the real one off screen, so nothing opens, over an invented board and an invented GitHub. Set `CAPTURES=<folder>` to keep a PNG of each state. `cargo bench` reports how long a frame takes to build.
 
 To publish a version, change it in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, merge both, and push the tag `v<version>`: the packages are built, tried and published from there.
+
+`scripts/update-key.sh` makes the key that signs them, once, on a Mac: its private half stays in the Keychain and in the `UPDATE_KEY` secret, and `packaging/update-key.txt` has the other one. Without both, no version is published. `scripts/try-update.sh` and `scripts/try-update.ps1` check that an installed app replaces itself.
+
+`scripts/signing-secrets.sh` keeps in the repository the Developer ID of that Mac and the key that notarizes, and without them no version is published either. To try both without publishing, run the workflow by hand: `gh workflow run release.yml`.
 
 ## Credits
 

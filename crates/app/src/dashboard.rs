@@ -38,6 +38,8 @@ const HELP_AFTER: Duration = Duration::from_millis(350);
 const PANEL_MIN: f32 = 170.;
 /// Window width from which every period fits in the header; below it they go in a menu.
 const ALL_PERIODS: f32 = 1340.;
+/// What a new version takes from them.
+const VERSION: f32 = 140.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Menu {
@@ -423,7 +425,9 @@ impl Dashboard {
         let p = self.palette;
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
-        let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS;
+        let version = self.new_version(cx);
+        let taken = if version.is_some() { VERSION } else { 0. };
+        let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS + taken;
         let named = |since: Since| SharedString::from(self.clock.named(since));
         let hint = |d: Stateful<Div>, since: Since| match since {
             Since::LastVisit => d.tooltip(ui::tip(p, lang.last_visit())),
@@ -488,6 +492,7 @@ impl Dashboard {
             .child(self.repos_button(cx))
             .child(div().flex_1())
             .child(periods)
+            .children(version.map(|d| div().ml(px(8.)).child(d)))
             .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
                 ui::button(p, "language", language.clone(), On::Ground)

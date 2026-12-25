@@ -97,6 +97,12 @@ fn start() -> Result<()> {
         // Without them the system font stands in.
         atalaya::load_fonts(cx).ok();
         atalaya::menu::init(cx);
+        // A version without its updater still works, and the log says why.
+        let updater = board.is_none()
+            && atalaya::updates::start(lang, cx).unwrap_or_else(|error| {
+                home.log(&format!("updater: {error:#}"));
+                false
+            });
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -122,8 +128,11 @@ fn start() -> Result<()> {
             cx.new(|cx| match board {
                 Some((board, library)) => Dashboard::new(board, library, lang, demo, window, cx),
                 None => {
-                    let live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
+                    let mut live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
                     live.watch(window, cx);
+                    if let Some(way) = atalaya::updates::way().filter(|_| !updater) {
+                        live.announce(way);
+                    }
                     live
                 }
             })
