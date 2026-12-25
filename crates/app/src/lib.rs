@@ -13,9 +13,12 @@ mod panel;
 mod picker;
 mod reading;
 mod stall;
+mod theme;
+mod ui;
 pub mod updates;
 mod zoom;
 
 pub use dashboard::Dashboard;
 pub use icons::Assets;
 pub use library::Library;
+pub use theme::load_fonts;

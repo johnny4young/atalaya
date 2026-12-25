@@ -3,6 +3,8 @@ use crate::{
     dashboard::Dashboard,
     icons::Icon,
     online::{Access, Online},
+    theme::{Lift, icon, radius, text},
+    ui,
 };
 use atalaya_github::{Fault, NEEDED, install};
 use futures::StreamExt;
@@ -98,7 +100,11 @@ impl Dashboard {
             return None;
         }
         let title = |text: &'static str| {
-            div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(text)
+            div()
+                .text_size(px(text::XL))
+                .line_height(px(text::LINE_XL))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
         };
         let mono = |text: String, size: f32| {
             div()
@@ -106,7 +112,7 @@ impl Dashboard {
                 .justify_center()
                 .py(px(14.))
                 .px(px(16.))
-                .rounded(px(10.))
+                .rounded(px(radius::MD))
                 .bg(p.soft)
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_size(px(size))
@@ -140,7 +146,7 @@ impl Dashboard {
                         let said = div().id("old-gh").role(Role::Status).aria_label(old.clone());
                         said.child(old).test_support()
                     }))
-                    .children(way.command.map(|command| mono(command.into(), 15.)))
+                    .children(way.command.map(|command| mono(command.into(), text::BASE)))
                     .child(div().text_color(p.mid).child(said))
                     .child(act.test_support())
             }
@@ -154,7 +160,7 @@ impl Dashboard {
                     },
                 ));
                 card.child(title(lang.type_code()))
-                    .child(mono(code.clone(), 30.))
+                    .child(mono(code.clone(), text::DISPLAY))
                     .child(act.test_support())
                     .child(
                         div()
@@ -163,17 +169,16 @@ impl Dashboard {
                             .justify_center()
                             .gap(px(8.))
                             .text_color(p.mid)
-                            .child(Icon::Running.draw(17., p.run))
+                            .child(Icon::Running.draw(icon::MD, p.run))
                             .child(lang.waiting()),
                     )
             }
             _ => {
                 let asking = connect.login.is_some();
                 let text = if asking { lang.asking_code() } else { lang.log_in() };
-                let act =
-                    self.act("log-in", text).when(asking, |d| d.opacity(0.6)).when(!asking, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
-                    });
+                let act = ui::primary(p, "log-in", text, !asking).when(!asking, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
+                });
                 let trouble = connect.trouble.clone().or_else(|| match fault {
                     Fault::Other(why) => Some(why.clone()),
                     _ => None,
@@ -191,22 +196,7 @@ impl Dashboard {
 
     /// The main action of a card.
     fn act(&self, id: &'static str, text: &'static str) -> Stateful<Div> {
-        let p = self.palette;
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(text)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(42.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .bg(p.ink)
-            .text_color(p.card)
-            .font_weight(FontWeight::SEMIBOLD)
-            .hover(|d| d.opacity(0.88))
-            .child(text)
+        ui::primary(self.palette, id, text, true)
     }
 
     /// A card in the middle of the window, over everything else.
@@ -214,11 +204,11 @@ impl Dashboard {
         let p = self.palette;
         let card = card
             .id("card")
-            .rounded(px(16.))
+            .rounded(px(radius::XL))
             .bg(p.card)
             .border_1()
             .border_color(p.line)
-            .shadow_lg()
+            .shadow(p.shadow(Lift::Sheet))
             // A click inside is not a click on what closes it.
             .on_click(|_, _, cx| cx.stop_propagation());
         div()

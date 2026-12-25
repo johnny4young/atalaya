@@ -3,6 +3,9 @@ use crate::{
     dashboard::{Dashboard, Menu},
     icons::Icon,
     online::{Access, now, said},
+    palette::Tone,
+    theme::{control, icon, radius, text},
+    ui::{self, On, Pressable},
 };
 use atalaya_github::{Fault, Listed, Pick, list};
 use gpui_kit::{
@@ -17,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-const ROW_H: f32 = 36.;
+const ROW_H: f32 = control::ROW;
 const MOST_ROWS: usize = 13;
 /// Repos an owner shows at first, so the next owner is in sight.
 const AT_FIRST: usize = 10;
@@ -273,16 +276,14 @@ impl Dashboard {
                     .aria_expanded(self.picker.is_some())
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .h(px(34.))
-                    .px(px(10.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
+                    .gap(px(control::GAP))
+                    .h(px(control::MD))
+                    .px(px(control::PAD))
                     .text_color(p.mid)
-                    .hover(|d| d.bg(p.card))
+                    .pressable(p, On::Ground)
                     .child(count)
                     .when(new > 0, |d| d.child(self.pill(lang.new_repos(new))))
-                    .child(Icon::Open.draw(14., p.mid))
+                    .child(Icon::Open.draw(icon::SM, p.mid))
                     .on_click(
                         cx.listener(|this, click, window, cx| {
                             this.toggle_picker(click, window, cx)
@@ -295,17 +296,7 @@ impl Dashboard {
     }
 
     fn pill(&self, text: impl Into<SharedString>) -> Div {
-        let p = self.palette;
-        div()
-            .flex_none()
-            .px(px(7.))
-            .rounded(px(8.))
-            .bg(p.run.opacity(0.12))
-            .text_color(p.run)
-            .text_size(px(12.))
-            .line_height(px(19.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(text.into())
+        ui::badge(self.palette, text, Some(Tone::Running))
     }
 
     fn picker_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -326,15 +317,8 @@ impl Dashboard {
             (Some(_), _) if picker.rows.is_empty() => Some(lang.no_repos()),
             _ => None,
         };
-        let list = div()
+        let list = ui::overlay(p)
             .w(px(420.))
-            .p(px(8.))
-            .rounded(px(14.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .occlude()
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                 this.dismissed = Some((Menu::Repos, press.position));
                 this.close_picker(window, cx)
@@ -346,9 +330,9 @@ impl Dashboard {
                     .gap(px(8.))
                     .mb(px(6.))
                     .pl(px(12.))
-                    .rounded(px(9.))
+                    .rounded(px(radius::SM))
                     .bg(p.soft)
-                    .child(Icon::Search.draw(16., p.mid))
+                    .child(Icon::Search.draw(icon::MD, p.mid))
                     .child(
                         div().flex_1().child(
                             Input::new(&picker.search)
@@ -368,14 +352,8 @@ impl Dashboard {
     fn pick_row(&self, n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
         let picker = self.picker.as_ref()?;
-        let base = div()
-            .w_full()
-            .h(px(ROW_H))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .px(px(10.))
-            .rounded(px(8.));
+        let base =
+            div().w_full().h(px(ROW_H)).flex().items_center().gap(px(9.)).px(px(control::PAD));
         Some(match picker.rows.get(n)? {
             PickRow::Owner { name, chosen, all, open } => {
                 let (owner, open) = (name.clone(), *open);
@@ -383,9 +361,8 @@ impl Dashboard {
                     .role(Role::Button)
                     .aria_label(name.clone())
                     .aria_expanded(open)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.soft))
-                    .child(if open { Icon::Open } else { Icon::Closed }.draw(15., p.mid))
+                    .pressable(p, On::Card)
+                    .child(if open { Icon::Open } else { Icon::Closed }.draw(icon::MD, p.mid))
                     .child(
                         div()
                             .flex_1()
@@ -395,7 +372,10 @@ impl Dashboard {
                             .child(name.clone()),
                     )
                     .child(
-                        div().text_size(px(13.)).text_color(p.mid).child(format!("{chosen}/{all}")),
+                        div()
+                            .text_size(px(text::SM))
+                            .text_color(p.mid)
+                            .child(format!("{chosen}/{all}")),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(picker) = &mut this.picker else { return };
@@ -412,9 +392,8 @@ impl Dashboard {
                     .role(Role::Button)
                     .aria_label(format!("{owner}: {text}"))
                     .pl(px(61.))
-                    .cursor_pointer()
                     .text_color(p.mid)
-                    .hover(|d| d.bg(p.soft))
+                    .pressable(p, On::Card)
                     .child(text)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let Some(picker) = &mut this.picker else { return };
@@ -428,27 +407,26 @@ impl Dashboard {
                 let at = *at;
                 let repo = picker.all.as_ref()?.get(at)?;
                 let on = self.is_picked(&repo.owner, &repo.name);
-                let icon = if on { Icon::Checked } else { Icon::Unchecked };
+                let check = if on { Icon::Checked } else { Icon::Unchecked };
                 let lock = div()
                     .id(("lock", n))
                     .role(Role::Image)
                     .aria_label(lang.private())
-                    .child(Icon::Lock.draw(13., p.mid));
+                    .child(Icon::Lock.draw(icon::SM, p.mid));
                 base.id(("repo", n))
                     .role(Role::CheckBox)
                     .aria_label(format!("{}/{}", repo.owner, repo.name))
                     .aria_selected(on)
                     .pl(px(34.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.soft))
-                    .child(icon.draw(18., if on { p.ink } else { p.mid }))
+                    .pressable(p, On::Card)
+                    .child(check.draw(icon::LG, if on { p.ink } else { p.mid }))
                     .child(div().min_w_0().truncate().child(repo.name.clone()))
                     .when(repo.private, |d| d.child(lock))
                     .when(repo.created > picker.seen, |d| d.child(self.pill(lang.new_one())))
                     .child(div().flex_1())
                     .children(repo.pushed.map(|t| {
                         let age = self.clock.age(t);
-                        div().flex_none().text_size(px(13.)).text_color(p.mid).child(age)
+                        div().flex_none().text_size(px(text::SM)).text_color(p.mid).child(age)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
                     .test_support()

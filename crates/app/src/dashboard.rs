@@ -9,6 +9,8 @@ use crate::{
     picker::Picker,
     reading::{Reading, view_of},
     stall::{self, Waiting},
+    theme::{FONT, control, icon, radius, text},
+    ui::{self, On, Pressable},
     zoom::Zoom,
 };
 use atalaya_core::{Clock, Column, Lang, Line, Period, Since, Snapshot, Sort, Space, View};
@@ -138,7 +140,7 @@ fn frame_of(
         if text.is_empty() {
             return 0.;
         }
-        let font = Font { weight, features: tabular(), ..font(".SystemUIFont") };
+        let font = Font { weight, features: tabular(), ..font(FONT) };
         let run = TextRun {
             len: text.len(),
             font,
@@ -255,6 +257,8 @@ impl Dashboard {
         let theme = Theme::global_mut(cx);
         (theme.link, theme.link_hover) = (self.palette.run, self.palette.ink);
         (theme.border, theme.table_hover) = (self.palette.line, self.palette.soft);
+        (theme.font_family, theme.font_size) = (FONT.into(), px(text::BASE));
+        theme.radius = px(radius::SM);
         cx.notify();
     }
 
@@ -426,9 +430,7 @@ impl Dashboard {
         let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS + taken;
         let named = |since: Since| SharedString::from(self.clock.named(since));
         let hint = |d: Stateful<Div>, since: Since| match since {
-            Since::LastVisit => {
-                d.tooltip(move |window, cx| Tooltip::new(lang.last_visit()).build(window, cx))
-            }
+            Since::LastVisit => d.tooltip(ui::tip(p, lang.last_visit())),
             _ => d,
         };
         let spaces = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
@@ -447,20 +449,8 @@ impl Dashboard {
             if !wide {
                 return hint(self.option(("since", i), named(since), on), since).on_click(set);
             }
-            hint(div().id(("since", i)), since)
+            hint(ui::segment(p, ("since", i), named(since), on, On::Ground), since)
                 .role(Role::Button)
-                .aria_label(named(since))
-                .aria_selected(on)
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .map(|d| match on {
-                    true => d.bg(p.card).font_weight(FontWeight::SEMIBOLD),
-                    false => d.text_color(p.mid).hover(|d| d.text_color(p.ink)),
-                })
                 .child(named(since))
                 .on_click(set)
         });
@@ -478,6 +468,7 @@ impl Dashboard {
                 )
                 .children(open.then(|| self.menu(periods, cx).right_0()))
         };
+        let language = format!("{}: {}", lang.language(), lang.name());
         TitleBar::new()
             .h(px(HEADER))
             .bg(p.bg)
@@ -493,7 +484,7 @@ impl Dashboard {
                             Menu::Spaces,
                             cx,
                         )
-                        .text_size(px(17.))
+                        .text_size(px(text::LG))
                         .test_support(),
                     )
                     .children(spaces),
@@ -504,38 +495,18 @@ impl Dashboard {
             .children(version.map(|d| div().ml(px(8.)).child(d)))
             .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
-                div()
-                    .id("language")
-                    .role(Role::Button)
-                    .aria_label(format!("{}: {}", lang.language(), lang.name()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(34.))
+                ui::button(p, "language", language.clone(), On::Ground)
                     .ml(px(8.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
+                    .text_size(px(text::SM))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|d| d.bg(p.card))
                     .child(lang.code())
+                    .tooltip(ui::tip(p, language))
                     .on_click(cx.listener(|this, _, window, cx| this.change_language(window, cx)))
                     .test_support(),
             )
             .child(
-                div()
-                    .id("theme")
-                    .role(Role::Button)
-                    .aria_label(lang.change_theme())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(34.))
+                ui::icon_button(p, "theme", lang.change_theme(), Icon::Theme, On::Ground, true)
                     .mr(px(MARGIN - 8.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.card))
-                    .child(Icon::Theme.draw(18., p.ink))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
                     .test_support(),
             )
@@ -550,22 +521,12 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
+        ui::button(p, id, label, On::Ground)
             .aria_expanded(self.menu == Some(menu))
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+            .px(px(control::PAD))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|d| d.bg(p.card))
             .child(text)
-            .child(Icon::Open.draw(14., p.mid))
+            .child(Icon::Open.draw(icon::SM, p.mid))
             .on_click(cx.listener(move |this, click, _, cx| {
                 let close = this.just_closed(menu, click) || this.menu == Some(menu);
                 this.menu = if close { None } else { Some(menu) };
@@ -574,34 +535,12 @@ impl Dashboard {
     }
 
     fn option(&self, id: (&'static str, usize), text: SharedString, on: bool) -> Stateful<Div> {
-        let p = self.palette;
-        div()
-            .id(id)
-            .role(Role::MenuItem)
-            .aria_label(text.clone())
-            .aria_selected(on)
-            .px(px(12.))
-            .h(px(34.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .hover(|d| d.bg(p.soft))
-            .child(text)
+        ui::option(self.palette, id, text, on)
     }
 
     fn menu(&self, options: Vec<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let list = div()
+        let list = ui::overlay(self.palette)
             .min_w(px(210.))
-            .p(px(6.))
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .occlude()
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
                 this.dismissed = this.menu.take().map(|menu| (menu, press.position));
                 cx.notify()
@@ -699,13 +638,11 @@ impl Dashboard {
         let row_h = self.row_h();
         let columns = self.columns(window);
         let body_h = self.frame.rows.len() as f32 * row_h;
-        div()
+        ui::surface(p)
             .id("board")
             .role(Role::Table)
             .aria_label(self.clock.lang.projects())
             .flex_none()
-            .bg(p.card)
-            .rounded(px(16.))
             .px(px(INSET))
             .pb(px(4.))
             .on_hover(cx.listener(|this, over, _, _| this.pointed = *over))
@@ -758,14 +695,15 @@ impl Dashboard {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .text_size(px(13.))
+                            .h(px(control::SM))
+                            .px(px(control::PAD))
+                            .text_size(px(text::SM))
                             .text_color(if on { p.ink } else { p.mid })
                             .cursor_pointer()
                             .hover(|d| d.text_color(p.ink))
+                            .active(|d| d.opacity(0.7))
                             .child(if sort == Sort::LastCommit { lang.last() } else { title })
-                            .when(on, |d| d.child(arrow.draw(14., p.ink)))
+                            .when(on, |d| d.child(arrow.draw(icon::SM, p.ink)))
                             .tooltip_show_delay(HELP_AFTER)
                             .tooltip(move |window, cx| {
                                 help_card(&dashboard, window, cx, move |d| {
@@ -787,7 +725,7 @@ impl Dashboard {
             .top(px(28.))
             .flex()
             .whitespace_nowrap()
-            .text_size(px(11.))
+            .text_size(px(text::XS))
             .line_height(px(14.))
             .text_color(self.palette.mid)
     }
@@ -831,7 +769,7 @@ impl Dashboard {
     fn selection(&self, window: &Window) -> Option<AnyElement> {
         let to = self.place(window)?;
         let from = self.slide_from.unwrap_or(to);
-        let shape = div().absolute().rounded(px(9.)).bg(self.palette.ink);
+        let shape = div().absolute().rounded(px(radius::SM)).bg(self.palette.ink);
         let place = move |d: Div, t: f32| {
             let at = |i: usize| px(from[i] + (to[i] - from[i]) * t);
             d.left(at(0)).top(at(1)).w(at(2)).h(at(3))
@@ -898,7 +836,7 @@ impl Dashboard {
             .bottom_0()
             .flex()
             .items_center()
-            .text_size(px(13.))
+            .text_size(px(text::SM))
             .text_color(self.palette.mid)
             .child(text)
     }
@@ -917,7 +855,9 @@ impl Dashboard {
         let to = Selected { repo: row.repo.clone(), view };
         let on = self.selected == to;
         let top = (self.row_h() - height) / 2.;
-        let hover = if row.repo.is_none() { p.card } else { p.soft };
+        // The totals stand on a tinted row.
+        let under = if row.repo.is_none() { On::Soft } else { On::Card };
+        let plain = !on && !matches!(view, View::Column(_));
         div()
             .id(SharedString::from(format!("{}/{view:?}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Button)
@@ -929,9 +869,14 @@ impl Dashboard {
             .h(px(height))
             .flex()
             .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .when(!on && !matches!(view, View::Column(_)), |d| d.hover(|d| d.bg(hover)))
+            // A number answers the pointer in its pill.
+            .map(|d| {
+                if plain {
+                    d.pressable(p, under)
+                } else {
+                    d.rounded(px(radius::SM)).cursor_pointer()
+                }
+            })
             .when(on, |d| d.text_color(p.card))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let to = if this.selected == to { Selected::home() } else { to.clone() };
@@ -965,7 +910,7 @@ impl Dashboard {
             .pl(px(if row.mark.is_some() { 8. } else { 32. }))
             .gap(px(6.))
             .overflow_hidden()
-            .text_size(px(14.))
+            .text_size(px(text::MD))
             .children(row.mark.as_ref().map(|m| self.mark(m, on)))
             .children(row.status.reasons.iter().take(shown).enumerate().flat_map(
                 |(n, (text, tone))| {
@@ -997,7 +942,9 @@ impl Dashboard {
         let empty = cell.count == 0;
         let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
+        // Named, so it can answer a press anywhere in its cell.
         let pill = div()
+            .id(SharedString::from(format!("{group}/pill")))
             .flex_none()
             .flex()
             .justify_end()
@@ -1005,13 +952,14 @@ impl Dashboard {
             .w(px(widths.pill))
             .h(px(30.))
             .px(px(9.))
-            .rounded(px(9.))
+            .rounded(px(radius::SM))
             .overflow_hidden()
-            .text_size(px(16.))
+            .text_size(px(text::LG))
             .when(!empty, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(!empty && !on, |d| {
                 d.bg(if row.repo.is_none() { p.card } else { p.soft })
                     .group_hover(group.clone(), |d| d.bg(p.line))
+                    .group_active(group.clone(), |d| d.bg(p.press))
             })
             .when(empty && !on, |d| d.text_color(p.mid))
             .child(roll(&cell.text));
@@ -1035,7 +983,7 @@ impl Dashboard {
                 d.child(
                     div()
                         .flex()
-                        .text_size(px(13.))
+                        .text_size(px(text::SM))
                         .child(delta(&cell.opened, widths.opened[slot(column)]))
                         .when(column != Column::Unreleased, |d| {
                             d.child(
@@ -1077,8 +1025,9 @@ impl Dashboard {
                     .gap(px(3.))
                     .pr(px(6.))
                     .cursor_pointer()
+                    .active(|d| d.opacity(0.6))
                     .child(self.mark(&chip.mark, false))
-                    .child(roll(&chip.count).text_size(px(13.)).text_color(p.mid))
+                    .child(roll(&chip.count).text_size(px(text::SM)).text_color(p.mid))
                     .tooltip_show_delay(HELP_AFTER)
                     .tooltip(move |window, cx| {
                         let repo = repo.clone();
@@ -1118,19 +1067,19 @@ impl Dashboard {
     fn mark(&self, mark: &Live<Mark>, on: bool) -> AnyElement {
         let (icon, tone) = mark.value;
         let color = if on { self.palette.card } else { self.palette.tone(tone) };
-        let icon = icon.draw(18., color);
+        let icon = icon.draw(icon::LG, color);
         if mark.id == 0 {
             return icon.into_any_element();
         }
         // The box keeps its size while the icon pops, so its neighbours stay still.
         div()
             .flex_none()
-            .size(px(18.))
+            .size(px(icon::LG))
             .flex()
             .items_center()
             .justify_center()
             .child(icon.with_animation(("pop", mark.id), ease(220), |icon, t| {
-                icon.size(px(18. * (0.4 + 0.6 * t))).opacity(t)
+                icon.size(px(icon::LG * (0.4 + 0.6 * t))).opacity(t)
             }))
             .into_any_element()
     }
@@ -1153,13 +1102,10 @@ fn help_card(
             help.draw(p).id("help").role(Role::Tooltip).aria_label(title).test_support()
         }))
     };
-    Tooltip::element(card)
-        .bg(p.card)
-        .border_color(p.line)
-        .rounded(px(12.))
+    ui::floating(Tooltip::element(card), p)
+        .rounded(px(radius::LG))
         .px(px(14.))
         .py(px(10.))
-        .shadow_lg()
         .build(window, cx)
 }
 
@@ -1205,10 +1151,10 @@ impl Render for Dashboard {
             .flex_col()
             .bg(p.bg)
             .text_color(p.ink)
-            .font_family(".SystemUIFont")
+            .font_family(FONT)
             .font_features(tabular())
-            .text_size(px(15.))
-            .line_height(px(22.))
+            .text_size(px(text::BASE))
+            .line_height(px(text::LINE))
             .child(self.header(window, cx))
             .child(
                 div()

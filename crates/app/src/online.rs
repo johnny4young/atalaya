@@ -1,12 +1,19 @@
 //! The board kept up to date from GitHub, with few requests and out of the window's thread.
-use crate::{dashboard::Dashboard, icons::Icon, library::Library, updates::Way};
+use crate::{
+    dashboard::Dashboard,
+    icons::Icon,
+    library::Library,
+    theme::{control, icon},
+    ui::{self, On},
+    updates::Way,
+};
 use atalaya_core::{Clock, Lang, Snapshot, Space};
 use atalaya_github::{
     Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, newer,
     refresh,
 };
 use futures::StreamExt;
-use gpui_kit::{base::TestSupportExt as _, component::tooltip::Tooltip, prelude::*, *};
+use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -464,23 +471,13 @@ impl Dashboard {
         let version = news.version.as_ref()?;
         let (command, says) = ((news.way.command)(version), (news.way.says)(lang));
         let text = format!("Atalaya {version}");
-        let chip = div()
-            .id("version")
-            .role(Role::Button)
-            .aria_label(format!("{text}: {says}"))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+        let chip = ui::button(p, "version", format!("{text}: {says}"), On::Ground)
+            .px(px(control::PAD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.run)
-            .hover(|d| d.bg(p.card))
-            .child(Icon::Download.draw(15., p.run))
+            .child(Icon::Download.draw(icon::SM, p.run))
             .child(text)
-            .tooltip(move |window, cx| Tooltip::new(says).build(window, cx))
+            .tooltip(ui::tip(p, says))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.copy(command.clone(), this.clock.lang.command_copied(), cx)
             }));
@@ -687,25 +684,13 @@ impl Dashboard {
         details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
         let details = details.join(". ");
         let label = if closed { lang.connect() } else { lang.refresh() };
-        let chip = div()
-            .id("refresh")
-            .role(Role::Button)
-            .aria_label(label)
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+        let chip = ui::button(p, "refresh", label, On::Ground)
+            .px(px(control::PAD))
             .text_color(tone)
-            .hover(|d| d.bg(p.card))
             .when(online.busy.is_some(), |d| d.opacity(0.6))
-            .child(icon.draw(15., tone))
+            .child(icon.draw(icon::SM, tone))
             .child(text)
-            .when(!details.is_empty(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
-            })
+            .when(!details.is_empty(), |d| d.tooltip(ui::tip(p, details)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if closed {
                     this.show_connect(cx);

@@ -94,6 +94,8 @@ fn start() -> Result<()> {
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         gpui_kit::init(cx);
+        // Without them the system font stands in.
+        atalaya::load_fonts(cx).ok();
         atalaya::menu::init(cx);
         // A version without its updater still works, and the log says why.
         let updater = board.is_none()
