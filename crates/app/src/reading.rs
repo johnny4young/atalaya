@@ -1037,8 +1037,12 @@ impl Dashboard {
         let view = self.selected.view;
         let chosen = self.frame.row_of(self.selected.repo.as_deref());
         // The row is inside what scrolls, so its box scrolls with the names.
-        let names = self.strip.row(p, On::Ground, chosen).flex_none().gap(px(4.)).children(
-            self.frame.rows.iter().enumerate().map(|(i, row)| {
+        let names = self
+            .strip
+            .row(p, On::Ground, chosen, self.frames)
+            .flex_none()
+            .gap(px(4.))
+            .children(self.frame.rows.iter().enumerate().map(|(i, row)| {
                 let to = Selected { repo: row.repo.clone(), view };
                 let on = self.selected == to;
                 let mark = row.mark.as_ref().map(|m| m.value.0.draw(icon::MD, p.tone(m.value.1)));
@@ -1053,8 +1057,7 @@ impl Dashboard {
                         this.select(to.clone(), window, cx)
                     }))
                     .test_support()
-            }),
-        );
+            }));
         div().id("strip").flex_none().flex().overflow_x_scroll().child(names)
     }
 

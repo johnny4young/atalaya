@@ -23,6 +23,8 @@ struct World {
     pulses: Vec<Result<&'static str, Fault>>,
     /// Fails every question from now on.
     down: Option<Fault>,
+    /// The issues of faro do not come, so its read breaks halfway.
+    half: bool,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -114,6 +116,13 @@ impl Source for Fake {
         }
         if let Some(down) = &world.down {
             return Err(down.clone());
+        }
+        if world.half
+            && !query.contains("rateLimit")
+            && query.contains("issues(")
+            && query.contains("\"faro\"")
+        {
+            return Err(Fault::Other("boom".into()));
         }
         let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
         let body = format!("Texto {}\n\n![foto]({PICTURE})", world.title);
@@ -612,6 +621,34 @@ fn main() {
     s.capture("30-version");
     s.click(news);
     assert_eq!(s.copied(), "descarga 99.1.0");
+    drop(s);
+
+    // A repo whose read breaks halfway keeps what it got while it is read again.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
+    let ana = Home { folder: folder.clone() }.store("ana").unwrap();
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    {
+        let mut world = world.lock().unwrap();
+        (world.me, world.down, world.half) = ("ana", None, true);
+    }
+    let mut s = open(&fake);
+    s.load();
+    let read = s.drawn(Some("faro: 1 PRs"));
+    s.click_at_once("Actualizar");
+    assert!(s.shows("faro: Cargando…"), "what is not read yet is said to be on its way");
+    assert!(s.drawn(Some("faro: 1 PRs")) == read, "and what was read stays");
+    s.load();
+
+    // A repo just chosen is on its way, whatever another one answered.
+    s.click("Elegir repos");
+    s.load();
+    s.click("ana/viejo");
+    s.press("escape");
+    assert!(s.shows("viejo: Cargando…"), "its zeros say nothing yet");
+    s.after(1000);
+    s.load();
+    assert!(!s.shows("viejo: Cargando…"));
     drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

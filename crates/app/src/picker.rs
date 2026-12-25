@@ -254,7 +254,7 @@ impl Dashboard {
             this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
         });
         if let Some(online) = &mut self.online {
-            online.chosen = wait;
+            (online.chosen, online.due) = (wait, true);
         }
     }
 

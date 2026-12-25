@@ -79,6 +79,8 @@ pub struct Dashboard {
     /// Set once the user picks a theme; until then the system's is followed.
     dark: Option<bool>,
     periods: Track,
+    /// Frames drawn so far, which tells a track whether it was on the last one.
+    pub(crate) frames: u64,
     pub(crate) tabs: Track,
     pub(crate) strip: Track,
     pub(crate) frame: Frame,
@@ -193,6 +195,7 @@ impl Dashboard {
             fade: None,
             dark: None,
             periods: Track::default(),
+            frames: 0,
             tabs: Track::default(),
             strip: Track::default(),
             frame,
@@ -467,7 +470,7 @@ impl Dashboard {
         let periods: Vec<_> = periods.collect();
         let periods = if wide {
             let chosen = Since::ALL.into_iter().position(|since| since == self.since);
-            let row = self.periods.row(p, On::Ground, chosen).gap(px(2.));
+            let row = self.periods.row(p, On::Ground, chosen, self.frames).gap(px(2.));
             row.children(periods.into_iter().map(|d| d.test_support()))
         } else {
             let open = self.menu == Some(Menu::Periods);
@@ -807,6 +810,17 @@ impl Dashboard {
         let row_h = self.row_h();
         let x = |i: usize| px(columns.x[i]);
         let widths = self.frame.widths(columns);
+        // A zero of a repo that is still being read would be taken for an answer.
+        let awaited = row.unread && self.is_reading(&row.name);
+        // Said once for the row, however many of its numbers are on the way.
+        let said = awaited.then(|| {
+            div()
+                .id(SharedString::from(format!("{}/awaited", row.name)))
+                .role(Role::Status)
+                .aria_label(format!("{}: {}", row.name, self.clock.lang.loading()))
+                .absolute()
+                .test_support()
+        });
         let content = div()
             .id(SharedString::from(format!("row/{}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Row)
@@ -818,8 +832,10 @@ impl Dashboard {
             .border_color(p.line)
             .child(self.name(row, cx).left(x(0)).test_support())
             .child(self.status(row, columns.w[1], cx).left(x(1)).test_support())
+            .children(said)
             .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
-                self.number(row, column, &row.cells[i], columns, cx).left(x(i + 2)).test_support()
+                let cell = self.number(row, column, &row.cells[i], awaited, columns, cx);
+                cell.left(x(i + 2)).test_support()
             }))
             .child(self.chips(row, cx).left(x(2) + px(widths.cell(Column::Prs) + 4.)))
             .when(columns.shows_release, |d| {
@@ -947,6 +963,7 @@ impl Dashboard {
         row: &Row,
         column: Column,
         cell: &Cell,
+        awaited: bool,
         columns: &Columns,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -957,9 +974,8 @@ impl Dashboard {
         let empty = cell.count == 0;
         let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
-        // A zero of a repo that is still being read would be taken for an answer.
-        let awaited = row.unread && self.is_reading(&row.name);
-        let figure = match awaited {
+        // What was read before a failure stays in sight.
+        let figure = match awaited && empty {
             true => ui::skeleton(p, SharedString::from(format!("{group}/wait")), px(18.))
                 .into_any_element(),
             false => roll(&cell.text).into_any_element(),
@@ -1157,6 +1173,7 @@ impl Focusable for Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames += 1;
         // Kept for the whole frame: lists draw their rows after this returns.
         if let Some((from, since)) = self.fade {
             let to = Palette::new(self.palette.dark);

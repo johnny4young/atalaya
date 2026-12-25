@@ -51,6 +51,8 @@ pub(crate) struct Online {
     /// Repos of a refresh in progress still to be read for the first time.
     busy: Option<usize>,
     again: bool,
+    /// Repos were just chosen and the refresh that reads them has not started.
+    pub due: bool,
     fault: Option<Fault>,
     /// When it was last asked. The wait counts from here, not from when it is set again.
     tried: Option<Instant>,
@@ -155,6 +157,7 @@ impl Dashboard {
             saved: Arc::new(Mutex::new(saved)),
             busy: None,
             again: false,
+            due: false,
             fault: None,
             tried: None,
             gone: vec![],
@@ -364,7 +367,7 @@ impl Dashboard {
         }
         let store = online.store.clone().filter(|_| !online.own.picks.is_empty());
         let Some(store) = store else { return self.welcome(window, cx) };
-        online.busy = Some(0);
+        (online.busy, online.due) = (Some(0), false);
         online.timer = Task::ready(());
         let (source, saved, home) = (source.clone(), online.saved.clone(), online.home.clone());
         let picks = online.own.picks.clone();
@@ -668,7 +671,8 @@ impl Dashboard {
         let owner = &self.snapshot.spaces[self.space].owner;
         let key = format!("{owner}/{repo}");
         let reads = |online: &Online| {
-            !online.gone.contains(&key) && (online.busy.is_some() || online.fault.is_none())
+            let coming = online.busy.is_some() || online.due || online.fault.is_none();
+            !online.gone.contains(&key) && coming
         };
         self.online.as_ref().is_some_and(|o| matches!(o.access, Access::Open(_)) && reads(o))
     }
