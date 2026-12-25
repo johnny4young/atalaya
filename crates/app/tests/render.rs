@@ -2,7 +2,8 @@
 //! Set `CAPTURES` to a folder to keep a PNG of each state.
 mod screen;
 
-use atalaya::keys;
+use atalaya::{Dashboard, Library, keys};
+use atalaya_core::{Lang, Repo, Snapshot};
 use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
     *,
@@ -20,6 +21,7 @@ fn main() {
     assert!(packed || cfg!(target_os = "windows"), "the board is drawn with the font it carries");
     assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
+    assert!(s.shows("taller-api: Histórico"), "it opens with the repos of every owner");
 
     s.point("almacen: 3 PRs");
     s.capture("31-explained");
@@ -167,11 +169,16 @@ fn main() {
     s.settle();
     s.capture("8-other-theme");
 
-    s.click("Espacio: Personal");
+    s.click("Espacio: Todos");
     s.after(30);
     s.capture("43-menu-midway");
     s.settle();
     s.capture("9-spaces");
+    s.click("Personal");
+    s.settle();
+    assert!(s.shows("almacen: Histórico") && !s.shows("taller-api: Histórico"));
+    s.click("Espacio: Personal");
+    s.settle();
     s.click("taller");
     s.settle();
     assert!(s.shows("taller-api: Histórico") && !s.shows("almacen: Histórico"));
@@ -179,6 +186,7 @@ fn main() {
 
     reading();
     keyboard();
+    twins();
     if cfg!(target_os = "macos") {
         menu();
     }
@@ -224,6 +232,30 @@ fn main() {
 }
 
 /// Everything is within reach of the keyboard: a list of commands, shortcuts, arrows in a menu.
+/// Two owners with a repo of the same name: a line of the lists still says which one it is of.
+fn twins() {
+    let line = |name: &str| {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+        let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let pr = board.spaces[0].repos[0].open_prs().next().unwrap().clone();
+        let label = format!("{} {}", pr.reference(), pr.title);
+        for (space, owner) in board.spaces.iter_mut().zip(["johnny4young", "acme"]) {
+            (space.owner, space.repos) = (owner.into(), vec![Repo::empty(name)]);
+        }
+        board.spaces[0].repos[0].items.push(pr);
+        let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+            Dashboard::new(board, Library::beside(&path), Lang::Es, false, window, cx)
+        });
+        s.click("Todos: 1 PRs");
+        s.settle();
+        s.capture(&format!("44-twins-{name}"));
+        s.drawn(Some(&label))
+    };
+    let (one, other) = (line("website"), line("gateway"));
+    assert!(cfg!(target_os = "windows") || one != other, "a line says which repo it is of");
+}
+
 fn keyboard() {
     let mut s = Screen::open(WIDE, 900.);
     s.press(keys::COMMANDS);
@@ -279,7 +311,13 @@ fn keyboard() {
     s.press("enter");
     s.settle();
     assert!(s.shows("almacen: Histórico"), "Enter takes the space the arrows reached");
-    s.click("Espacio: Personal");
+    s.press(keys::COMMANDS);
+    s.write("todos");
+    s.settle();
+    assert!(s.shows("Todos, Espacio"), "the space of every repo has a name in the list too");
+    s.press("escape");
+    s.settle();
+    s.click("Espacio: Todos");
     s.settle();
     s.press("escape");
     s.settle();

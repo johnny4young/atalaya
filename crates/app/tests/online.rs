@@ -318,6 +318,18 @@ fn main() {
     assert!(s.shows("viejo: Histórico") && s.shows("faro: 1 PRs"));
     s.capture("25-board");
     assert_eq!(home.store("ana").unwrap().own().picks.len(), 2);
+    assert!(s.shows("Espacio: Todos") && s.shows("taller-api: Histórico"), "nothing goes unseen");
+    s.click("Espacio: Todos");
+    s.settle();
+    s.click("Personal");
+    s.settle();
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Personal") && !s.shows("taller-api: Histórico"), "it stays there");
+    s.click("Espacio: Personal");
+    s.settle();
+    s.click("Todos");
+    s.settle();
 
     // Open a PR: its text and picture are read and kept.
     s.click("faro: 1 PRs");
@@ -557,6 +569,21 @@ fn main() {
     assert!(!s.is_on("taller/taller-api") && !s.is_on("taller/perdido"));
     drop(s);
 
+    // Nor among the repos of every owner.
+    let picks = [("ana", "brisa"), ("taller", "perdido")];
+    let picks = picks.map(|(owner, repo)| Pick { owner: owner.into(), repos: vec![repo.into()] });
+    ana.save_own(&Own { picks: picks.into(), ..Own::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Todos") && s.shows("perdido: Aún sin leer"));
+    s.after(2000);
+    let still = s.drawn(None);
+    s.after(700);
+    assert!(still == s.drawn(None), "a lost repo is not waited for next to the others either");
+    drop(s);
+
     // A repo taken off the board takes its text and its picture.
     let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into(), "brisa".into()] }];
     ana.save_own(&Own { picks, ..Own::default() }).unwrap();
@@ -653,12 +680,18 @@ fn main() {
         world.lock().unwrap().me = me;
         s.click("Actualizar");
         s.load();
-        s.click("Espacio: Personal");
+        s.click("Espacio: Todos");
         s.settle();
         s.click("taller");
         s.settle();
         assert!(s.shows("faro: 1 PRs"));
     }
+    world.lock().unwrap().me = "bea";
+    world.lock().unwrap().pulses = vec![Ok("bea"), Err(Fault::Offline)];
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Todos"), "another account opens in it too, even unread");
+    world.lock().unwrap().pulses.clear();
     assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
     drop(s);
 
@@ -733,6 +766,38 @@ fn main() {
     assert!(s.shows("Hoy, Periodo"));
     s.load();
     assert!(s.shows("ana/faro") && !s.shows("Hoy, Periodo"));
+    drop(s);
+
+    // A same name or another owner comes and goes: what is selected and open stays.
+    let pick = |owner: &str, repos: &[&str]| Pick {
+        owner: owner.into(),
+        repos: repos.iter().map(|r| r.to_string()).collect(),
+    };
+    let picks = vec![pick("ana", &["faro"]), pick("taller", &["faro", "taller-api"])];
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    world.lock().unwrap().half = false;
+    let mut s = open(&fake);
+    s.load();
+    s.click("ana/faro: 1 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    s.press(keys::REPOS);
+    s.load();
+    s.write("taller");
+    s.settle();
+    s.click("taller/faro");
+    s.load();
+    assert!(s.is_on("faro: 1 PRs"), "the same row under its shorter name");
+    s.click("taller/faro");
+    s.load();
+    assert!(s.is_on("ana/faro: 1 PRs"), "and under its longer one");
+    s.click("taller/faro");
+    s.load();
+    s.click("taller/taller-api");
+    s.load();
+    assert!(s.shows("Espacio: Personal") && s.is_on("faro: 1 PRs"), "it outlives the space of all");
+    assert!(s.shows("Imagen 1"), "and so does what was open");
     drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

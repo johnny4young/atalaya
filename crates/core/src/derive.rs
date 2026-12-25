@@ -11,6 +11,7 @@ impl Repo {
         Self {
             name: name.into(),
             owner: None,
+            from: None,
             main_failing: false,
             release: None,
             released_at: None,

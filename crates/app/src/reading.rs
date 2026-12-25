@@ -138,7 +138,7 @@ impl Dashboard {
         let item = &repo.items[at.1];
         let library = self.library.clone();
         let (owner, name, item) =
-            (space.owner_of(at.0).to_string(), repo.name.clone(), item.clone());
+            (space.owner_of(at.0).to_string(), repo.plain_name().to_string(), item.clone());
         let load = cx.background_spawn(async move {
             let detail = library.read(&owner, &name, &item);
             detail.map(|d| d.map(|d| parse(d, &format!("{owner}/{name}"), item.kind)))
@@ -254,7 +254,7 @@ impl Dashboard {
         let Some(store) = online.store.clone() else { return };
         let source = source.clone();
         let (owner, name, item) =
-            (space.owner_of(reading.at.0).to_string(), repo.name.clone(), item.clone());
+            (space.owner_of(reading.at.0).to_string(), repo.plain_name().to_string(), item.clone());
         let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
         let (send, mut news) = futures::channel::mpsc::unbounded();
         let done = cx.background_spawn(async move {
@@ -386,7 +386,7 @@ impl Dashboard {
     fn full_name(&self, at: (usize, usize)) -> String {
         let space = &self.snapshot.spaces[self.space];
         let repo = &space.repos[at.0];
-        format!("{}/{}/{}", space.owner_of(at.0), repo.name, repo.items[at.1].key())
+        format!("{}/{}/{}", space.owner_of(at.0), repo.plain_name(), repo.items[at.1].key())
     }
 
     pub(crate) fn position(&self, at: (usize, usize)) -> Option<usize> {
@@ -466,7 +466,7 @@ impl Dashboard {
         let Some(at) = self.reading.as_ref().map(|r| r.at) else { return };
         let space = &self.snapshot.spaces[self.space];
         let repo = &space.repos[at.0];
-        let url = repo.items[at.1].url(space.owner_of(at.0), &repo.name);
+        let url = repo.items[at.1].url(space.owner_of(at.0), repo.plain_name());
         self.copy(url, self.clock.lang.link_copied(), cx);
     }
 

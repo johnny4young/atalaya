@@ -51,7 +51,8 @@ impl Dashboard {
     pub fn simulate(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.snapshot.now;
         let (place, step) = STEPS[step];
-        let repos = &mut self.snapshot.spaces[0].repos;
+        let home = self.snapshot.spaces.iter().position(|s| !s.is_all()).unwrap_or(0);
+        let repos = &mut self.snapshot.spaces[home].repos;
         // Fixed on the first step: later ones change what "quiet" would match.
         let actors = self.actors.get_or_insert_with(|| {
             let quiet = |r: &Repo| {
@@ -84,6 +85,7 @@ impl Dashboard {
                 }
             }
         }
+        self.snapshot.gather();
         self.update_board(window, cx);
     }
 }

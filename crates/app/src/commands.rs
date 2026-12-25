@@ -96,7 +96,7 @@ impl Dashboard {
             add(lang.period(), name.into(), Some(PERIODS[i]), on, Run::Since(since));
         }
         for (i, space) in self.snapshot.spaces.iter().enumerate() {
-            add(lang.space(), space.name.clone().into(), None, i == self.space, Run::Space(i));
+            add(lang.space(), self.space_name(space), None, i == self.space, Run::Space(i));
         }
         for row in &self.frame.rows {
             let on = row.repo == self.selected.repo;

@@ -71,6 +71,34 @@ fn every_view_lists_what_its_number_says() {
 }
 
 #[test]
+fn every_repo_fits_in_one_space() {
+    let (mut board, _) = board();
+    let twin = board.spaces[0].repos[0].clone();
+    board.spaces[1].repos.insert(0, twin);
+    let parts = board.clone();
+    board.gather();
+    board.gather();
+    assert_eq!(board.spaces[1..], parts.spaces, "the others stay as they were");
+
+    let all = &board.spaces[0];
+    let own: usize = parts.spaces.iter().map(|s| s.own().len()).sum();
+    let every: usize = parts.spaces.iter().map(|s| s.repos.len()).sum();
+    assert_eq!((all.own().len(), all.repos.len()), (own, every));
+    let twins: Vec<_> = all.own().iter().filter(|r| r.plain_name() == "almacen").collect();
+    assert_eq!([&twins[0].name, &twins[1].name], ["ejemplo/almacen", "taller/almacen"]);
+
+    let id = &twins[1].open_prs().next().unwrap().id;
+    let (r, i) = all.find("taller", "almacen", id).unwrap();
+    let url = format!("https://github.com/taller/almacen/pull/{id}");
+    let line = Line::Item { repo: r, item: i, rank: None, note: String::new() };
+    assert!(atalaya_core::list_markdown(&[line], all).contains(&url));
+
+    board.spaces.truncate(2);
+    board.gather();
+    assert!(!board.spaces[0].is_all(), "one owner needs no other space");
+}
+
+#[test]
 fn collaborations_tell_people_from_bots_and_count_my_work_elsewhere() {
     let (board, clock) = board();
     let space = &board.spaces[0];

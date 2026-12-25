@@ -21,6 +21,9 @@ pub struct Repo {
     /// Set when it belongs to someone else: it holds only what I sent there and stays off the board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// Its owner in the space with every repo, where they are of several.
+    #[serde(skip)]
+    pub from: Option<String>,
     pub main_failing: bool,
     pub release: Option<String>,
     pub released_at: Option<i64>,
@@ -250,7 +253,35 @@ fn yes() -> bool {
     true
 }
 
+impl Snapshot {
+    /// Puts first a space with the repos of all the others, when there are several.
+    pub fn gather(&mut self) {
+        self.spaces.retain(|s| !s.is_all());
+        if self.spaces.len() < 2 {
+            return;
+        }
+        let own = || self.spaces.iter().flat_map(|s| s.own().iter().map(move |r| (s, r)));
+        let mut repos: Vec<Repo> = own()
+            .map(|(space, repo)| {
+                let twice = own().filter(|(_, r)| r.name == repo.name).count() > 1;
+                let name = match twice {
+                    true => format!("{}/{}", space.owner, repo.name),
+                    false => repo.name.clone(),
+                };
+                Repo { name, from: Some(space.owner.clone()), ..repo.clone() }
+            })
+            .collect();
+        repos.extend(self.spaces.iter().flat_map(|s| &s.repos[s.own().len()..]).cloned());
+        self.spaces.insert(0, Space { name: String::new(), owner: String::new(), repos });
+    }
+}
+
 impl Repo {
+    /// Its name on GitHub, without the owner that tells two apart.
+    pub fn plain_name(&self) -> &str {
+        self.name.rsplit('/').next().unwrap_or_default()
+    }
+
     pub fn holds(&self, item: &Item, column: Column, period: Period) -> bool {
         match column {
             Column::Prs => item.is_open(Kind::Pr),
@@ -301,6 +332,11 @@ impl Repo {
 }
 
 impl Space {
+    /// The one with every repo. It has no name of its own, because that depends on the language.
+    pub fn is_all(&self) -> bool {
+        self.name.is_empty()
+    }
+
     /// The repos of the board; the ones after them belong to someone else.
     pub fn own(&self) -> &[Repo] {
         let n = self.repos.iter().take_while(|r| r.owner.is_none()).count();
@@ -308,7 +344,8 @@ impl Space {
     }
 
     pub fn owner_of(&self, repo: usize) -> &str {
-        self.repos[repo].owner.as_deref().unwrap_or(&self.owner)
+        let repo = &self.repos[repo];
+        repo.owner.as_deref().or(repo.from.as_deref()).unwrap_or(&self.owner)
     }
 
     /// PRs and issues that others moved in my repos, or in one of them, and mine in other repos.
