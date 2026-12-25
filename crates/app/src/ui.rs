@@ -395,12 +395,16 @@ pub fn tip_keys(
     move |window, cx| {
         let said = said.clone();
         let both = move |_: &mut Window, _: &mut App| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .when(!said.is_empty(), |d| d.child(said.clone()))
-                .child(keys(p, shortcut))
+            // Alone, the keys need no box of their own inside the one of the tooltip.
+            match said.is_empty() {
+                true => div().text_color(p.mid).child(crate::keys::written(shortcut)),
+                false => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(said.clone())
+                    .child(keys(p, shortcut)),
+            }
         };
         floating(Tooltip::element(both), p)
             .px(px(8.))
