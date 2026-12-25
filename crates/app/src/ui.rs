@@ -404,6 +404,8 @@ pub fn tip_keys(
     shortcut: &'static str,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let said = said.into();
+    // Like `tip`, not with the colours of a theme still changing.
+    let p = Palette::new(p.dark);
     move |window, cx| {
         let said = said.clone();
         let both = move |_: &mut Window, _: &mut App| {

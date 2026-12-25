@@ -1,7 +1,7 @@
 //! The window over a made-up GitHub: logging in, choosing repos, refreshing and reading.
 mod screen;
 
-use atalaya::{Dashboard, updates::Way};
+use atalaya::{Dashboard, keys, updates::Way};
 use atalaya_core::{Lang, iso};
 use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
 use screen::Screen;
@@ -329,6 +329,12 @@ fn main() {
     s.capture("26-reading");
     assert!(folder.join("accounts/ana/details/ana/faro/pr-7.json").exists());
     assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
+    s.click("Imagen 1");
+    s.press(keys::REPOS);
+    s.settle();
+    assert!(!s.shows("ana/faro"), "the list of repos does not open behind a picture");
+    s.press("escape");
+    s.settle();
 
     // A refresh changes the PR under the reader without closing it.
     {
@@ -349,8 +355,25 @@ fn main() {
     s.settle();
     assert!(s.shows("faro: 1 PR fallando"));
 
-    // The repo created meanwhile is announced and found.
-    s.click("Elegir repos");
+    // The repo created meanwhile is announced and found. The arrows stay where they were.
+    for key in [keys::REPOS, "down", "down"] {
+        s.press_at_once(key);
+    }
+    s.load();
+    s.press("enter");
+    s.settle();
+    assert!(!s.is_on("ana/recien") && !s.is_on("ana/faro"), "Enter takes the line it was on");
+    s.press("enter");
+    s.settle();
+    assert!(s.is_on("ana/faro"));
+    s.press(keys::EXPAND);
+    s.write("faro");
+    s.load();
+    assert!(!s.shows("ana/recien"), "expanding the panel leaves the search as it was");
+    s.press(keys::EXPAND);
+    for _ in 0..4 {
+        s.press("backspace");
+    }
     s.load();
     s.capture("28-new-repo");
     assert!(s.shows("ana/recien") && !s.is_on("ana/recien"));
@@ -523,8 +546,12 @@ fn main() {
     // Another account in `gh`: its own board, and the first one stays as it was.
     let before = (ana.own().picks, ana.saved().unwrap());
     world.lock().unwrap().me = "bea";
-    s.click("Actualizar");
+    for key in [keys::REFRESH, keys::COMMANDS, "b", "r", "i"] {
+        s.press_at_once(key);
+    }
+    assert!(s.shows("brisa, Proyecto"));
     s.load();
+    assert!(!s.shows("brisa, Proyecto"), "the commands were for the board of the other account");
     s.capture("33-another-account");
     assert!(s.is_on("bea/faro") && !s.shows("ana/brisa"), "it starts like the first time");
     s.press("escape");

@@ -251,9 +251,11 @@ fn keyboard() {
     s.settle();
     assert!(s.shows("taller-api: Histórico") && !s.shows("almacen: Histórico"));
 
+    s.press(keys::COMMANDS);
     s.press(keys::PERIODS[1]);
     s.settle();
     assert!(s.is_on("Hoy"), "each period has its shortcut");
+    assert!(!s.shows("Hoy, Periodo"), "a shortcut also closes the list of commands");
     s.point("Hoy");
     s.capture("48-shortcut-explained");
 

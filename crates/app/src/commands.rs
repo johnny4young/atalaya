@@ -179,10 +179,19 @@ impl Dashboard {
 
     fn run_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = self.commands.as_ref().and_then(|c| c.found.get(c.at));
-        let Some(run) = chosen.map(|command| command.run.clone()) else { return };
-        self.close_commands(window, cx);
+        if let Some(run) = chosen.map(|command| command.run.clone()) {
+            self.run(run, window, cx);
+        }
+    }
+
+    /// By its shortcut or from the list, which it closes.
+    fn run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commands.is_some() {
+            self.close_commands(window, cx);
+        }
         match run {
             Run::Refresh => self.refresh(window, cx),
+            Run::Repos if self.picker.is_some() || self.zoom.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
             Run::Theme => self.toggle_theme(window, cx),
             Run::Language => self.change_language(window, cx),
@@ -210,42 +219,31 @@ impl Dashboard {
 
     /// The shortcuts of the window, which the menu of macOS and the list of commands share.
     pub(crate) fn with_shortcuts(&self, d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        fn period<A: Action>(
-            d: Stateful<Div>,
-            since: Since,
-            cx: &mut Context<Dashboard>,
-        ) -> Stateful<Div> {
+        fn on<A: Action>(d: Stateful<Div>, run: Run, cx: &mut Context<Dashboard>) -> Stateful<Div> {
             d.on_action(
-                cx.listener(move |this, _: &A, window, cx| this.set_since(since, window, cx)),
+                cx.listener(move |this, _: &A, window, cx| this.run(run.clone(), window, cx)),
             )
         }
-        let d = period::<SinceVisit>(d, Since::LastVisit, cx);
-        let d = period::<SinceToday>(d, Since::Today, cx);
-        let d = period::<SinceDay>(d, Since::Day, cx);
-        let d = period::<SinceThisWeek>(d, Since::ThisWeek, cx);
-        let d = period::<SinceLastWeek>(d, Since::LastWeek, cx);
-        let d = period::<SinceThisMonth>(d, Since::ThisMonth, cx);
-        let d = period::<SinceLastMonth>(d, Since::LastMonth, cx);
+        let d = on::<SinceVisit>(d, Run::Since(Since::LastVisit), cx);
+        let d = on::<SinceToday>(d, Run::Since(Since::Today), cx);
+        let d = on::<SinceDay>(d, Run::Since(Since::Day), cx);
+        let d = on::<SinceThisWeek>(d, Run::Since(Since::ThisWeek), cx);
+        let d = on::<SinceLastWeek>(d, Run::Since(Since::LastWeek), cx);
+        let d = on::<SinceThisMonth>(d, Run::Since(Since::ThisMonth), cx);
+        let d = on::<SinceLastMonth>(d, Run::Since(Since::LastMonth), cx);
+        let d = on::<ChangeTheme>(d, Run::Theme, cx);
+        let d = on::<ChangeLanguage>(d, Run::Language, cx);
+        let d = on::<Expand>(d, Run::Expand, cx);
+        let d = on::<CopyList>(d, Run::CopyList, cx);
         d.on_action(
             cx.listener(|this, _: &OpenCommands, window, cx| this.toggle_commands(window, cx)),
         )
-        .on_action(cx.listener(|this, _: &ChangeTheme, window, cx| this.toggle_theme(window, cx)))
-        .on_action(
-            cx.listener(|this, _: &ChangeLanguage, window, cx| this.change_language(window, cx)),
-        )
-        .on_action(cx.listener(|this, _: &Expand, window, cx| this.expand(window, cx)))
-        .on_action(cx.listener(|this, _: &CopyList, _, cx| this.copy_list(cx)))
         .on_action(cx.listener(|this, _: &Up, _, cx| this.step_choice(-1, cx)))
         .on_action(cx.listener(|this, _: &Down, _, cx| this.step_choice(1, cx)))
         // A board read from a file has nothing to ask GitHub.
         .when(self.online.is_some(), |d| {
-            d.on_action(cx.listener(|this, _: &Refresh, window, cx| this.refresh(window, cx)))
-                .on_action(cx.listener(|this, _: &ChooseRepos, window, cx| {
-                    if this.picker.is_none() {
-                        this.commands = None;
-                        this.open_picker(None, window, cx);
-                    }
-                }))
+            let d = on::<Refresh>(d, Run::Refresh, cx);
+            on::<ChooseRepos>(d, Run::Repos, cx)
         })
     }
 

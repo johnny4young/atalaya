@@ -66,6 +66,20 @@ fn with_chosen(mut all: Vec<Listed>, picks: &[Pick]) -> Vec<Listed> {
     all
 }
 
+impl Picker {
+    /// What a line is, which its number stops saying when the list changes.
+    fn line(&self, n: usize) -> Option<(String, String)> {
+        Some(match self.rows.get(n)? {
+            PickRow::Owner { name, .. } => (name.clone(), String::new()),
+            PickRow::More { owner, .. } => (owner.clone(), "…".into()),
+            &PickRow::Repo(at) => {
+                let repo = self.all.as_ref()?.get(at)?;
+                (repo.owner.clone(), repo.name.clone())
+            }
+        })
+    }
+}
+
 impl Dashboard {
     fn toggle_picker(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.just_closed(Menu::Repos, click) {
@@ -139,11 +153,18 @@ impl Dashboard {
                     let (Some(picker), Some(online)) = (&mut this.picker, &this.online) else {
                         return;
                     };
+                    let reached = picker.at.and_then(|n| picker.line(n));
                     match all {
                         Ok((_, all)) => picker.all = Some(with_chosen(all, &online.own.picks)),
                         Err(fault) => picker.trouble = Some(fault),
                     }
                     this.fill_picker(cx);
+                    // The arrows stay on the same line, wherever the answer moved it.
+                    if let Some(picker) = &mut this.picker {
+                        picker.at = reached.and_then(|line| {
+                            (0..picker.rows.len()).find(|n| picker.line(*n).as_ref() == Some(&line))
+                        });
+                    }
                 })
                 .ok();
             })

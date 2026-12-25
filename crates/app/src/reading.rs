@@ -412,7 +412,10 @@ impl Dashboard {
 
     pub(crate) fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.big = !self.big;
-        self.focus.focus(window, cx);
+        // The search of the list of repos keeps what is being typed.
+        if self.picker.is_none() {
+            self.focus.focus(window, cx);
+        }
         cx.notify();
     }
 

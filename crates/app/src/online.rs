@@ -252,6 +252,9 @@ impl Dashboard {
         (online.gone, online.created) = (vec![], vec![]);
         self.listed = None;
         self.picker = None;
+        if self.commands.is_some() {
+            self.close_commands(window, cx);
+        }
         self.close_item(window, cx);
         self.keep(|s| s.account = me.into());
         self.note_visit();
