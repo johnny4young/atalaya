@@ -243,7 +243,8 @@ impl Dashboard {
             return false;
         };
         let (own, saved) = open(Some(&store), me);
-        let board = saved.board.clone();
+        let mut board = saved.board.clone();
+        board.gather();
         self.library = Library::beside(&store.board_file());
         (online.at, online.me) = (known_at(&saved), saved.me.clone());
         (online.own, online.saved) = (own, Arc::new(Mutex::new(saved)));

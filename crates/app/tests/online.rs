@@ -686,6 +686,12 @@ fn main() {
         s.settle();
         assert!(s.shows("faro: 1 PRs"));
     }
+    world.lock().unwrap().me = "bea";
+    world.lock().unwrap().pulses = vec![Ok("bea"), Err(Fault::Offline)];
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Todos"), "another account opens in it too, even unread");
+    world.lock().unwrap().pulses.clear();
     assert!([ana.own(), bea.own()].iter().all(|own| own.last_visit == 9 && own.last_seen > 9));
     drop(s);
 
