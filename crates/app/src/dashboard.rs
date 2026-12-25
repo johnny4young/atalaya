@@ -72,6 +72,7 @@ pub struct Dashboard {
     pub(crate) flipped: HashSet<String>,
     pub(crate) lines: Rc<Vec<Line>>,
     pub(crate) list: UniformListScrollHandle,
+    /// The colours on screen, which are between two themes while `fade` lasts.
     pub(crate) palette: Palette,
     /// The palette it is leaving, and since when.
     fade: Option<(Palette, Instant)>,
@@ -957,7 +958,7 @@ impl Dashboard {
         let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
         // A zero of a repo that is still being read would be taken for an answer.
-        let awaited = row.unread && self.is_reading();
+        let awaited = row.unread && self.is_reading(&row.name);
         let figure = match awaited {
             true => ui::skeleton(p, SharedString::from(format!("{group}/wait")), px(18.))
                 .into_any_element(),
@@ -1156,8 +1157,9 @@ impl Focusable for Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let to = self.palette;
+        // Kept for the whole frame: lists draw their rows after this returns.
         if let Some((from, since)) = self.fade {
+            let to = Palette::new(self.palette.dark);
             let spent = cx.background_executor().now().saturating_duration_since(since);
             let t = spent.as_secs_f32() * 1000. / motion::SLOW as f32;
             if t < 1. {
@@ -1165,14 +1167,14 @@ impl Render for Dashboard {
                 let me = cx.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(me));
             } else {
-                self.fade = None;
+                (self.palette, self.fade) = (to, None);
             }
         }
         let p = self.palette;
         let pictures = self.reading.as_ref().and_then(|r| r.page.as_ref());
         let pictures = pictures.map(|page| page.pictures.clone());
         let picture = pictures.and_then(|pictures| self.picture(pictures, window, cx));
-        let all = div()
+        div()
             .id("dashboard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -1206,9 +1208,6 @@ impl Render for Dashboard {
             .children(self.connect_card(cx))
             .children(picture)
             .children(self.dragging(cx))
-            .children(self.toast());
-        // Drawn with the colours of the way there; what is kept is where it goes.
-        self.palette = to;
-        all
+            .children(self.toast())
     }
 }

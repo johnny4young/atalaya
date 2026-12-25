@@ -663,9 +663,13 @@ impl Dashboard {
         online.created.iter().filter(new).count()
     }
 
-    /// Whether a repo that was chosen is being read, or will be as nothing stands in the way.
-    pub(crate) fn is_reading(&self) -> bool {
-        let reads = |online: &Online| online.busy.is_some() || online.fault.is_none();
+    /// Whether a chosen repo is being read or about to be. One GitHub no longer has never is.
+    pub(crate) fn is_reading(&self, repo: &str) -> bool {
+        let owner = &self.snapshot.spaces[self.space].owner;
+        let key = format!("{owner}/{repo}");
+        let reads = |online: &Online| {
+            !online.gone.contains(&key) && (online.busy.is_some() || online.fault.is_none())
+        };
         self.online.as_ref().is_some_and(|o| matches!(o.access, Access::Open(_)) && reads(o))
     }
 
