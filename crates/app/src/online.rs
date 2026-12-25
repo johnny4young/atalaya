@@ -621,31 +621,47 @@ impl Dashboard {
             (name(old, space, at), trail)
         });
         let owner = old.spaces[space].owner.clone();
+        // By what it is, since its shown name changes when another of the same name comes or goes.
+        let chosen = self.selected.repo.as_ref().and_then(|name| {
+            let space = &old.spaces[space];
+            let r = space.own().iter().position(|r| r.name == **name)?;
+            Some((space.owner_of(r).to_string(), space.repos[r].plain_name().to_string()))
+        });
 
         if let Some(online) = &self.online {
             board.last_visit = online.own.last_visit;
         }
         board.now = now();
         board.gather();
-        // The first repo of another owner would go unseen from the space there was.
+        // The first repo of another owner would go unseen from the space there was. What was
+        // among all of them stays first, also when only one space is left.
         let first = board.spaces[0].is_all() && !old.spaces[0].is_all();
-        let found =
-            if first { Some(0) } else { board.spaces.iter().position(|s| s.owner == owner) };
+        let found = if first || old.spaces[space].is_all() {
+            Some(0)
+        } else {
+            board.spaces.iter().position(|s| s.owner == owner)
+        };
         self.space = found.unwrap_or(0);
         let old = std::mem::replace(&mut self.snapshot, board);
         cx.background_spawn(async move { drop(old) }).detach();
 
         let space = &self.snapshot.spaces[self.space];
+        let row = |owner: &str, repo: &str| {
+            (0..space.repos.len())
+                .find(|&r| space.repos[r].plain_name() == repo && space.owner_of(r) == owner)
+        };
         let find = |(owner, repo, key): &(String, String, String)| {
-            let r = (0..space.repos.len())
-                .find(|&r| space.repos[r].plain_name() == repo && space.owner_of(r) == owner)?;
+            let r = row(owner, repo)?;
             Some((r, space.repos[r].items.iter().position(|i| i.key() == *key)?))
         };
         let places = places
             .map(|(at, trail)| (find(&at), trail.iter().filter_map(find).collect::<Vec<_>>()));
-        let gone = |repo: &SharedString| !space.own().iter().any(|r| r.name == **repo);
-        if found.is_none() || self.selected.repo.as_ref().is_some_and(gone) {
+        let chosen = chosen.and_then(|(owner, repo)| row(&owner, &repo));
+        let chosen = chosen.and_then(|r| space.own().get(r)).map(|r| r.name.clone().into());
+        if found.is_none() || self.selected.repo.is_some() && chosen.is_none() {
             self.selected = crate::dashboard::Selected::home();
+        } else {
+            self.selected.repo = chosen;
         }
         match places {
             Some((Some(at), trail)) if found.is_some() => {

@@ -212,14 +212,17 @@ impl Dashboard {
     }
 
     fn repo_name(&self, name: &str) -> Div {
-        let name = SharedString::from(name.to_string());
-        div()
-            .flex_none()
-            .w(px(100.))
-            .truncate()
-            .text_size(px(text::SM))
-            .text_color(self.palette.mid)
-            .child(name)
+        let of = |text: &str| SharedString::from(text.to_string());
+        let base =
+            div().flex_none().w(px(100.)).text_size(px(text::SM)).text_color(self.palette.mid);
+        // Of two with the same name, the owner gives way: cut at the end, both would read alike.
+        match name.split_once('/') {
+            None => base.truncate().child(of(name)),
+            Some((owner, repo)) => base
+                .flex()
+                .child(div().min_w(px(28.)).truncate().child(of(owner)))
+                .child(div().flex_none().max_w(px(72.)).truncate().child(of(&format!("/{repo}")))),
+        }
     }
 
     fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {

@@ -767,5 +767,37 @@ fn main() {
     s.load();
     assert!(s.shows("ana/faro") && !s.shows("Hoy, Periodo"));
     drop(s);
+
+    // A same name or another owner comes and goes: what is selected and open stays.
+    let pick = |owner: &str, repos: &[&str]| Pick {
+        owner: owner.into(),
+        repos: repos.iter().map(|r| r.to_string()).collect(),
+    };
+    let picks = vec![pick("ana", &["faro"]), pick("taller", &["faro", "taller-api"])];
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    world.lock().unwrap().half = false;
+    let mut s = open(&fake);
+    s.load();
+    s.click("ana/faro: 1 PRs");
+    s.settle();
+    s.press("enter");
+    s.load();
+    s.press(keys::REPOS);
+    s.load();
+    s.write("taller");
+    s.settle();
+    s.click("taller/faro");
+    s.load();
+    assert!(s.is_on("faro: 1 PRs"), "the same row under its shorter name");
+    s.click("taller/faro");
+    s.load();
+    assert!(s.is_on("ana/faro: 1 PRs"), "and under its longer one");
+    s.click("taller/faro");
+    s.load();
+    s.click("taller/taller-api");
+    s.load();
+    assert!(s.shows("Espacio: Personal") && s.is_on("faro: 1 PRs"), "it outlives the space of all");
+    assert!(s.shows("Imagen 1"), "and so does what was open");
+    drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }
