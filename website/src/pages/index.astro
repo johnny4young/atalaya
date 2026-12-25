@@ -30,7 +30,7 @@ const systems = [
   { icon: 'windows', name: 'Windows 10 or 11', file: '.exe  .zip' },
   { icon: 'debian', name: 'Debian 12 or later', file: '.deb' },
   { icon: 'ubuntu', name: 'Ubuntu 22.04 or later', file: '.deb' },
-  { icon: 'linux-tux', name: 'Other Linux', file: '.tar.gz' },
+  { icon: 'linux-tux', name: 'Linux, glibc 2.35 or later', file: '.tar.gz' },
 ];
 const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg>`;
 ---
@@ -189,8 +189,8 @@ const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path
                     <div class="atl__item"><span class="atl__ord">1</span><Dot st="wait" /><span>#322 Document search</span><span class="atl__age">with #320</span></div>
                     <div class="atl__item"><span class="atl__ord">2</span><Dot st="bad" /><span>#320 Simplify the summary</span><span class="atl__age">with #322</span></div>
                     <div class="atl__sub">brujula, suggested merge order</div>
-                    <div class="atl__item"><span class="atl__ord">1</span><Dot st="ok" /><span>#61 Review the summary</span><span class="atl__age">with #64</span></div>
-                    <div class="atl__item"><span class="atl__ord">2</span><Dot st="warn" /><span>#64 Fix the summary</span><span class="atl__age">with #61</span></div>
+                    <div class="atl__item"><span class="atl__ord">1</span><Dot st="ok" /><span>#62 Simplify permissions</span><span class="atl__age">with #61</span></div>
+                    <div class="atl__item"><span class="atl__ord">2</span><Dot st="bad" /><span>#61 Fix the summary</span><span class="atl__age">with #62</span></div>
                   </div>
                 </div>
               </div></div>
@@ -253,7 +253,7 @@ const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path
       <div class="grid grid--top">
         <h2 class="span-5" id="reading-h">PRs and issues open inside the board</h2>
         <div class="span-6 start-7 stack-4">
-          <p>Text, screenshots, comments, the diff and the error of the failed check, without a browser tab. One key copies it all as Markdown for an issue, a chat or an agent.</p>
+          <p>Text, screenshots, comments, the diff and the error of the failed check, without a browser tab. One key copies the text and the comments as Markdown for an issue, a chat or an agent.</p>
         </div>
       </div>
       <Reading class="fill" label="A pull request open in Atalaya: its description and table on the left; on the right the failed test and the diff of stock.rs" />
@@ -290,7 +290,7 @@ const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path
           <p>The macOS package is notarized. The Windows one is not signed yet, so Windows asks before the first open.</p>
           <div class="panel">
             <div class="stage"><div class="at-center">
-              <div class="ui ui-panel atl atl-card atl-sys" role="img" aria-label="The packages: a .dmg for macOS 12, a setup .exe or a .zip for Windows 10 and 11, a .deb for Debian 12 and Ubuntu 22.04, a .tar.gz for other Linux">
+              <div class="ui ui-panel atl atl-card atl-sys" role="img" aria-label="The packages: a .dmg for macOS 12, a setup .exe or a .zip for Windows 10 and 11, a .deb for Debian 12 and Ubuntu 22.04, a .tar.gz for other Linux with glibc 2.35">
                 <div class="atl__table" aria-hidden="true">
                   {systems.map((s) => (
                     <div class="atl__row"><img data-icon={s.icon} src={`/assets/icons/${s.icon}.svg`} alt="" width="18" height="18" loading="lazy"><span>{s.name}</span><code>{s.file}</code></div>
@@ -306,7 +306,7 @@ const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path
           <p>Atalaya needs version 2.48 or later. Debian and Ubuntu ship an older one, so <a href="https://cli.github.com">get it from its own page</a>.</p>
           <div class="panel">
             <div class="stage"><div class="at-center">
-              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window when GitHub CLI is missing: Install GitHub CLI, with a button that opens cli.github.com">
+              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window on Linux when GitHub CLI is missing: Install GitHub CLI, with a button that opens cli.github.com">
                 <b aria-hidden="true">Install GitHub CLI</b>
                 <span aria-hidden="true">Get the installer. The board goes on by itself when it is done.</span>
                 <span class="atl-guide__btn" aria-hidden="true">Open cli.github.com</span>
@@ -320,11 +320,9 @@ const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path
           <p>Atalaya reads through the session of GitHub CLI and never sees your key.</p>
           <div class="panel">
             <div class="stage"><div class="at-center">
-              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window without a session: Connect GitHub, the command gh auth login and a button that copies it">
+              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window without a session: Connect GitHub, with a button that logs in">
                 <b aria-hidden="true">Connect GitHub</b>
-                <span aria-hidden="true">Paste this in a terminal. The board goes on by itself when it is done.</span>
-                <code aria-hidden="true">gh auth login</code>
-                <span class="atl-guide__btn" aria-hidden="true">Copy command</span>
+                <span class="atl-guide__btn" aria-hidden="true">Log in with GitHub</span>
               </div>
             </div></div>
           </div>
