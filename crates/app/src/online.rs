@@ -663,6 +663,12 @@ impl Dashboard {
         online.created.iter().filter(new).count()
     }
 
+    /// Whether a repo that was chosen is being read, or will be as nothing stands in the way.
+    pub(crate) fn is_reading(&self) -> bool {
+        let reads = |online: &Online| online.busy.is_some() || online.fault.is_none();
+        self.online.as_ref().is_some_and(|o| matches!(o.access, Access::Open(_)) && reads(o))
+    }
+
     /// When the board was last right, or what is wrong. One click refreshes it.
     pub(crate) fn freshness(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);

@@ -313,10 +313,30 @@ impl Dashboard {
         .h(px(picker.rows.len().min(MOST_ROWS) as f32 * ROW_H));
         let note = match (&picker.all, &picker.trouble) {
             (None, Some(fault)) => Some(said(fault, lang)),
-            (None, None) => Some(lang.loading()),
             (Some(_), _) if picker.rows.is_empty() => Some(lang.no_repos()),
             _ => None,
         };
+        // Lines the size of the ones to come, so the list does not jump when they do.
+        let awaited = picker.all.is_none() && picker.trouble.is_none();
+        let ghosts = [0.42, 0.3, 0.5, 0.36, 0.46, 0.28].into_iter().enumerate().map(|(n, wide)| {
+            div()
+                .h(px(ROW_H))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .pl(px(34.))
+                .child(
+                    ui::skeleton(p, ("ghost-box", n), px(icon::LG))
+                        .map_element(|d| d.h(px(icon::LG))),
+                )
+                .child(ui::skeleton(p, ("ghost", n), relative(wide)))
+        });
+        let ghosts = div()
+            .id("repos-awaited")
+            .role(Role::Status)
+            .aria_label(lang.loading())
+            .children(ghosts)
+            .test_support();
         let list = ui::overlay(p)
             .w(px(420.))
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
@@ -343,8 +363,10 @@ impl Dashboard {
             )
             .child(match note {
                 Some(note) => div().p(px(12.)).text_color(p.mid).child(note).into_any_element(),
+                None if awaited => ghosts.into_any_element(),
                 None => rows.into_any_element(),
             });
+        let list = ui::arrive(list, "repos-in", (0., -4.));
         let place = div().absolute().top(px(38.)).left_0().child(deferred(list).with_priority(2));
         Some(place.into_any_element())
     }

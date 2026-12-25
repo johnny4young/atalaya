@@ -77,6 +77,12 @@ impl Screen {
         self.with(|window, cx| window.render_frame(cx));
     }
 
+    /// Presses a key and draws what it leaves, before anything in the background answers it.
+    pub fn press_at_once(&mut self, key: &str) {
+        self.with(|window, cx| window.press(key, cx));
+        self.with(|window, cx| window.render_frame(cx));
+    }
+
     /// Lets every animation end.
     pub fn settle(&mut self) {
         self.after(1);

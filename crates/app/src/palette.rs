@@ -1,4 +1,4 @@
-use gpui_kit::{Hsla, rgb};
+use gpui_kit::{Hsla, Rgba, rgb};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -44,6 +44,29 @@ impl Palette {
             attention: c(0x8f5a00, 0xf0b44c),
             bad: c(0xc02a20, 0xff8b7e),
             dark,
+        }
+    }
+
+    /// On the way to another palette. Shadows are those of where it goes.
+    pub fn towards(&self, to: &Self, t: f32) -> Self {
+        let mix = |a: Hsla, b: Hsla| {
+            let (a, b) = (a.to_rgb(), b.to_rgb());
+            let part = |a: f32, b: f32| a + (b - a) * t;
+            Hsla::from(Rgba { r: part(a.r, b.r), g: part(a.g, b.g), b: part(a.b, b.b), a: 1. })
+        };
+        Self {
+            bg: mix(self.bg, to.bg),
+            card: mix(self.card, to.card),
+            ink: mix(self.ink, to.ink),
+            mid: mix(self.mid, to.mid),
+            line: mix(self.line, to.line),
+            soft: mix(self.soft, to.soft),
+            press: mix(self.press, to.press),
+            ok: mix(self.ok, to.ok),
+            run: mix(self.run, to.run),
+            attention: mix(self.attention, to.attention),
+            bad: mix(self.bad, to.bad),
+            dark: to.dark,
         }
     }
 

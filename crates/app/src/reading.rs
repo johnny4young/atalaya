@@ -1,10 +1,10 @@
 use crate::{
-    dashboard::{Dashboard, Selected, ease},
+    dashboard::{Dashboard, Selected},
     icons::Icon,
     library::{DECODING, Picture, Pictures, decode},
     online::{Access, now},
     palette::{Palette, Tone},
-    theme::{Lift, control, icon, radius, text},
+    theme::{Lift, control, ease, icon, motion, radius, text},
     ui::{self, On, Pressable},
 };
 use atalaya_core::{
@@ -591,7 +591,7 @@ impl Dashboard {
             );
         let body = div().relative().flex_1().min_h_0().child(body).with_animation(
             shown,
-            ease(180),
+            ease(motion::BASE),
             move |d, t| d.left(px(x * (1. - t))).top(px(y * (1. - t))).opacity(t),
         );
         Some(div().size_full().flex().flex_col().child(header).child(body).into_any_element())
@@ -639,7 +639,23 @@ impl Dashboard {
             .children(item.labels.iter().map(label));
         let article =
             div().flex_1().min_w_0().max_w(px(TEXT_W)).overflow_hidden().child(title).child(meta);
-        let Some(page) = &reading.page else { return article };
+        let Some(page) = &reading.page else {
+            // Lines where the text will be, while it is read.
+            let lines = [0.94, 1., 0.88, 0.97, 0.6].into_iter().enumerate();
+            let lines = lines.map(|(n, wide)| ui::skeleton(p, ("awaited", n), relative(wide)));
+            return article.child(
+                div()
+                    .id("text-awaited")
+                    .role(Role::Status)
+                    .aria_label(lang.loading())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .pt(px(6.))
+                    .children(lines)
+                    .test_support(),
+            );
+        };
         let empty = page.body.is_empty() && matches!(item.kind, Kind::Pr | Kind::Issue);
         article
             .when(empty, |d| d.child(div().text_color(p.mid).child(lang.no_description())))
@@ -1019,12 +1035,14 @@ impl Dashboard {
     pub(crate) fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let view = self.selected.view;
-        div().id("strip").flex_none().flex().gap(px(4.)).overflow_x_scroll().children(
+        let chosen = self.frame.row_of(self.selected.repo.as_deref());
+        // The row is inside what scrolls, so its box scrolls with the names.
+        let names = self.strip.row(p, On::Ground, chosen).flex_none().gap(px(4.)).children(
             self.frame.rows.iter().enumerate().map(|(i, row)| {
                 let to = Selected { repo: row.repo.clone(), view };
                 let on = self.selected == to;
                 let mark = row.mark.as_ref().map(|m| m.value.0.draw(icon::MD, p.tone(m.value.1)));
-                ui::segment(p, ("strip", i), row.name.clone(), on, On::Ground)
+                ui::segment(p, ("strip", i), row.name.clone(), on, On::Ground, self.strip.holds(i))
                     .role(Role::Button)
                     // Names stay in ink: here the icon says the state.
                     .text_color(p.ink)
@@ -1036,7 +1054,8 @@ impl Dashboard {
                     }))
                     .test_support()
             }),
-        )
+        );
+        div().id("strip").flex_none().flex().overflow_x_scroll().child(names)
     }
 
     pub(crate) fn toast(&self) -> Option<AnyElement> {
@@ -1055,6 +1074,7 @@ impl Dashboard {
             .child(*said)
             .test_support();
         let place = div().absolute().bottom(px(28.)).left_0().right_0().flex().justify_center();
+        let pill = ui::arrive(pill, SharedString::from(format!("toast/{said}")), (0., 8.));
         Some(deferred(place.child(pill)).with_priority(3).into_any_element())
     }
 }

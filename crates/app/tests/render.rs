@@ -84,6 +84,8 @@ fn main() {
 
     assert!(s.shows("almacen: 1 Mergeados"));
     s.click("Semana pasada");
+    s.after(60);
+    s.capture("41-period-midway");
     s.settle();
     s.capture("14-last-week");
     assert!(s.shows("almacen: 7 Mergeados"), "the period changes the number");
@@ -144,10 +146,14 @@ fn main() {
     s.point("Cambiar tema");
     s.capture("40-button-explained");
     s.click("Cambiar tema");
+    s.after(60);
+    s.capture("42-theme-midway");
     s.settle();
     s.capture("8-other-theme");
 
     s.click("Espacio: Personal");
+    s.after(30);
+    s.capture("43-menu-midway");
     s.settle();
     s.capture("9-spaces");
     s.click("taller");

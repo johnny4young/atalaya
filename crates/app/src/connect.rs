@@ -226,6 +226,6 @@ impl Dashboard {
             .items_center()
             .justify_center()
             .bg(p.bg.opacity(0.75))
-            .child(card)
+            .child(ui::arrive(card, "card-in", (0., 10.)))
     }
 }

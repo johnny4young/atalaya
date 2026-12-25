@@ -294,6 +294,8 @@ fn main() {
     world.lock().unwrap().asked.clear();
     s.click("ana/viejo");
     s.press("escape");
+    s.settle();
+    s.capture("34-repo-awaited");
     s.after(1000);
     s.load();
     let asked = |name: &str| world.lock().unwrap().asked.iter().any(|q| q.contains(name));
@@ -305,8 +307,10 @@ fn main() {
     // Open a PR: its text and picture are read and kept.
     s.click("faro: 1 PRs");
     s.settle();
-    s.press("enter");
+    s.press_at_once("enter");
+    assert!(s.shows("Cargando…"), "lines stand for the text until it is read");
     s.load();
+    assert!(!s.shows("Cargando…"));
     s.capture("26-reading");
     assert!(folder.join("accounts/ana/details/ana/faro/pr-7.json").exists());
     assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);

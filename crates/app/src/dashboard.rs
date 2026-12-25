@@ -9,13 +9,13 @@ use crate::{
     picker::Picker,
     reading::{Reading, view_of},
     stall::{self, Waiting},
-    theme::{FONT, control, icon, radius, text},
-    ui::{self, On, Pressable},
+    theme::{FONT, control, curve, ease, icon, motion, radius, text},
+    ui::{self, On, Pressable, Track},
     zoom::Zoom,
 };
 use atalaya_core::{Clock, Column, Lang, Line, Period, Since, Snapshot, Sort, Space, View};
 use gpui_kit::{
-    base::{TestSupportExt as _, animation::cubic_bezier},
+    base::TestSupportExt as _,
     component::{Theme, ThemeMode, TitleBar, tooltip::Tooltip},
     prelude::*,
     *,
@@ -73,8 +73,13 @@ pub struct Dashboard {
     pub(crate) lines: Rc<Vec<Line>>,
     pub(crate) list: UniformListScrollHandle,
     pub(crate) palette: Palette,
+    /// The palette it is leaving, and since when.
+    fade: Option<(Palette, Instant)>,
     /// Set once the user picks a theme; until then the system's is followed.
     dark: Option<bool>,
+    periods: Track,
+    pub(crate) tabs: Track,
+    pub(crate) strip: Track,
     pub(crate) frame: Frame,
     refresh: u64,
     slide_from: Option<[f32; 4]>,
@@ -105,10 +110,6 @@ pub struct Dashboard {
     pub(crate) listed: Option<Vec<atalaya_github::Listed>>,
     start: Instant,
     waiting: Waiting,
-}
-
-pub(crate) fn ease(ms: u64) -> Animation {
-    Animation::new(Duration::from_millis(ms)).with_easing(cubic_bezier(0.2, 0.8, 0.2, 1.))
 }
 
 fn tabular() -> FontFeatures {
@@ -174,7 +175,7 @@ impl Dashboard {
         focus.focus(window, cx);
         // A text that is no longer on screen takes the keyboard with it.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
-        cx.observe_window_appearance(window, |this, window, cx| this.paint_theme(window, cx))
+        cx.observe_window_appearance(window, |this, window, cx| this.paint_theme(true, window, cx))
             .detach();
         let mut this = Self {
             snapshot,
@@ -188,7 +189,11 @@ impl Dashboard {
             lines: Rc::default(),
             list: UniformListScrollHandle::new(),
             palette: Palette::new(false),
+            fade: None,
             dark: None,
+            periods: Track::default(),
+            tabs: Track::default(),
+            strip: Track::default(),
             frame,
             refresh: 0,
             slide_from: None,
@@ -213,7 +218,7 @@ impl Dashboard {
             waiting: Waiting::default(),
         };
         this.relist();
-        this.paint_theme(window, cx);
+        this.paint_theme(false, window, cx);
         if demo {
             crate::demo::start(window, cx);
         }
@@ -235,7 +240,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         (self.dark, self.split) = (dark, split);
-        self.paint_theme(window, cx);
+        self.paint_theme(false, window, cx);
     }
 
     /// Whether the press of this click already closed the list, which is all it had to do.
@@ -248,10 +253,13 @@ impl Dashboard {
         self.menu = None;
     }
 
-    fn paint_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `fade` goes from the colours on screen to the new ones instead of jumping.
+    fn paint_theme(&mut self, fade: bool, window: &mut Window, cx: &mut Context<Self>) {
         let system =
             matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
         let dark = self.dark.unwrap_or(system);
+        let changes = fade && dark != self.palette.dark && !cx.reduce_motion();
+        self.fade = changes.then(|| (self.palette, cx.background_executor().now()));
         self.palette = Palette::new(dark);
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         let theme = Theme::global_mut(cx);
@@ -263,10 +271,10 @@ impl Dashboard {
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.palette.card == Palette::new(true).card;
+        let now = self.palette.dark;
         self.dark = Some(!now);
         self.keep(|s| s.dark = Some(!now));
-        self.paint_theme(window, cx);
+        self.paint_theme(true, window, cx);
     }
 
     fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,14 +457,17 @@ impl Dashboard {
             if !wide {
                 return hint(self.option(("since", i), named(since), on), since).on_click(set);
             }
-            hint(ui::segment(p, ("since", i), named(since), on, On::Ground), since)
+            let rides = self.periods.holds(i);
+            hint(ui::segment(p, ("since", i), named(since), on, On::Ground, rides), since)
                 .role(Role::Button)
                 .child(named(since))
                 .on_click(set)
         });
         let periods: Vec<_> = periods.collect();
         let periods = if wide {
-            div().flex().gap(px(2.)).children(periods.into_iter().map(|d| d.test_support()))
+            let chosen = Since::ALL.into_iter().position(|since| since == self.since);
+            let row = self.periods.row(p, On::Ground, chosen).gap(px(2.));
+            row.children(periods.into_iter().map(|d| d.test_support()))
         } else {
             let open = self.menu == Some(Menu::Periods);
             let label = format!("{}: {}", lang.period(), named(self.since));
@@ -546,7 +557,8 @@ impl Dashboard {
                 cx.notify()
             }))
             .children(options.into_iter().map(|o| o.test_support()));
-        div().absolute().top(px(38.)).child(deferred(list))
+        let opened = self.menu.map_or(0, |menu| menu as usize);
+        div().absolute().top(px(38.)).child(deferred(ui::arrive(list, ("menu", opened), (0., -4.))))
     }
 
     /// Height of the visible rows: what the user chose, or half the window when nothing was.
@@ -777,7 +789,9 @@ impl Dashboard {
         Some(if self.slide == 0 {
             place(shape, 1.).into_any_element()
         } else {
-            shape.with_animation(("selection", self.slide), ease(200), place).into_any_element()
+            shape
+                .with_animation(("selection", self.slide), ease(motion::BASE), place)
+                .into_any_element()
         })
     }
 
@@ -823,7 +837,7 @@ impl Dashboard {
         let from = row.from as f32 * row_h;
         content
             // Opaque only while it travels: at rest the selection box shows through.
-            .with_animation(("moved", row.moved), ease(220), move |d, t| {
+            .with_animation(("moved", row.moved), ease(motion::BASE), move |d, t| {
                 d.top(px(from + (to - from) * t)).when(t < 1., |d| d.bg(p.card))
             })
             .into_any_element()
@@ -942,6 +956,13 @@ impl Dashboard {
         let empty = cell.count == 0;
         let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
+        // A zero of a repo that is still being read would be taken for an answer.
+        let awaited = row.unread && self.is_reading();
+        let figure = match awaited {
+            true => ui::skeleton(p, SharedString::from(format!("{group}/wait")), px(18.))
+                .into_any_element(),
+            false => roll(&cell.text).into_any_element(),
+        };
         // Named, so it can answer a press anywhere in its cell.
         let pill = div()
             .id(SharedString::from(format!("{group}/pill")))
@@ -962,7 +983,7 @@ impl Dashboard {
                     .group_active(group.clone(), |d| d.bg(p.press))
             })
             .when(empty && !on, |d| d.text_color(p.mid))
-            .child(roll(&cell.text));
+            .child(figure);
         let delta = |text: &Live<SharedString>, width: f32| slide_in(text).flex_none().w(px(width));
         let hit = self.hit(row, view, widths.cell(column), 30., label, cx);
         // A zero opens nothing: it keeps its place but takes no clicks.
@@ -1078,7 +1099,7 @@ impl Dashboard {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon.with_animation(("pop", mark.id), ease(220), |icon, t| {
+            .child(icon.with_animation(("pop", mark.id), ease(motion::BASE), |icon, t| {
                 icon.size(px(icon::LG * (0.4 + 0.6 * t))).opacity(t)
             }))
             .into_any_element()
@@ -1123,7 +1144,7 @@ fn moving(text: &Live<SharedString>, step: impl Fn(Div, f32) -> Div + 'static) -
     let inner = div().relative().child(text.value.clone());
     div().whitespace_nowrap().child(match text.id {
         0 => inner.into_any_element(),
-        id => inner.with_animation(("changed", id), ease(200), step).into_any_element(),
+        id => inner.with_animation(("changed", id), ease(motion::BASE), step).into_any_element(),
     })
 }
 
@@ -1135,11 +1156,23 @@ impl Focusable for Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let to = self.palette;
+        if let Some((from, since)) = self.fade {
+            let spent = cx.background_executor().now().saturating_duration_since(since);
+            let t = spent.as_secs_f32() * 1000. / motion::SLOW as f32;
+            if t < 1. {
+                self.palette = from.towards(&to, curve(t));
+                let me = cx.entity_id();
+                window.on_next_frame(move |_, cx| cx.notify(me));
+            } else {
+                self.fade = None;
+            }
+        }
         let p = self.palette;
         let pictures = self.reading.as_ref().and_then(|r| r.page.as_ref());
         let pictures = pictures.map(|page| page.pictures.clone());
         let picture = pictures.and_then(|pictures| self.picture(pictures, window, cx));
-        div()
+        let all = div()
             .id("dashboard")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -1173,6 +1206,9 @@ impl Render for Dashboard {
             .children(self.connect_card(cx))
             .children(picture)
             .children(self.dragging(cx))
-            .children(self.toast())
+            .children(self.toast());
+        // Drawn with the colours of the way there; what is kept is where it goes.
+        self.palette = to;
+        all
     }
 }
