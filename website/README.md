@@ -10,4 +10,4 @@ npm run build    # writes dist/
 
 Node comes from `.nvmrc`. `wrangler.jsonc` serves `dist/` as static assets on Cloudflare: `npx wrangler deploy` after a build.
 
-`public/assets/` is the layout, motion and diagram kit the page is built on, kept as it came: the page's own CSS is `public/page.css`.
+`public/assets/` is the layout, motion and diagram kit the page is built on, [taste-skill](https://github.com/Leonxlnx/taste-skill) (MIT), kept as it came: the page's own CSS is `public/page.css`.
