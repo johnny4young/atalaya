@@ -2,6 +2,7 @@ use crate::{
     dashboard::{Dashboard, Selected},
     frame::{Row, slot},
     icons::Icon,
+    keys,
     theme::{control, ease, icon, motion, text},
     ui::{self, On, Pressable},
 };
@@ -102,6 +103,7 @@ impl Dashboard {
                             Icon::Copy,
                             On::Card,
                             true,
+                            Some(keys::COPY_LIST),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.copy_list(cx)))
                         .test_support(),
@@ -109,11 +111,19 @@ impl Dashboard {
                     .child(self.expand_button(cx))
                     .when(!home, |d| {
                         d.child(
-                            ui::icon_button(p, "close", lang.close(), Icon::Cross, On::Card, true)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.select(Selected::home(), window, cx)
-                                }))
-                                .test_support(),
+                            ui::icon_button(
+                                p,
+                                "close",
+                                lang.close(),
+                                Icon::Cross,
+                                On::Card,
+                                true,
+                                Some("escape"),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select(Selected::home(), window, cx)
+                            }))
+                            .test_support(),
                         )
                     }),
             )

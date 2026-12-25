@@ -1,8 +1,10 @@
 use crate::{
     columns::Columns,
+    commands::Commands,
     frame::{Cell, Frame, Input, Live, Mark, Row, slot},
     help::{self, Help},
     icons::Icon,
+    keys,
     library::Library,
     online::Online,
     palette::Palette,
@@ -37,7 +39,7 @@ const HELP_AFTER: Duration = Duration::from_millis(350);
 /// The least the panel keeps: its header and three lines.
 const PANEL_MIN: f32 = 170.;
 /// Window width from which every period fits in the header; below it they go in a menu.
-const ALL_PERIODS: f32 = 1340.;
+const ALL_PERIODS: f32 = 1380.;
 /// What a new version takes from them.
 const VERSION: f32 = 140.;
 
@@ -64,7 +66,7 @@ pub struct Dashboard {
     pub(crate) snapshot: Snapshot,
     pub(crate) clock: Clock,
     pub(crate) space: usize,
-    since: Since,
+    pub(crate) since: Since,
     sort: Sort,
     reversed: bool,
     pub(crate) selected: Selected,
@@ -92,6 +94,8 @@ pub struct Dashboard {
     pub(crate) big: bool,
     pub(crate) toast: Option<(&'static str, Task<()>)>,
     menu: Option<Menu>,
+    /// The option the arrows reached, which Enter takes.
+    menu_at: Option<usize>,
     /// The list a press outside just closed, and where it was.
     pub(crate) dismissed: Option<(Menu, Point<Pixels>)>,
     /// Height the user gave to the rows; until then it follows the window.
@@ -106,6 +110,7 @@ pub struct Dashboard {
     /// `None` over a board that is only read from a file.
     pub(crate) online: Option<Online>,
     pub(crate) picker: Option<Picker>,
+    pub(crate) commands: Option<Commands>,
     /// The repos the list had the last time, to show something at once.
     pub(crate) listed: Option<Vec<atalaya_github::Listed>>,
     start: Instant,
@@ -205,6 +210,7 @@ impl Dashboard {
             big: false,
             toast: None,
             menu: None,
+            menu_at: None,
             dismissed: None,
             split: None,
             grab: None,
@@ -213,6 +219,7 @@ impl Dashboard {
             actors: None,
             online: None,
             picker: None,
+            commands: None,
             listed: None,
             start: Instant::now(),
             waiting: Waiting::default(),
@@ -250,7 +257,7 @@ impl Dashboard {
     }
 
     pub(crate) fn close_menu(&mut self) {
-        self.menu = None;
+        (self.menu, self.menu_at) = (None, None);
     }
 
     /// `fade` goes from the colours on screen to the new ones instead of jumping.
@@ -270,14 +277,14 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.palette.dark;
         self.dark = Some(!now);
         self.keep(|s| s.dark = Some(!now));
         self.paint_theme(true, window, cx);
     }
 
-    fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clock.lang = self.clock.lang.other();
         let code = self.clock.lang.code().to_lowercase();
         self.keep(|s| s.lang = Some(code));
@@ -351,16 +358,16 @@ impl Dashboard {
         self.update_board(window, cx);
     }
 
-    fn set_since(&mut self, since: Since, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_since(&mut self, since: Since, window: &mut Window, cx: &mut Context<Self>) {
         self.since = since;
-        self.menu = None;
+        self.close_menu();
         self.list = UniformListScrollHandle::new();
         self.update_board(window, cx);
     }
 
     pub(crate) fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item(window, cx);
-        self.menu = None;
+        self.close_menu();
         self.space = space;
         self.selected = Selected::home();
         self.frame = build(self, None, window);
@@ -380,12 +387,18 @@ impl Dashboard {
             cx.stop_propagation();
             return self.picture_key(key, window, cx);
         }
-        if self.picker.is_some() {
+        if self.commands.is_some() || self.picker.is_some() {
             // The rest is what the user types in its search.
-            if key == "escape" {
-                self.close_picker(window, cx);
+            match (key, self.commands.is_some()) {
+                ("escape", true) => self.close_commands(window, cx),
+                ("escape", false) => self.close_picker(window, cx),
+                _ => {}
             }
             return;
+        }
+        if let Some(menu) = self.menu {
+            cx.stop_propagation();
+            return self.menu_key(menu, key, window, cx);
         }
         if key == "escape" && self.hide_connect(cx) {
             return;
@@ -398,10 +411,6 @@ impl Dashboard {
             return self.reading_key(key, window, cx);
         }
         let step = match key {
-            "escape" if self.menu.is_some() => {
-                self.menu = None;
-                return cx.notify();
-            }
             "enter" => return self.open_first(window, cx),
             "escape" => return self.select(Selected::home(), window, cx),
             "up" => (0, -1),
@@ -429,6 +438,31 @@ impl Dashboard {
         }
     }
 
+    /// The arrows walk an open list from the option in use, and Enter takes the one they reach.
+    fn menu_key(&mut self, menu: Menu, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (count, now) = match menu {
+            Menu::Spaces => (self.snapshot.spaces.len(), self.space),
+            Menu::Periods => {
+                (Since::ALL.len(), Since::ALL.iter().position(|s| *s == self.since).unwrap_or(0))
+            }
+            Menu::Repos => return,
+        };
+        let by = match (key, self.menu_at) {
+            ("escape", _) => {
+                self.close_menu();
+                return cx.notify();
+            }
+            ("enter", Some(at)) if menu == Menu::Spaces => return self.open_space(at, window, cx),
+            ("enter", Some(at)) => return self.set_since(Since::ALL[at], window, cx),
+            ("down", _) => 1,
+            ("up", _) => -1,
+            _ => return,
+        };
+        let next = |at: usize| (at as isize + by).rem_euclid(count as isize) as usize;
+        self.menu_at = Some(self.menu_at.map_or(now, next));
+        cx.notify();
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
@@ -437,9 +471,11 @@ impl Dashboard {
         let taken = if version.is_some() { VERSION } else { 0. };
         let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS + taken;
         let named = |since: Since| SharedString::from(self.clock.named(since));
+        let keys_of =
+            |since: Since| keys::PERIODS[Since::ALL.iter().position(|s| *s == since).unwrap_or(0)];
         let hint = |d: Stateful<Div>, since: Since| match since {
-            Since::LastVisit => d.tooltip(ui::tip(p, lang.last_visit())),
-            _ => d,
+            Since::LastVisit => d.tooltip(ui::tip_keys(p, lang.last_visit(), keys_of(since))),
+            _ => d.tooltip(ui::tip_keys(p, "", keys_of(since))),
         };
         let spaces = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
             let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
@@ -455,7 +491,8 @@ impl Dashboard {
                 this.set_since(since, window, cx)
             });
             if !wide {
-                return hint(self.option(("since", i), named(since), on), since).on_click(set);
+                let option = self.option(("since", i), named(since), on);
+                return option.child(ui::keys(p, keys_of(since))).on_click(set);
             }
             let rides = self.periods.holds(i);
             hint(ui::segment(p, ("since", i), named(since), on, On::Ground, rides), since)
@@ -506,20 +543,41 @@ impl Dashboard {
             .children(version.map(|d| div().ml(px(8.)).child(d)))
             .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
+                ui::icon_button(
+                    p,
+                    "commands",
+                    lang.commands(),
+                    Icon::Search,
+                    On::Ground,
+                    true,
+                    Some(keys::COMMANDS),
+                )
+                .ml(px(8.))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_commands(window, cx)))
+                .test_support(),
+            )
+            .child(
                 ui::button(p, "language", language.clone(), On::Ground)
-                    .ml(px(8.))
                     .text_size(px(text::SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(lang.code())
-                    .tooltip(ui::tip(p, language))
+                    .tooltip(ui::tip_keys(p, language, keys::LANGUAGE))
                     .on_click(cx.listener(|this, _, window, cx| this.change_language(window, cx)))
                     .test_support(),
             )
             .child(
-                ui::icon_button(p, "theme", lang.change_theme(), Icon::Theme, On::Ground, true)
-                    .mr(px(MARGIN - 8.))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
-                    .test_support(),
+                ui::icon_button(
+                    p,
+                    "theme",
+                    lang.change_theme(),
+                    Icon::Theme,
+                    On::Ground,
+                    true,
+                    Some(keys::THEME),
+                )
+                .mr(px(MARGIN - 8.))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
+                .test_support(),
             )
     }
 
@@ -540,13 +598,14 @@ impl Dashboard {
             .child(Icon::Open.draw(icon::SM, p.mid))
             .on_click(cx.listener(move |this, click, _, cx| {
                 let close = this.just_closed(menu, click) || this.menu == Some(menu);
-                this.menu = if close { None } else { Some(menu) };
+                (this.menu, this.menu_at) = (if close { None } else { Some(menu) }, None);
                 cx.notify()
             }))
     }
 
     fn option(&self, id: (&'static str, usize), text: SharedString, on: bool) -> Stateful<Div> {
-        ui::option(self.palette, id, text, on)
+        let p = self.palette;
+        ui::option(p, id, text, on).when(self.menu_at == Some(id.1), |d| d.bg(p.soft))
     }
 
     fn menu(&self, options: Vec<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
@@ -1172,8 +1231,8 @@ impl Render for Dashboard {
         let pictures = self.reading.as_ref().and_then(|r| r.page.as_ref());
         let pictures = pictures.map(|page| page.pictures.clone());
         let picture = pictures.and_then(|pictures| self.picture(pictures, window, cx));
-        let all = div()
-            .id("dashboard")
+        let all = self
+            .with_shortcuts(div().id("dashboard"), cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(
@@ -1206,6 +1265,7 @@ impl Render for Dashboard {
             .children(self.connect_card(cx))
             .children(picture)
             .children(self.dragging(cx))
+            .children(self.commands_list(cx))
             .children(self.toast());
         // Drawn with the colours of the way there; what is kept is where it goes.
         self.palette = to;

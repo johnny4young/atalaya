@@ -2,6 +2,7 @@
 use crate::{
     dashboard::{Dashboard, Menu},
     icons::Icon,
+    keys,
     online::{Access, now, said},
     palette::Tone,
     theme::{control, icon, radius, text},
@@ -30,6 +31,8 @@ pub(crate) struct Picker {
     /// `None` until GitHub answers.
     all: Option<Vec<Listed>>,
     rows: Vec<PickRow>,
+    /// The line the arrows reached, which Enter presses.
+    at: Option<usize>,
     /// Owners the user folded or unfolded.
     folds: HashMap<String, bool>,
     /// Owners shown to their last repo.
@@ -97,14 +100,25 @@ impl Dashboard {
             search
         });
         search.update(cx, |search, cx| search.focus(window, cx));
-        let typed = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if let Some(picker) = &mut this.picker {
-                    picker.list = UniformListScrollHandle::new();
-                }
-                this.fill_picker(cx);
-            }
-        });
+        let typed =
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        if let Some(picker) = &mut this.picker {
+                            (picker.list, picker.at) = (UniformListScrollHandle::new(), None);
+                        }
+                        this.fill_picker(cx);
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(at) = this.picker.as_ref().and_then(|picker| picker.at) {
+                            this.press_pick(at, window, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            );
         let load = if all.is_none() {
             let source = source.clone();
             let all = cx.background_spawn(async move { list(&*source) });
@@ -140,6 +154,7 @@ impl Dashboard {
             search,
             all: all.or_else(|| self.listed.take()),
             rows: vec![],
+            at: None,
             folds: HashMap::new(),
             whole: HashSet::new(),
             used: online.own.picks.iter().map(|p| p.owner.clone()).collect(),
@@ -224,6 +239,35 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// The arrows, from the search of the list.
+    pub(crate) fn step_pick(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut().filter(|picker| !picker.rows.is_empty()) else {
+            return;
+        };
+        let of = picker.rows.len() as isize;
+        let from = picker.at.map_or(if by > 0 { -1 } else { 0 }, |at| at as isize);
+        let at = (from + by).rem_euclid(of) as usize;
+        picker.at = Some(at);
+        picker.list.scroll_to_item(at, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// What a click on a line does: it folds an owner, shows the rest or takes a repo.
+    fn press_pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else { return };
+        match picker.rows.get(n) {
+            Some(PickRow::Owner { name, open, .. }) => {
+                picker.folds.insert(name.clone(), !open);
+            }
+            Some(PickRow::More { owner, .. }) => {
+                picker.whole.insert(owner.clone());
+            }
+            Some(&PickRow::Repo(at)) => return self.pick(at, window, cx),
+            None => return,
+        }
+        self.fill_picker(cx);
+    }
+
     fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.picker.as_ref().and_then(|p| p.all.as_ref()?.get(n)) else { return };
         let (owner, name) = (repo.owner.clone(), repo.name.clone());
@@ -284,6 +328,7 @@ impl Dashboard {
                     .child(count)
                     .when(new > 0, |d| d.child(self.pill(lang.new_repos(new))))
                     .child(Icon::Open.draw(icon::SM, p.mid))
+                    .tooltip(ui::tip_keys(p, lang.choose_repos(), keys::REPOS))
                     .on_click(
                         cx.listener(|this, click, window, cx| {
                             this.toggle_picker(click, window, cx)
@@ -339,6 +384,7 @@ impl Dashboard {
             .test_support();
         let list = ui::overlay(p)
             .w(px(420.))
+            .key_context(keys::CHOOSING)
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {
                 this.dismissed = Some((Menu::Repos, press.position));
                 this.close_picker(window, cx)
@@ -374,11 +420,19 @@ impl Dashboard {
     fn pick_row(&self, n: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
         let picker = self.picker.as_ref()?;
-        let base =
-            div().w_full().h(px(ROW_H)).flex().items_center().gap(px(9.)).px(px(control::PAD));
+        let base = div()
+            .w_full()
+            .h(px(ROW_H))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .px(px(control::PAD))
+            .when(picker.at == Some(n), |d| d.bg(p.soft));
+        let press =
+            cx.listener(move |this, _: &ClickEvent, window, cx| this.press_pick(n, window, cx));
         Some(match picker.rows.get(n)? {
             PickRow::Owner { name, chosen, all, open } => {
-                let (owner, open) = (name.clone(), *open);
+                let open = *open;
                 base.id(("owner", n))
                     .role(Role::Button)
                     .aria_label(name.clone())
@@ -399,11 +453,7 @@ impl Dashboard {
                             .text_color(p.mid)
                             .child(format!("{chosen}/{all}")),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(picker) = &mut this.picker else { return };
-                        picker.folds.insert(owner.clone(), !open);
-                        this.fill_picker(cx);
-                    }))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }
@@ -417,11 +467,7 @@ impl Dashboard {
                     .text_color(p.mid)
                     .pressable(p, On::Card)
                     .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let Some(picker) = &mut this.picker else { return };
-                        picker.whole.insert(owner.clone());
-                        this.fill_picker(cx);
-                    }))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }
@@ -450,7 +496,7 @@ impl Dashboard {
                         let age = self.clock.age(t);
                         div().flex_none().text_size(px(text::SM)).text_color(p.mid).child(age)
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
+                    .on_click(press)
                     .test_support()
                     .into_any_element()
             }

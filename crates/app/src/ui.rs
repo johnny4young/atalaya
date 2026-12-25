@@ -132,9 +132,14 @@ pub fn icon_button(
     icon: Icon,
     on: On,
     enabled: bool,
+    keys: Option<&'static str>,
 ) -> Stateful<Div> {
     let label = label.into();
-    let base = frame(id, label.clone()).child(icon.draw(icon::MD, p.ink)).tooltip(tip(p, label));
+    let base = frame(id, label.clone()).child(icon.draw(icon::MD, p.ink));
+    let base = match keys {
+        Some(keys) => base.tooltip(tip_keys(p, label, keys)),
+        None => base.tooltip(tip(p, label)),
+    };
     if enabled { base.pressable(p, on) } else { base.off() }
 }
 
@@ -364,6 +369,45 @@ pub fn floating(tooltip: Tooltip, p: Palette) -> Tooltip {
         .border_color(p.line)
         .rounded(px(radius::SM))
         .shadow(p.shadow(Lift::Overlay))
+}
+
+/// A shortcut, as this system writes it.
+pub fn keys(p: Palette, keys: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(radius::SM))
+        .border_1()
+        .border_color(p.line)
+        .text_color(p.mid)
+        .text_size(px(text::XS))
+        .line_height(px(18.))
+        .child(crate::keys::written(keys))
+}
+
+/// Says what is under the pointer and the keys that do the same. The keys alone when it says it.
+pub fn tip_keys(
+    p: Palette,
+    said: impl Into<SharedString>,
+    shortcut: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let said = said.into();
+    move |window, cx| {
+        let said = said.clone();
+        let both = move |_: &mut Window, _: &mut App| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(!said.is_empty(), |d| d.child(said.clone()))
+                .child(keys(p, shortcut))
+        };
+        floating(Tooltip::element(both), p)
+            .px(px(8.))
+            .py(px(4.))
+            .text_size(px(text::SM))
+            .build(window, cx)
+    }
 }
 
 /// Says in a few words what is under the pointer.

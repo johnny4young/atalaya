@@ -1,6 +1,7 @@
 use crate::{
     dashboard::{Dashboard, Selected},
     icons::Icon,
+    keys,
     library::{DECODING, Picture, Pictures, decode},
     online::{Access, now},
     palette::{Palette, Tone},
@@ -495,7 +496,7 @@ impl Dashboard {
         let lang = self.clock.lang;
         let (label, icon) =
             if self.big { (lang.shrink(), Icon::Shrink) } else { (lang.expand(), Icon::Expand) };
-        ui::icon_button(self.palette, "expand", label, icon, On::Card, true)
+        ui::icon_button(self.palette, "expand", label, icon, On::Card, true, Some(keys::EXPAND))
             .on_click(cx.listener(|this, _, window, cx| this.expand(window, cx)))
             .test_support()
     }
@@ -519,16 +520,18 @@ impl Dashboard {
         };
         let step = |id: &'static str, label: &'static str, icon: Icon, by: isize| {
             let on = self.neighbour(by).is_some();
-            ui::icon_button(p, id, label, icon, On::Card, on).when(on, |d| {
+            let keys = if by < 0 { "k" } else { "j" };
+            ui::icon_button(p, id, label, icon, On::Card, on, Some(keys)).when(on, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)))
             })
         };
-        let wide = |id: &'static str, label: &str, icon: Icon| {
+        let wide = |id: &'static str, label: &str, icon: Icon, keys: &'static str| {
             ui::button(p, id, label.to_string(), On::Card)
                 .px(px(control::PAD))
                 .text_size(px(text::MD))
                 .child(icon.draw(icon::MD, p.ink))
                 .child(label.to_string())
+                .tooltip(ui::tip_keys(p, "", keys))
         };
         let header = div()
             .flex_none()
@@ -540,7 +543,7 @@ impl Dashboard {
             .border_b_1()
             .border_color(p.line)
             .child(
-                wide("back", &back, Icon::Back)
+                wide("back", &back, Icon::Back, "escape")
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
                     .test_support(),
             )
@@ -548,12 +551,12 @@ impl Dashboard {
             .child(step("next", lang.next(), Icon::Open, 1).test_support())
             .child(div().flex_1())
             .child(
-                wide("copy-content", lang.copy_content(), Icon::Copy)
+                wide("copy-content", lang.copy_content(), Icon::Copy, "c")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_content(cx)))
                     .test_support(),
             )
             .child(
-                wide("copy-link", lang.copy_link(), Icon::Link)
+                wide("copy-link", lang.copy_link(), Icon::Link, "l")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
                     .test_support(),
             )

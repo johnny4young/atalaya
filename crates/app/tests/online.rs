@@ -292,7 +292,13 @@ fn main() {
     assert!(s.shows("ana/viejo") && !s.shows("ana/faro"));
     s.capture("24-search");
     world.lock().unwrap().asked.clear();
-    s.click("ana/viejo");
+    // The arrows walk the list from its search: the owner first, then its repo.
+    s.press("down");
+    s.press("down");
+    s.capture("36-repo-reached");
+    s.press("enter");
+    s.settle();
+    assert!(s.is_on("ana/viejo"), "Enter takes the repo the arrows reached");
     s.press("escape");
     s.settle();
     s.capture("34-repo-awaited");

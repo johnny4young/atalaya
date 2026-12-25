@@ -53,6 +53,21 @@ words! {
     quit: "Quit Atalaya", "Salir de Atalaya";
     window: "Window", "Ventana";
     minimize: "Minimize", "Minimizar";
+    zoom: "Zoom", "Zoom";
+    edit: "Edit", "Edición";
+    undo: "Undo", "Deshacer";
+    redo: "Redo", "Rehacer";
+    cut: "Cut", "Cortar";
+    paste: "Paste", "Pegar";
+    select_all: "Select All", "Seleccionar todo";
+    view: "View", "Visualización";
+    go: "Go", "Ir";
+    // Commands
+    commands: "Commands", "Comandos";
+    search_commands: "Search commands", "Buscar comandos";
+    no_commands: "Nothing matches", "Nada coincide";
+    action: "Action", "Acción";
+    tab: "Tab", "Pestaña";
     // Connection
     refresh: "Refresh", "Actualizar";
     offline: "No connection", "Sin conexión";

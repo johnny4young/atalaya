@@ -1,10 +1,12 @@
 mod columns;
+mod commands;
 mod connect;
 mod dashboard;
 mod demo;
 mod frame;
 mod help;
 mod icons;
+pub mod keys;
 mod library;
 pub mod menu;
 mod online;

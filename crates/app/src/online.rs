@@ -2,6 +2,7 @@
 use crate::{
     dashboard::Dashboard,
     icons::Icon,
+    keys,
     library::Library,
     theme::{control, icon},
     ui::{self, On},
@@ -696,14 +697,8 @@ impl Dashboard {
             .when(online.busy.is_some(), |d| d.opacity(0.6))
             .child(icon.draw(icon::SM, tone))
             .child(text)
-            .when(!details.is_empty(), |d| d.tooltip(ui::tip(p, details)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if closed {
-                    this.show_connect(cx);
-                } else {
-                    this.sync(window, cx);
-                }
-            }));
+            .tooltip(ui::tip_keys(p, details, keys::REFRESH))
+            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         Some(chip.test_support().into_any_element())
     }
 }
