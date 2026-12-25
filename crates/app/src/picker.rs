@@ -78,6 +78,10 @@ impl Picker {
             }
         })
     }
+
+    fn reached(&self) -> Option<(String, String)> {
+        self.at.and_then(|n| self.line(n))
+    }
 }
 
 impl Dashboard {
@@ -153,18 +157,12 @@ impl Dashboard {
                     let (Some(picker), Some(online)) = (&mut this.picker, &this.online) else {
                         return;
                     };
-                    let reached = picker.at.and_then(|n| picker.line(n));
+                    let reached = picker.reached();
                     match all {
                         Ok((_, all)) => picker.all = Some(with_chosen(all, &online.own.picks)),
                         Err(fault) => picker.trouble = Some(fault),
                     }
-                    this.fill_picker(cx);
-                    // The arrows stay on the same line, wherever the answer moved it.
-                    if let Some(picker) = &mut this.picker {
-                        picker.at = reached.and_then(|line| {
-                            (0..picker.rows.len()).find(|n| picker.line(*n).as_ref() == Some(&line))
-                        });
-                    }
+                    this.refill_picker(reached, cx);
                 })
                 .ok();
             })
@@ -186,6 +184,7 @@ impl Dashboard {
             _typed: typed,
         });
         self.keep_own(|own| own.repos_seen = now());
+        self.commands = None;
         self.close_menu();
         self.fill_picker(cx);
     }
@@ -260,6 +259,16 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// The arrows stay on the line they reached, wherever it moved, and on none if it left.
+    fn refill_picker(&mut self, reached: Option<(String, String)>, cx: &mut Context<Self>) {
+        self.fill_picker(cx);
+        if let Some(picker) = &mut self.picker {
+            picker.at = reached.and_then(|line| {
+                (0..picker.rows.len()).find(|n| picker.line(*n).as_ref() == Some(&line))
+            });
+        }
+    }
+
     /// The arrows, from the search of the list.
     pub(crate) fn step_pick(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.as_mut().filter(|picker| !picker.rows.is_empty()) else {
@@ -276,17 +285,22 @@ impl Dashboard {
     /// What a click on a line does: it folds an owner, shows the rest or takes a repo.
     fn press_pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &mut self.picker else { return };
+        let reached = picker.reached();
         match picker.rows.get(n) {
             Some(PickRow::Owner { name, open, .. }) => {
                 picker.folds.insert(name.clone(), !open);
             }
             Some(PickRow::More { owner, .. }) => {
                 picker.whole.insert(owner.clone());
+                // The first of the rest takes the place of this line.
+                if picker.at == Some(n) {
+                    return self.fill_picker(cx);
+                }
             }
             Some(&PickRow::Repo(at)) => return self.pick(at, window, cx),
             None => return,
         }
-        self.fill_picker(cx);
+        self.refill_picker(reached, cx);
     }
 
     fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,8 +325,9 @@ impl Dashboard {
                 picks.push(Pick { owner: me, repos: vec![] });
             }
         });
+        let reached = self.picker.as_ref().and_then(Picker::reached);
         self.arrange(window, cx);
-        self.fill_picker(cx);
+        self.refill_picker(reached, cx);
         // Several in a row ask GitHub once.
         let wait = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(900)).await;

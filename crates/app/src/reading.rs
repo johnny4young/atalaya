@@ -337,8 +337,15 @@ impl Dashboard {
         if let Some(page) = self.reading.take().and_then(|r| r.page) {
             page.pictures.release(window, cx);
         }
-        self.focus.focus(window, cx);
+        self.focus_board(window, cx);
         cx.notify();
+    }
+
+    /// Unless the search of an open list has the focus, which keeps what is being typed.
+    fn focus_board(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commands.is_none() && self.picker.is_none() {
+            self.focus.focus(window, cx);
+        }
     }
 
     /// Opens an item from another one, which stays one step back.
@@ -412,10 +419,7 @@ impl Dashboard {
 
     pub(crate) fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.big = !self.big;
-        // The search of the list of repos keeps what is being typed.
-        if self.picker.is_none() {
-            self.focus.focus(window, cx);
-        }
+        self.focus_board(window, cx);
         cx.notify();
     }
 

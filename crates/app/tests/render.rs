@@ -214,6 +214,12 @@ fn main() {
     small.press("enter");
     small.settle();
     assert!(small.shows("Periodo: Hoy") && !small.shows("Mes anterior"));
+    // With room for every period there is no menu left to take the keys.
+    small.click("Periodo: Hoy");
+    small.resize(WIDE, 900.);
+    assert!(small.is_on("Hoy") && !small.shows("Periodo: Hoy"));
+    small.press("f");
+    assert!(small.shows("Reducir"), "the board answers the keyboard again");
     println!("render: ok");
 }
 
@@ -243,6 +249,12 @@ fn keyboard() {
     s.press("enter");
     s.settle();
     assert!(s.is_on("Semana pasada") && !s.shows("Semana pasada, Periodo"));
+
+    s.press(keys::COMMANDS);
+    s.write("ultima");
+    s.press("enter");
+    s.settle();
+    assert!(!s.is_on("Semana pasada"), "the last visit is found by its name, not only its moment");
 
     s.press(keys::COMMANDS);
     s.write("taller");
@@ -385,6 +397,12 @@ fn reading() {
     s.click("Imagen 1");
     s.load();
     s.capture("24-picture");
+    let copied = s.copied();
+    for key in [keys::COPY_LIST, keys::EXPAND, keys::PERIODS[4]] {
+        s.press(key);
+    }
+    s.settle();
+    assert!(s.copied() == copied && s.shows("Ampliar") && !s.is_on("Semana pasada"));
     let fit = "Ajustar: ";
     let scale =
         |s: &mut Screen| (1..=400).find(|n| s.shows(&format!("{fit}{n} %"))).expect("a scale");

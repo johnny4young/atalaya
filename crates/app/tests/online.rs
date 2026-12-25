@@ -374,7 +374,33 @@ fn main() {
     for _ in 0..4 {
         s.press("backspace");
     }
+    // A repo past the first ones leaves the list when it is taken off, and Enter has no line left.
+    s.write("cajon-9");
     s.load();
+    s.click("ana/cajon-9");
+    for _ in 0..7 {
+        s.press("backspace");
+    }
+    s.load();
+    let walk = |s: &mut Screen| (0..12).for_each(|_| s.press("down"));
+    walk(&mut s);
+    assert!(s.is_on("ana/cajon-9"));
+    s.press("enter");
+    s.settle();
+    s.press("enter");
+    s.settle();
+    assert!(!s.shows("ana/cajon-9") && !s.shows("ana/cajon-6"));
+    // On the line that shows the rest, it goes on to the first of them.
+    walk(&mut s);
+    for on in [false, true, false] {
+        s.press("enter");
+        s.settle();
+        assert_eq!(s.is_on("ana/cajon-6"), on);
+    }
+    for _ in 0..11 {
+        s.press("up");
+    }
+    s.settle();
     s.capture("28-new-repo");
     assert!(s.shows("ana/recien") && !s.is_on("ana/recien"));
     s.click("Elegir repos");
@@ -489,6 +515,17 @@ fn main() {
     s.load();
     s.press("l");
     assert!(s.copied().ends_with(&format!("/{other}")));
+    // It goes away under the list of commands, which keeps the keyboard.
+    world.lock().unwrap().open.clear();
+    for key in [keys::REFRESH, keys::COMMANDS] {
+        s.press_at_once(key);
+    }
+    s.load();
+    assert!(!s.shows("Copiar enlace") && s.shows("Hoy, Periodo"));
+    s.write("tema");
+    s.settle();
+    assert!(s.shows("Cambiar tema, Acción") && !s.shows("Hoy, Periodo"));
+    world.lock().unwrap().open.push(other);
     drop(s);
 
     // Repos of an organization only, one of them gone: it is said once and both can be taken off.
@@ -682,6 +719,20 @@ fn main() {
     s.after(1000);
     s.load();
     assert!(!s.shows("viejo: Cargando…"));
+    drop(s);
+
+    // With nothing chosen, the list of repos that opens by itself takes the place of the commands.
+    ana.save_own(&Own::default()).unwrap();
+    world.lock().unwrap().down = Some(Fault::Offline);
+    let mut s = open(&fake);
+    s.load();
+    world.lock().unwrap().down = None;
+    for key in [keys::REFRESH, keys::COMMANDS] {
+        s.press_at_once(key);
+    }
+    assert!(s.shows("Hoy, Periodo"));
+    s.load();
+    assert!(s.shows("ana/faro") && !s.shows("Hoy, Periodo"));
     drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

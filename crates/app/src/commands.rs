@@ -152,9 +152,15 @@ impl Dashboard {
 
     fn find_commands(&mut self, cx: &mut Context<Self>) {
         let Some(commands) = &self.commands else { return };
+        let lang = self.clock.lang;
         let sought = plain(commands.search.read(cx).value().trim());
         let matches = |command: &Command| {
-            let full = plain(&format!("{} {}", command.kind, command.text));
+            // The last visit is listed by its moment, and also found by its name.
+            let name = match command.run {
+                Run::Since(since) => lang.since(since),
+                _ => "",
+            };
+            let full = plain(&format!("{} {} {name}", command.kind, command.text));
             sought.split_whitespace().all(|word| full.contains(word))
         };
         let found = self.all_commands(cx).into_iter().filter(matches).collect();
@@ -186,12 +192,18 @@ impl Dashboard {
 
     /// By its shortcut or from the list, which it closes.
     fn run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        // Nothing changes out of sight, behind a picture.
+        if self.zoom.is_some()
+            && matches!(run, Run::Repos | Run::Expand | Run::CopyList | Run::Since(_))
+        {
+            return;
+        }
         if self.commands.is_some() {
             self.close_commands(window, cx);
         }
         match run {
             Run::Refresh => self.refresh(window, cx),
-            Run::Repos if self.picker.is_some() || self.zoom.is_some() => {}
+            Run::Repos if self.picker.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
             Run::Theme => self.toggle_theme(window, cx),
             Run::Language => self.change_language(window, cx),

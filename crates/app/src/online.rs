@@ -471,6 +471,13 @@ impl Dashboard {
         });
     }
 
+    pub(crate) fn has_news(&self) -> bool {
+        self.online
+            .as_ref()
+            .and_then(|o| o.news.as_ref())
+            .is_some_and(|news| news.version.is_some())
+    }
+
     /// The new version. One click copies the command that gets it.
     pub(crate) fn new_version(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);

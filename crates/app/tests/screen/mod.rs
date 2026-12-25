@@ -105,6 +105,16 @@ impl Screen {
         self.after(400);
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let scale = self.with(|window, _| {
+            window.resize(size(px(width), px(height)));
+            window.scale_factor()
+        });
+        // The test window keeps the size to itself until something else about it is told.
+        self.cx.simulate_window_scale_factor_change(self.window, scale);
+        self.settle();
+    }
+
     pub fn click(&mut self, label: &str) {
         self.press_on(label);
         self.after(1);

@@ -467,13 +467,18 @@ impl Dashboard {
         cx.notify();
     }
 
+    /// Whether the header has room for the periods, which need no menu then.
+    fn shows_periods(&self, window: &Window) -> bool {
+        let taken = if self.has_news() { VERSION } else { 0. };
+        f32::from(window.viewport_size().width) >= ALL_PERIODS + taken
+    }
+
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
         let version = self.new_version(cx);
-        let taken = if version.is_some() { VERSION } else { 0. };
-        let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS + taken;
+        let wide = self.shows_periods(window);
         let named = |since: Since| SharedString::from(self.clock.named(since));
         let keys_of =
             |since: Since| keys::PERIODS[Since::ALL.iter().position(|s| *s == since).unwrap_or(0)];
@@ -1233,6 +1238,10 @@ impl Focusable for Dashboard {
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
+        // A menu that is no longer drawn would still take the keys.
+        if self.menu == Some(Menu::Periods) && self.shows_periods(window) {
+            self.close_menu();
+        }
         // Kept for the whole frame: lists draw their rows after this returns.
         if let Some((from, since)) = self.fade {
             let to = Palette::new(self.palette.dark);
