@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "atalaya"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "async-lock",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "atalaya-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jiff 0.2.46",
  "serde",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "atalaya-github"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "atalaya-core",
  "dirs 6.0.0",
