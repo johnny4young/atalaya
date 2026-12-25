@@ -1,6 +1,6 @@
 ---
+import BoardTable from './BoardTable.astro';
 import Dot from './Dot.astro';
-import { repos, periods } from '../data/board';
 
 // The board as the app draws it, over the invented repositories of fixtures/board.json.
 interface Props {
@@ -16,42 +16,7 @@ const tabs: Array<[string, number?]> = [['Status'], ['PRs', 10], ['Issues', 72],
   <div class:list={['ui app app--board', extra]} role="img" aria-label={label}>
     <div class="app__pane app__pane--list" aria-hidden="true">
       <div class="ui ui-panel atl">
-  <div class="atl__bar">
-    <b class="atl__space">Personal</b>
-    <span class="atl__repos">9 repos</span>
-    <span class="ui-spacer"></span>
-    <span class="atl__periods">{periods.map((p, i) => <span class:list={{ 'is-on': i === 0 }}>{p}</span>)}</span>
-  </div>
-  <div class="atl__table">
-    <div class="atl__row atl__row--head">
-      <span>Project</span><span>Status</span><span class="c-prs">PRs</span><span class="c-issues">Issues</span><span class="c-bugs">Bugs</span>
-      <span class="c-commits">Commits</span><span class="c-merged">Merged</span><span class="c-unrel">Unreleased</span><span class="c-last">Last</span>
-    </div>
-    {repos.map((r) => (
-      <div class:list={['atl__row', { 'atl__row--all': r.state === 'all' }]}>
-        <b class="atl__name">{r.name}</b>
-        <span class="atl__status" data-st={r.state}>
-          {r.state !== 'all' && <Dot st={r.state} />}
-          {r.status.map((s, i) => <span class:list={{ 'is-rest': r.state !== 'all' && r.state !== 'ok' && i === r.status.length - 1 && r.status.length > 2 }}>{s}</span>)}
-        </span>
-        <span class="atl__cell c-prs">
-          <b class:list={['atl__n', { 'is-zero': !r.prs[0] }]}>{r.prs[0]}</b>
-          <span class="atl__d">{r.prs[1] ? `+${r.prs[1]}` : ''} {r.prs[2] ? `−${r.prs[2]}` : ''}</span>
-          <span class="atl__checks">{(r.checks ?? []).map(([st, n]) => <span><Dot st={st} />{n}</span>)}</span>
-        </span>
-        <span class="atl__cell c-issues"><b class:list={['atl__n', { 'is-zero': !r.issues[0] }]}>{r.issues[0]}</b><span class="atl__d">{r.issues[1] ? `+${r.issues[1]}` : ''}</span></span>
-        <span class="atl__cell c-bugs"><b class:list={['atl__n', { 'is-zero': !r.bugs[0] }]}>{r.bugs[0]}</b><span class="atl__d">{r.bugs[1] ? `+${r.bugs[1]}` : ''}</span></span>
-        <span class="atl__cell c-commits"><b class:list={['atl__n', { 'is-zero': !r.commits }]}>{r.commits}</b></span>
-        <span class="atl__cell c-merged"><b class:list={['atl__n', { 'is-zero': !r.merged }]}>{r.merged}</b></span>
-        <span class="atl__cell c-unrel">
-          <b class:list={['atl__n', { 'is-zero': !r.unreleased[0] }]}>{r.unreleased[0] ?? '–'}</b>
-          <span class="atl__d">{r.unreleased[1] ? `+${r.unreleased[1]}` : ''}</span>
-          <span class:list={['atl__since', { 'is-due': r.due }]}>{r.since}</span>
-        </span>
-        <span class="atl__last c-last">{r.last}</span>
-      </div>
-    ))}
-  </div>
+        <BoardTable />
       </div>
     </div>
     <div class="app__pane app__pane--open" aria-hidden="true">
@@ -78,41 +43,6 @@ const tabs: Array<[string, number?]> = [['Status'], ['PRs', 10], ['Issues', 72],
   </div>
 ) : (
   <div class:list={['ui ui-panel atl', extra]} role="img" aria-label={label}>
-  <div class="atl__bar" aria-hidden="true">
-    <b class="atl__space">Personal</b>
-    <span class="atl__repos">9 repos</span>
-    <span class="ui-spacer"></span>
-    <span class="atl__periods">{periods.map((p, i) => <span class:list={{ 'is-on': i === 0 }}>{p}</span>)}</span>
-  </div>
-  <div class="atl__table" aria-hidden="true">
-    <div class="atl__row atl__row--head">
-      <span>Project</span><span>Status</span><span class="c-prs">PRs</span><span class="c-issues">Issues</span><span class="c-bugs">Bugs</span>
-      <span class="c-commits">Commits</span><span class="c-merged">Merged</span><span class="c-unrel">Unreleased</span><span class="c-last">Last</span>
-    </div>
-    {repos.map((r) => (
-      <div class:list={['atl__row', { 'atl__row--all': r.state === 'all' }]}>
-        <b class="atl__name">{r.name}</b>
-        <span class="atl__status" data-st={r.state}>
-          {r.state !== 'all' && <Dot st={r.state} />}
-          {r.status.map((s, i) => <span class:list={{ 'is-rest': r.state !== 'all' && r.state !== 'ok' && i === r.status.length - 1 && r.status.length > 2 }}>{s}</span>)}
-        </span>
-        <span class="atl__cell c-prs">
-          <b class:list={['atl__n', { 'is-zero': !r.prs[0] }]}>{r.prs[0]}</b>
-          <span class="atl__d">{r.prs[1] ? `+${r.prs[1]}` : ''} {r.prs[2] ? `−${r.prs[2]}` : ''}</span>
-          <span class="atl__checks">{(r.checks ?? []).map(([st, n]) => <span><Dot st={st} />{n}</span>)}</span>
-        </span>
-        <span class="atl__cell c-issues"><b class:list={['atl__n', { 'is-zero': !r.issues[0] }]}>{r.issues[0]}</b><span class="atl__d">{r.issues[1] ? `+${r.issues[1]}` : ''}</span></span>
-        <span class="atl__cell c-bugs"><b class:list={['atl__n', { 'is-zero': !r.bugs[0] }]}>{r.bugs[0]}</b><span class="atl__d">{r.bugs[1] ? `+${r.bugs[1]}` : ''}</span></span>
-        <span class="atl__cell c-commits"><b class:list={['atl__n', { 'is-zero': !r.commits }]}>{r.commits}</b></span>
-        <span class="atl__cell c-merged"><b class:list={['atl__n', { 'is-zero': !r.merged }]}>{r.merged}</b></span>
-        <span class="atl__cell c-unrel">
-          <b class:list={['atl__n', { 'is-zero': !r.unreleased[0] }]}>{r.unreleased[0] ?? '–'}</b>
-          <span class="atl__d">{r.unreleased[1] ? `+${r.unreleased[1]}` : ''}</span>
-          <span class:list={['atl__since', { 'is-due': r.due }]}>{r.since}</span>
-        </span>
-        <span class="atl__last c-last">{r.last}</span>
-      </div>
-    ))}
-  </div>
+    <BoardTable />
   </div>
 )}
