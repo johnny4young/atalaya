@@ -1,0 +1,367 @@
+---
+import '@fontsource-variable/chivo';
+import '@fontsource-variable/chivo-mono';
+import Board from '../components/Board.astro';
+import Reading from '../components/Reading.astro';
+import Dot from '../components/Dot.astro';
+import { repos, periods } from '../data/board';
+
+const repo = 'https://github.com/johnny4young/atalaya';
+const download = `${repo}/releases/latest`;
+const title = 'Atalaya: a desktop board for all your GitHub repositories';
+const description =
+  'Atalaya is a free, open-source desktop app for macOS, Windows and Linux. It shows every GitHub repository in one window, and first the one that needs you.';
+
+const flow = {
+  layout: 'lanes',
+  alt: 'GitHub is read through GitHub CLI: pull requests, issues and releases go into Atalaya on your computer.',
+  input: { label: 'GitHub', icon: 'github' },
+  core: { label: 'GitHub CLI', icon: 'ui:terminal' },
+  lanes: [
+    { label: 'Pull requests', icon: 'ui:git-pull-request', sub: 'Checks, conflicts' },
+    { label: 'Issues', icon: 'ui:circle-dot', sub: 'Bugs, alerts' },
+    { label: 'Releases', icon: 'ui:tag', sub: 'Commits since' },
+  ],
+  output: { label: 'Atalaya', icon: 'ui:monitor' },
+};
+
+const systems = [
+  { icon: 'apple', name: 'macOS 12 or later', file: '.dmg' },
+  { icon: 'windows', name: 'Windows 10 or 11', file: '.exe  .zip' },
+  { icon: 'debian', name: 'Debian 12 or later', file: '.deb' },
+  { icon: 'ubuntu', name: 'Ubuntu 22.04 or later', file: '.deb' },
+  { icon: 'linux-tux', name: 'Other Linux', file: '.tar.gz' },
+];
+const arrow = `<svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8"/><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5"/></svg>`;
+---
+<!doctype html>
+<html lang="en" data-type="software" data-radius="sharp" data-ground="sky" data-buttons="arrow" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{title}</title>
+<meta name="description" content={description}>
+<meta property="og:type" content="website">
+<meta property="og:title" content={title}>
+<meta property="og:description" content="Every GitHub repository in one window, and first the one that needs you. Free for macOS, Windows and Linux.">
+<meta property="og:image" content="/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#eef0f2">
+<!-- <link rel="canonical" href="https://[the site's domain]/"> -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="stylesheet" href="/assets/system.css">
+<link rel="stylesheet" href="/assets/ui/cards.css">
+<link rel="stylesheet" href="/assets/motion/motion.css">
+<link rel="stylesheet" href="/assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="/assets/layout/layout.css">
+<link rel="stylesheet" href="/assets/icons/icon.css">
+<style is:inline>
+:root {
+  --p-bg: #eef0f2; --p-surface: #e1e4e6; --p-ink: #14181c; --p-muted: #454e57;
+  --p-accent: #1557ab; --p-accent-ink: #eef0f2; --p-action: #1557ab; --p-action-ink: #eef0f2;
+  --p-inv-bg: #14181c; --p-inv-surface: #202428; --p-inv-ink: #eef0f2; --p-inv-muted: #929699;
+  --p-inv-accent: #eef0f2; --p-inv-accent-ink: #14181c; --p-inv-action: #eef0f2; --p-inv-action-ink: #14181c;
+  --font-display: "Chivo Variable", "Chivo", system-ui, sans-serif;
+  --font-text: "Chivo Variable", "Chivo", system-ui, sans-serif;
+  --font-mono: "Chivo Mono Variable", "Chivo Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --ly-scale: 0.96;
+}
+</style>
+<link rel="stylesheet" href="/assets/ui/base.css">
+<link rel="stylesheet" href="/assets/diagrams/diagram.css">
+<link rel="stylesheet" href="/page.css">
+<script is:inline>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script is:inline src="/assets/backgrounds/backgrounds.js"></script>
+<script is:inline>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="/assets/moments/moments.js">
+<link rel="modulepreload" href="/assets/moments/lib.js">
+<link rel="modulepreload" href="/assets/moments/letters-assemble/moment.js">
+</head>
+<body>
+<!-- type: software
+     deal: hero split, nav nav-centre (nav-cards dealt first: one product, no line-up for its cards), close close-type,
+           footer footer-statement, rhythm dark-band, buttons arrow, mark the app's own icon, ground sky,
+           palette the app's own (ground #eef0f2, ink #14181c, the tower's blue), type Chivo + Chivo Mono
+     effect: gradient-mesh in the hero frame. moments: letters-assemble in #name -->
+
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top"><img src="/favicon.svg" alt="" width="28" height="28">Atalaya</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#board">Board</a></div>
+      <div class="nav__item"><a class="nav__link" href="#answers">Answers</a></div>
+      <div class="nav__item"><a class="nav__link" href="#reading">Reading</a></div>
+      <div class="nav__item"><a class="nav__link" href="#private">Privacy</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">Install</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href={download}>Download Atalaya</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--split" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <p class="hero__kicker"><span class="dot" aria-hidden="true"></span>Free and open source, for macOS 12, Windows 10 and Linux</p>
+        <h1 id="hero-h">One board for all your GitHub repositories</h1>
+        <p class="hero__lead">Atalaya is a desktop app that puts every repository in one window. Red and amber show which one needs you, and why.</p>
+        <div class="btn-row"><a class="btn btn--primary" href={download}>Download Atalaya<Fragment set:html={arrow} /></a><a class="btn btn--secondary" href={repo}>See the source</a></div>
+      </div>
+      <div class="hero__media span-6 start-7" data-fx="gradient-mesh" data-fx-seed="41" data-fx-params='{"speed":0.25}'>
+        <div class="stage stage--fade-br">
+          <div class="at-corner" style="--ax: 40px; --ay: 48px">
+            <Board label="Atalaya's board: nine repositories with their status, pull requests, issues and bugs; almacen and brujula have failing pull requests" />
+          </div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="board" aria-labelledby="board-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <h2 class="span-5" id="board-h">Every repository in one window</h2>
+        <div class="span-6 start-7 stack-4">
+          <p>Each row is a repository: its status, open PRs, issues, bugs, new commits and unreleased work. The panel under it lists what fails and what to merge first.</p>
+          <a class="link" href="#answers">See what it answers</a>
+        </div>
+      </div>
+      <Board class="fill" panel label="The whole window: the board with ten rows and, under it, the failing pull requests and the suggested merge order" />
+    </div>
+  </section>
+
+  <section class="section" id="name" data-moment="letters-assemble" aria-labelledby="name-h">
+    <div class="wrap">
+      <h2 class="mo-la__type" id="name-h">Atalaya means watchtower</h2>
+      <p class="mo-la__sub">It is the Spanish word for one. GitHub shows a repository at a time; from here you see them all, look for red and amber, and know where to go next.</p>
+      <div class="ui ui-panel atl atl-lights" role="img" aria-label="The nine repositories as lights: almacen and brujula red, four amber, three green">
+        {repos.filter((r) => r.state !== 'all').map((r) => <span data-st={r.state} aria-hidden="true"><Dot st={r.state} /><b>{r.name}</b></span>)}
+      </div>
+    </div>
+  </section>
+
+  <section class="section g2" id="answers" aria-labelledby="answers-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="answers-h">What the board answers. <span class="muted desk-only">Every count explains itself under the pointer.</span></h2>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open m-nolift span-6">
+            <h3>Failing repositories come first</h3>
+            <p>Status sorts what fails to the top, then what needs a look, and says why in plain words.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max: 440px; --ax: max(24px, 50% - 220px); --ay: 40px; --ay-sm: 16px">
+                <div class="ui ui-panel atl atl-card" role="img" aria-label="Four repositories sorted by status: two failing, one with unreleased work, one without warnings">
+                  <div class="atl__table" aria-hidden="true">
+                    <div class="atl__row"><b class="atl__name">almacen</b><span class="atl__status" data-st="bad"><Dot st="bad" /><span>2 PRs failing</span><span>1 high alert</span></span></div>
+                    <div class="atl__row"><b class="atl__name">brujula</b><span class="atl__status" data-st="bad"><Dot st="bad" /><span>1 PR failing</span><span>2 PRs overlap</span></span></div>
+                    <div class="atl__row"><b class="atl__name">cometa</b><span class="atl__status" data-st="warn"><Dot st="warn" /><span>46 unreleased</span></span></div>
+                    <div class="atl__row"><b class="atl__name">espiga</b><span class="atl__status" data-st="warn"><Dot st="warn" /><span>2 issues over 30 days</span></span></div>
+                    <div class="atl__row"><b class="atl__name">girasol</b><span class="atl__status" data-st="ok"><Dot st="ok" /><span>No warnings</span></span></div>
+                    <div class="atl__row"><b class="atl__name">huerto</b><span class="atl__status" data-st="ok"><Dot st="ok" /><span>No warnings</span></span></div>
+                    <div class="atl__row"><b class="atl__name">jardin</b><span class="atl__status" data-st="ok"><Dot st="ok" /><span>No warnings</span></span></div>
+                  </div>
+                </div>
+              </div></div>
+            </div>
+          </article>
+          <article class="card card--row card--open m-nolift span-6">
+            <h3>Suggests a merge order</h3>
+            <p>PRs that change the same files are listed together, with their CI and conflicts, in the order to merge them.</p>
+            <div class="panel">
+              <div class="stage"><div class="at-rise fit" style="--fit-max: 480px; --ax: max(24px, 50% - 240px); --ay: 40px; --ay-sm: 16px">
+                <div class="ui ui-panel atl atl-card" role="img" aria-label="Overlapping pull requests of two repositories, numbered in the order to merge them">
+                  <div class="atl__list" aria-hidden="true">
+                    <div class="atl__group">Overlapping PRs <em>4</em></div>
+                    <div class="atl__sub">almacen, suggested merge order</div>
+                    <div class="atl__item"><span class="atl__ord">1</span><Dot st="wait" /><span>#322 Document search</span><span class="atl__age">with #320</span></div>
+                    <div class="atl__item"><span class="atl__ord">2</span><Dot st="bad" /><span>#320 Simplify the summary</span><span class="atl__age">with #322</span></div>
+                    <div class="atl__sub">brujula, suggested merge order</div>
+                    <div class="atl__item"><span class="atl__ord">1</span><Dot st="ok" /><span>#61 Review the summary</span><span class="atl__age">with #64</span></div>
+                    <div class="atl__item"><span class="atl__ord">2</span><Dot st="warn" /><span>#64 Fix the summary</span><span class="atl__age">with #61</span></div>
+                  </div>
+                </div>
+              </div></div>
+            </div>
+          </article>
+        </div>
+      </div>
+      <div class="grid">
+        <article class="card card--row card--open m-nolift span-6">
+          <h3>Counts what changed since your visit</h3>
+          <p>Pick since your last visit, today, 24 h, this week or this month. New and closed counts follow the period.</p>
+          <div class="panel">
+            <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max: 520px; --ax: max(24px, 50% - 260px); --ay-sm: 16px">
+              <div class="ui ui-panel atl atl-card atl-card--delta" role="img" aria-label="The period set to since today 13:46: for every repository, its pull requests, issues and bugs with the new and closed ones">
+                <div class="atl__periods" aria-hidden="true">{periods.slice(0, 5).map((p, i) => <span class:list={{ 'is-on': i === 0 }}>{p}</span>)}</div>
+                <div class="atl__table" aria-hidden="true">
+                  <div class="atl__row atl__row--head"><span>Project</span><span>PRs</span><span>Issues</span><span>Bugs</span></div>
+                  {repos.map((r) => (
+                    <div class:list={['atl__row', { 'atl__row--all': r.state === 'all' }]}>
+                      <b class="atl__name">{r.name}</b>
+                      <span class="atl__cell"><b class:list={['atl__n', { 'is-zero': !r.prs[0] }]}>{r.prs[0]}</b><span class="atl__d">{r.prs[1] ? `+${r.prs[1]}` : ''} {r.prs[2] ? `−${r.prs[2]}` : ''}</span></span>
+                      <span class="atl__cell"><b class:list={['atl__n', { 'is-zero': !r.issues[0] }]}>{r.issues[0]}</b><span class="atl__d">{r.issues[1] ? `+${r.issues[1]}` : ''}</span></span>
+                      <span class="atl__cell"><b class:list={['atl__n', { 'is-zero': !r.bugs[0] }]}>{r.bugs[0]}</b><span class="atl__d">{r.bugs[1] ? `+${r.bugs[1]}` : ''}</span></span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div></div>
+          </div>
+        </article>
+        <article class="card card--row card--open m-nolift span-6">
+          <h3>Unreleased commits show in amber</h3>
+          <p>Commits since the last tag are counted for each repository. Amber means features or fixes wait for a release.</p>
+          <div class="panel">
+            <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max: 520px; --ax: max(24px, 50% - 260px); --ay-sm: 16px">
+              <div class="ui ui-panel atl atl-card atl-card--rel" role="img" aria-label="Unreleased commits for each repository: cometa has 46 since v2.7.0 and faro 8 since v1.5.0, both in amber">
+                <div class="atl__table" aria-hidden="true">
+                  <div class="atl__row atl__row--head"><span>Project</span><span>Status</span><span>Unreleased</span></div>
+                  {repos.map((r) => (
+                    <div class:list={['atl__row', { 'atl__row--all': r.state === 'all' }]}>
+                      <b class="atl__name">{r.name}</b>
+                      <span class="atl__status" data-st={r.state}>
+                        {r.state !== 'all' && <Dot st={r.state} />}
+                        <span>{r.status[0]}</span>
+                      </span>
+                      <span class="atl__cell"><b class:list={['atl__n', { 'is-zero': !r.unreleased[0] }]}>{r.unreleased[0] ?? '–'}</b><span class="atl__d">{r.unreleased[1] ? `+${r.unreleased[1]}` : ''}</span><span class:list={['atl__since', { 'is-due': r.due }]}>{r.since}</span></span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-inverse" id="reading" aria-labelledby="reading-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <h2 class="span-5" id="reading-h">PRs and issues open inside the board</h2>
+        <div class="span-6 start-7 stack-4">
+          <p>Text, screenshots, comments, the diff and the error of the failed check, without a browser tab. One key copies it all as Markdown for an issue, a chat or an agent.</p>
+        </div>
+      </div>
+      <Reading class="fill" label="A pull request open in Atalaya: its description and table on the left; on the right the failed test and the diff of stock.rs" />
+    </div>
+  </section>
+
+  <section class="section" id="private" aria-labelledby="private-h">
+    <div class="wrap">
+      <div class="grid grid--top fill">
+        <div class="span-5 stack-5">
+          <h2 id="private-h">Reads GitHub through your own CLI session</h2>
+          <p class="t-lead">Atalaya only reads: nothing changes on GitHub. It never sees your key, and what it reads stays on your computer.</p>
+          <ul class="stack-2">
+            <li>No server and no telemetry</li>
+            <li>Native: Rust and GPUI Kit, no browser inside</li>
+            <li>English and Spanish, light and dark</li>
+          </ul>
+          <a class="link" href={`${repo}/blob/main/SECURITY.md`}>Read the security policy</a>
+        </div>
+        <div class="frame frame--split frame--fill span-6 start-7" data-ui-loop>
+          <div class="dg" data-diagram><script is:inline type="application/json" set:html={JSON.stringify(flow)}></script></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install" style="--hm: 2" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="section-head"><h2 id="install-h">Set up Atalaya in 3 steps</h2></div>
+      <div class="grid">
+        <article class="card card--row card--open m-nolift span-4">
+          <span class="step-num">1</span>
+          <h3>Download the package</h3>
+          <p>The packages are not signed yet, so macOS and Windows ask before the first open.</p>
+          <div class="panel">
+            <div class="stage"><div class="at-center">
+              <div class="ui ui-panel atl atl-card atl-sys" role="img" aria-label="The packages: a .dmg for macOS 12, a setup .exe or a .zip for Windows 10 and 11, a .deb for Debian 12 and Ubuntu 22.04, a .tar.gz for other Linux">
+                <div class="atl__table" aria-hidden="true">
+                  {systems.map((s) => (
+                    <div class="atl__row"><img data-icon={s.icon} src={`/assets/icons/${s.icon}.svg`} alt="" width="18" height="18" loading="lazy"><span>{s.name}</span><code>{s.file}</code></div>
+                  ))}
+                </div>
+              </div>
+            </div></div>
+          </div>
+        </article>
+        <article class="card card--row card--open m-nolift span-4">
+          <span class="step-num">2</span>
+          <h3>Install GitHub CLI</h3>
+          <p>Atalaya needs version 2.48 or later. Debian and Ubuntu ship an older one, so <a href="https://cli.github.com">get it from its own page</a>.</p>
+          <div class="panel">
+            <div class="stage"><div class="at-center">
+              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window when GitHub CLI is missing: Install GitHub CLI, with a button that opens cli.github.com">
+                <b aria-hidden="true">Install GitHub CLI</b>
+                <span aria-hidden="true">Get the installer. The board goes on by itself when it is done.</span>
+                <span class="atl-guide__btn" aria-hidden="true">Open cli.github.com</span>
+              </div>
+            </div></div>
+          </div>
+        </article>
+        <article class="card card--row card--open m-nolift span-4">
+          <span class="step-num">3</span>
+          <h3>Connect your GitHub session</h3>
+          <p>Atalaya reads through the session of GitHub CLI and never sees your key.</p>
+          <div class="panel">
+            <div class="stage"><div class="at-center">
+              <div class="ui ui-panel atl atl-card atl-guide" role="img" aria-label="Atalaya's window without a session: Connect GitHub, the command gh auth login and a button that copies it">
+                <b aria-hidden="true">Connect GitHub</b>
+                <span aria-hidden="true">Paste this in a terminal. The board goes on by itself when it is done.</span>
+                <code aria-hidden="true">gh auth login</code>
+                <span class="atl-guide__btn" aria-hidden="true">Copy command</span>
+              </div>
+            </div></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--type">
+      <div class="section-head">
+        <h2 id="close-h">Put your repositories on one board</h2>
+        <p>Free, under the MIT licence.</p>
+      </div>
+      <a class="btn btn--primary btn--xl btn--wide" href={download}>Download Atalaya<Fragment set:html={arrow} /></a>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4"><a class="nav__logo" href="#top"><img src="/favicon.svg" alt="" width="28" height="28" loading="lazy">Atalaya</a></div>
+        <div class="span-2 footer__col"><h3>Product</h3><ul><li><a href="#board">Board</a></li><li><a href="#answers">Answers</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Details</h3><ul><li><a href="#reading">Reading</a></li><li><a href="#private">Privacy</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Setup</h3><ul><li><a href="#install">Install</a></li><li><a href={`${repo}/releases`}>Releases</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href={`${repo}/issues`}>Issues</a></li><li><a href={`${repo}/blob/main/LICENSE`}>Licence</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>&copy; 2026 Atalaya</span>
+        <span class="credits">Product names and logos are trademarks of their owners.</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script is:inline type="module" src="/assets/system.js"></script>
+<script is:inline type="module" src="/assets/motion/motion.js"></script>
+<script is:inline type="module" src="/assets/layout/layout.js"></script>
+<script is:inline type="module" src="/assets/diagrams/mount.js"></script>
+</body>
+</html>
