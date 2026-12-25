@@ -1,0 +1,7 @@
+---
+// The status mark the board draws beside a repository, a PR or a check.
+interface Props { st: 'bad' | 'warn' | 'ok' | 'wait' }
+const { st } = Astro.props;
+const d = { bad: 'M3.6 3.6l4.8 4.8M8.4 3.6 3.6 8.4', warn: 'M6 2.8v3.8M6 8.9v.2', ok: 'M3 6.3l2.1 2.1L9 4', wait: 'M3.4 6h5.2' }[st];
+---
+<i class="atl__dot" data-st={st}><svg viewBox="0 0 12 12" aria-hidden="true"><path d={d} /></svg></i>

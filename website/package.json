@@ -1,0 +1,19 @@
+{
+  "name": "atalaya-website",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.15.0"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/chivo": "^5.3.1",
+    "@fontsource-variable/chivo-mono": "^5.3.1",
+    "astro": "^7.5.3"
+  }
+}

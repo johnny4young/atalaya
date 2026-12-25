@@ -106,11 +106,21 @@ impl Screen {
     }
 
     pub fn click(&mut self, label: &str) {
+        self.press_on(label);
+        self.after(1);
+    }
+
+    /// Clicks and draws what it leaves, before anything in the background answers it.
+    pub fn click_at_once(&mut self, label: &str) {
+        self.press_on(label);
+        self.with(|window, cx| window.render_frame(cx));
+    }
+
+    fn press_on(&mut self, label: &str) {
         self.with(|window, cx| {
             let id = window.find_by_label(label).path().last().unwrap().clone();
             window.click(id, cx);
         });
-        self.after(1);
     }
 
     /// Two clicks before anything they start can end.

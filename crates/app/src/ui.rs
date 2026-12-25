@@ -237,6 +237,8 @@ struct Slide {
     chosen: Option<usize>,
     from: Option<Bounds<Pixels>>,
     moves: usize,
+    /// The last frame that drew the group.
+    seen: u64,
 }
 
 impl Slide {
@@ -254,8 +256,13 @@ impl Track {
     }
 
     /// The group, with the box under its parts. They are added to it as children.
-    pub fn row(&self, p: Palette, on: On, chosen: Option<usize>) -> Div {
+    pub fn row(&self, p: Palette, on: On, chosen: Option<usize>, frame: u64) -> Div {
         let mut slide = self.0.borrow_mut();
+        // A group that was off screen comes back with its box at rest.
+        if slide.seen + 1 < frame {
+            slide.chosen = None;
+        }
+        slide.seen = frame;
         if slide.chosen != chosen {
             slide.from = slide.chosen.and_then(|was| slide.part(was));
             slide.chosen = chosen;
@@ -425,6 +432,8 @@ pub fn tip(
     text: impl Into<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
+    // Built after the pointer rests, so not with the colours of a theme still changing.
+    let p = Palette::new(p.dark);
     move |window, cx| {
         floating(Tooltip::new(text.clone()), p)
             .px(px(8.))

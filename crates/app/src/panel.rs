@@ -73,7 +73,7 @@ impl Dashboard {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(self.tabs.row(p, On::Card, chosen).gap(px(2.)).children(
+                    .child(self.tabs.row(p, On::Card, chosen, self.frames).gap(px(2.)).children(
                         tabs.into_iter().enumerate().map(|(i, (view, name))| {
                             let on = view == self.selected.view;
                             ui::segment(p, ("tab", i), name, on, On::Card, self.tabs.holds(i))

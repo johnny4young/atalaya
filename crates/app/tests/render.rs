@@ -95,11 +95,13 @@ fn main() {
     s.click("Colaboraciones");
     s.settle();
     s.capture("15-shared");
+    let tab = s.drawn(Some("Colaboraciones"));
     s.click("#77 Keep the last row when the page is short");
     s.load();
     s.press("l");
     assert_eq!(s.copied(), "https://github.com/vecina/telar/pull/77");
     s.press("escape");
+    assert!(s.drawn(Some("Colaboraciones")) == tab, "a list that comes back has its box at rest");
     s.click("almacen: 10 Mergeados");
     s.settle();
     s.capture("16-merged");
@@ -156,6 +158,12 @@ fn main() {
     }
     s.after(60);
     s.capture("42-theme-midway");
+    // A tooltip asked for during the change is built after it.
+    s.point("Cambiar tema");
+    let early = s.drawn(None);
+    s.point("huerto: Sin avisos");
+    s.point("Cambiar tema");
+    assert!(s.drawn(None) == early, "it takes the colours of the theme it shows over");
     s.settle();
     s.capture("8-other-theme");
 
