@@ -13,7 +13,7 @@ mkdir -p "$out"
 # The licenses of what the binary carries, which have to travel with it.
 cargo about generate --locked --fail packaging/licenses.hbs |
   sed -e '/^LUCIDE/r crates/app/LICENSE-LUCIDE' -e '/^LUCIDE/d' \
-    -e '/^INTER/r crates/app/LICENSE-INTER' -e '/^INTER/d' > dist/THIRD-PARTY.html
+    -e '/^INTER-LICENSE/r crates/app/LICENSE-INTER' -e '/^INTER-LICENSE/d' > dist/THIRD-PARTY.html
 grep -q 'Lucide Icons and Contributors' dist/THIRD-PARTY.html || { echo "no Lucide license" >&2; exit 1; }
 grep -q 'The Inter Project Authors' dist/THIRD-PARTY.html || { echo "no Inter license" >&2; exit 1; }
 

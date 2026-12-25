@@ -472,6 +472,10 @@ fn main() {
     let log = std::fs::read_to_string(folder.join("atalaya.log")).unwrap();
     assert_eq!(log.matches("taller/perdido: not found").count(), 1);
     assert!(s.shows("perdido: Aún sin leer"), "what was never read is not said to be fine");
+    s.after(2000);
+    let still = s.drawn(None);
+    s.after(700);
+    assert!(still == s.drawn(None), "a repo GitHub does not have is not waited for");
     s.click("Elegir repos");
     s.load();
     s.write("taller");

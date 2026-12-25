@@ -148,9 +148,10 @@ pub fn primary(
     p: Palette,
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
+    enabled: bool,
 ) -> Stateful<Div> {
     let (text, ring) = (text.into(), p.ring());
-    div()
+    let base = div()
         .id(id)
         .role(Role::Button)
         .aria_label(text.clone())
@@ -160,14 +161,18 @@ pub fn primary(
         .h(px(control::LG))
         .px(px(control::PAD + 6.))
         .rounded(px(radius::MD))
-        .cursor_pointer()
         .bg(p.ink)
         .text_color(p.card)
         .font_weight(FontWeight::SEMIBOLD)
+        .child(text);
+    // It still says what is going on, so it fades less than a button with nothing to do.
+    if !enabled {
+        return base.opacity(0.6);
+    }
+    base.cursor_pointer()
         .hover(|d| d.opacity(0.88))
         .active(|d| d.opacity(0.76))
         .focus_visible(move |d| d.shadow(ring))
-        .child(text)
 }
 
 /// A line of a menu. The one in use carries a tick.

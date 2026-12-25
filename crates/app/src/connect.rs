@@ -176,12 +176,9 @@ impl Dashboard {
             _ => {
                 let asking = connect.login.is_some();
                 let text = if asking { lang.asking_code() } else { lang.log_in() };
-                let act = self
-                    .act("log-in", text)
-                    .when(asking, |d| d.opacity(0.6).cursor_default())
-                    .when(!asking, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
-                    });
+                let act = ui::primary(p, "log-in", text, !asking).when(!asking, |d| {
+                    d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
+                });
                 let trouble = connect.trouble.clone().or_else(|| match fault {
                     Fault::Other(why) => Some(why.clone()),
                     _ => None,
@@ -199,7 +196,7 @@ impl Dashboard {
 
     /// The main action of a card.
     fn act(&self, id: &'static str, text: &'static str) -> Stateful<Div> {
-        ui::primary(self.palette, id, text)
+        ui::primary(self.palette, id, text, true)
     }
 
     /// A card in the middle of the window, over everything else.

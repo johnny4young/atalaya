@@ -77,6 +77,22 @@ impl Screen {
         self.with(|window, cx| window.render_frame(cx));
     }
 
+    /// The pixels of the window or of one element, where there is something to draw them.
+    pub fn drawn(&mut self, of: Option<&str>) -> Option<Vec<u8>> {
+        if cfg!(target_os = "windows") {
+            return None;
+        }
+        let image = self.cx.capture_screenshot(self.window).expect("off-screen rendering");
+        let Some(label) = of else { return Some(image.into_raw()) };
+        let (part, window) = self
+            .with(|window, _| (window.find_by_label(label).bounds(), window.viewport_size().width));
+        let scale = image.width() as f32 / f32::from(window);
+        let at = |v: Pixels| (f32::from(v) * scale) as u32;
+        let (x, y) = (at(part.origin.x), at(part.origin.y));
+        let (w, h) = (at(part.size.width), at(part.size.height));
+        Some(image::imageops::crop_imm(&image, x, y, w, h).to_image().into_raw())
+    }
+
     /// Presses a key and draws what it leaves, before anything in the background answers it.
     pub fn press_at_once(&mut self, key: &str) {
         self.with(|window, cx| window.press(key, cx));

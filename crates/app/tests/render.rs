@@ -146,7 +146,14 @@ fn main() {
     s.with(|window, cx| window.press("escape", cx));
     s.point("Cambiar tema");
     s.capture("40-button-explained");
+    // A list draws its rows after the rest of the window, and they cross over with it.
+    let row = "PRs que se cruzan";
+    let before = s.drawn(Some(row));
     s.click("Cambiar tema");
+    if let (Some(before), Some(after)) = (before, s.drawn(Some(row))) {
+        let close = before.iter().zip(&after).all(|(a, b)| a.abs_diff(*b) <= 8);
+        assert!(close, "a row of the list starts from the colours it had");
+    }
     s.after(60);
     s.capture("42-theme-midway");
     s.settle();
