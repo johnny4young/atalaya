@@ -1,12 +1,20 @@
 //! The board kept up to date from GitHub, with few requests and out of the window's thread.
-use crate::{dashboard::Dashboard, icons::Icon, library::Library, updates::Way};
+use crate::{
+    dashboard::Dashboard,
+    icons::Icon,
+    keys,
+    library::Library,
+    theme::{control, icon},
+    ui::{self, On},
+    updates::Way,
+};
 use atalaya_core::{Clock, Lang, Snapshot, Space};
 use atalaya_github::{
     Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, newer,
     refresh,
 };
 use futures::StreamExt;
-use gpui_kit::{base::TestSupportExt as _, component::tooltip::Tooltip, prelude::*, *};
+use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -44,6 +52,8 @@ pub(crate) struct Online {
     /// Repos of a refresh in progress still to be read for the first time.
     busy: Option<usize>,
     again: bool,
+    /// Repos were just chosen and the refresh that reads them has not started.
+    pub due: bool,
     fault: Option<Fault>,
     /// When it was last asked. The wait counts from here, not from when it is set again.
     tried: Option<Instant>,
@@ -148,6 +158,7 @@ impl Dashboard {
             saved: Arc::new(Mutex::new(saved)),
             busy: None,
             again: false,
+            due: false,
             fault: None,
             tried: None,
             gone: vec![],
@@ -241,6 +252,9 @@ impl Dashboard {
         (online.gone, online.created) = (vec![], vec![]);
         self.listed = None;
         self.picker = None;
+        if self.commands.is_some() {
+            self.close_commands(window, cx);
+        }
         self.close_item(window, cx);
         self.keep(|s| s.account = me.into());
         self.note_visit();
@@ -358,7 +372,7 @@ impl Dashboard {
         }
         let store = online.store.clone().filter(|_| !online.own.picks.is_empty());
         let Some(store) = store else { return self.welcome(window, cx) };
-        online.busy = Some(0);
+        (online.busy, online.due) = (Some(0), false);
         online.timer = Task::ready(());
         let (source, saved, home) = (source.clone(), online.saved.clone(), online.home.clone());
         let picks = online.own.picks.clone();
@@ -458,6 +472,13 @@ impl Dashboard {
         });
     }
 
+    pub(crate) fn has_news(&self) -> bool {
+        self.online
+            .as_ref()
+            .and_then(|o| o.news.as_ref())
+            .is_some_and(|news| news.version.is_some())
+    }
+
     /// The new version. One click copies the command that gets it.
     pub(crate) fn new_version(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
@@ -465,23 +486,13 @@ impl Dashboard {
         let version = news.version.as_ref()?;
         let (command, says) = ((news.way.command)(version), (news.way.says)(lang));
         let text = format!("Atalaya {version}");
-        let chip = div()
-            .id("version")
-            .role(Role::Button)
-            .aria_label(format!("{text}: {says}"))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+        let chip = ui::button(p, "version", format!("{text}: {says}"), On::Ground)
+            .px(px(control::PAD))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.run)
-            .hover(|d| d.bg(p.card))
-            .child(Icon::Download.draw(15., p.run))
+            .child(Icon::Download.draw(icon::SM, p.run))
             .child(text)
-            .tooltip(move |window, cx| Tooltip::new(says).build(window, cx))
+            .tooltip(ui::tip(p, says))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.copy(command.clone(), this.clock.lang.command_copied(), cx)
             }));
@@ -671,6 +682,21 @@ impl Dashboard {
         online.created.iter().filter(new).count()
     }
 
+    /// Whether a chosen repo is being read or about to be. One GitHub no longer has never is.
+    pub(crate) fn is_reading(&self, repo: &str) -> bool {
+        let space = &self.snapshot.spaces[self.space];
+        let key = space
+            .own()
+            .iter()
+            .position(|r| r.name == repo)
+            .map(|r| format!("{}/{}", space.owner_of(r), space.repos[r].plain_name()));
+        let reads = |online: &Online| {
+            let coming = online.busy.is_some() || online.due || online.fault.is_none();
+            key.is_none_or(|key| !online.gone.contains(&key)) && coming
+        };
+        self.online.as_ref().is_some_and(|o| matches!(o.access, Access::Open(_)) && reads(o))
+    }
+
     /// When the board was last right, or what is wrong. One click refreshes it.
     pub(crate) fn freshness(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
@@ -692,32 +718,14 @@ impl Dashboard {
         details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
         let details = details.join(". ");
         let label = if closed { lang.connect() } else { lang.refresh() };
-        let chip = div()
-            .id("refresh")
-            .role(Role::Button)
-            .aria_label(label)
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+        let chip = ui::button(p, "refresh", label, On::Ground)
+            .px(px(control::PAD))
             .text_color(tone)
-            .hover(|d| d.bg(p.card))
             .when(online.busy.is_some(), |d| d.opacity(0.6))
-            .child(icon.draw(15., tone))
+            .child(icon.draw(icon::SM, tone))
             .child(text)
-            .when(!details.is_empty(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if closed {
-                    this.show_connect(cx);
-                } else {
-                    this.sync(window, cx);
-                }
-            }));
+            .tooltip(ui::tip_keys(p, details, keys::REFRESH))
+            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         Some(chip.test_support().into_any_element())
     }
 }

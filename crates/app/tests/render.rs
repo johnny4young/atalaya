@@ -2,6 +2,7 @@
 //! Set `CAPTURES` to a folder to keep a PNG of each state.
 mod screen;
 
+use atalaya::keys;
 use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
     *,
@@ -14,6 +15,9 @@ const WIDE: f32 = if cfg!(target_os = "macos") { 1440. } else { 1800. };
 fn main() {
     let mut s = Screen::open(WIDE, 900.);
     s.capture("1-start");
+    // Off screen, Windows has no fonts at all.
+    let packed = s.with(|_, cx| cx.text_system().all_font_names().iter().any(|n| n == "Inter"));
+    assert!(packed || cfg!(target_os = "windows"), "the board is drawn with the font it carries");
     assert!(s.top("almacen: Histórico") < s.top("brujula: Histórico"));
     assert!(s.is_on("Ordenar por Estado"));
     assert!(s.shows("taller-api: Histórico"), "it opens with the repos of every owner");
@@ -82,6 +86,8 @@ fn main() {
 
     assert!(s.shows("almacen: 1 Mergeados"));
     s.click("Semana pasada");
+    s.after(60);
+    s.capture("41-period-midway");
     s.settle();
     s.capture("14-last-week");
     assert!(s.shows("almacen: 7 Mergeados"), "the period changes the number");
@@ -90,11 +96,13 @@ fn main() {
     s.click("Colaboraciones");
     s.settle();
     s.capture("15-shared");
+    let tab = s.drawn(Some("Colaboraciones"));
     s.click("#77 Keep the last row when the page is short");
     s.load();
     s.press("l");
     assert_eq!(s.copied(), "https://github.com/vecina/telar/pull/77");
     s.press("escape");
+    assert!(s.drawn(Some("Colaboraciones")) == tab, "a list that comes back has its box at rest");
     s.click("almacen: 10 Mergeados");
     s.settle();
     s.capture("16-merged");
@@ -139,11 +147,30 @@ fn main() {
     assert!(s.is_on(first), "arrows move the selection");
     s.capture("7-one-repo");
     s.with(|window, cx| window.press("escape", cx));
+    s.point("Cambiar tema");
+    s.capture("40-button-explained");
+    // A list draws its rows after the rest of the window, and they cross over with it.
+    let row = "PRs que se cruzan";
+    let before = s.drawn(Some(row));
     s.click("Cambiar tema");
+    if let (Some(before), Some(after)) = (before, s.drawn(Some(row))) {
+        let close = before.iter().zip(&after).all(|(a, b)| a.abs_diff(*b) <= 8);
+        assert!(close, "a row of the list starts from the colours it had");
+    }
+    s.after(60);
+    s.capture("42-theme-midway");
+    // A tooltip asked for during the change is built after it.
+    s.point("Cambiar tema");
+    let early = s.drawn(None);
+    s.point("huerto: Sin avisos");
+    s.point("Cambiar tema");
+    assert!(s.drawn(None) == early, "it takes the colours of the theme it shows over");
     s.settle();
     s.capture("8-other-theme");
 
     s.click("Espacio: Todos");
+    s.after(30);
+    s.capture("43-menu-midway");
     s.settle();
     s.capture("9-spaces");
     s.click("Personal");
@@ -157,6 +184,7 @@ fn main() {
     s.capture("10-other-space");
 
     reading();
+    keyboard();
     if cfg!(target_os = "macos") {
         menu();
     }
@@ -182,27 +210,146 @@ fn main() {
     small.click("Mes anterior");
     small.settle();
     assert!(small.shows("Periodo: Mes anterior") && !small.shows("Hoy"));
+    // The arrows start at the period in use and go round.
+    small.click("Periodo: Mes anterior");
+    small.settle();
+    for _ in 0..3 {
+        small.press("down");
+    }
+    small.capture("47-period-reached");
+    small.press("enter");
+    small.settle();
+    assert!(small.shows("Periodo: Hoy") && !small.shows("Mes anterior"));
+    // With room for every period there is no menu left to take the keys.
+    small.click("Periodo: Hoy");
+    small.resize(WIDE, 900.);
+    assert!(small.is_on("Hoy") && !small.shows("Periodo: Hoy"));
+    small.press("f");
+    assert!(small.shows("Reducir"), "the board answers the keyboard again");
     println!("render: ok");
+}
+
+/// Everything is within reach of the keyboard: a list of commands, shortcuts, arrows in a menu.
+fn keyboard() {
+    let mut s = Screen::open(WIDE, 900.);
+    s.press(keys::COMMANDS);
+    s.after(30);
+    s.capture("44-commands-midway");
+    s.settle();
+    s.capture("45-commands");
+    assert!(s.shows("Cambiar tema, Acción") && s.shows("Hoy, Periodo"));
+    s.write("accion");
+    s.settle();
+    assert!(s.shows("Cambiar tema, Acción"), "accents are not needed to find a word");
+    assert!(!s.shows("Hoy, Periodo"));
+    s.press("escape");
+    s.settle();
+    assert!(!s.shows("Cambiar tema, Acción"), "Escape closes the list");
+
+    s.press(keys::COMMANDS);
+    s.write("sem");
+    s.press("down");
+    s.settle();
+    assert!(s.is_on("Semana pasada, Periodo") && !s.is_on("Esta semana, Periodo"));
+    s.capture("46-command-reached");
+    s.press("enter");
+    s.settle();
+    assert!(s.is_on("Semana pasada") && !s.shows("Semana pasada, Periodo"));
+
+    s.press(keys::COMMANDS);
+    s.write("ultima");
+    s.press("enter");
+    s.settle();
+    assert!(!s.is_on("Semana pasada"), "the last visit is found by its name, not only its moment");
+
+    s.press(keys::COMMANDS);
+    s.write("taller");
+    s.settle();
+    s.click("taller, Espacio");
+    s.settle();
+    assert!(s.shows("taller-api: Histórico") && !s.shows("almacen: Histórico"));
+
+    s.press(keys::COMMANDS);
+    s.press(keys::PERIODS[1]);
+    s.settle();
+    assert!(s.is_on("Hoy"), "each period has its shortcut");
+    assert!(!s.shows("Hoy, Periodo"), "a shortcut also closes the list of commands");
+    s.point("Hoy");
+    s.capture("48-shortcut-explained");
+
+    s.click("Espacio: taller");
+    s.settle();
+    s.press("down");
+    s.press("down");
+    s.capture("49-space-reached");
+    s.press("enter");
+    s.settle();
+    assert!(s.shows("almacen: Histórico"), "Enter takes the space the arrows reached");
+    s.press(keys::COMMANDS);
+    s.write("todos");
+    s.settle();
+    assert!(s.shows("Todos, Espacio"), "the space of every repo has a name in the list too");
+    s.press("escape");
+    s.settle();
+    s.click("Espacio: Todos");
+    s.settle();
+    s.press("escape");
+    s.settle();
+    assert!(!s.shows("taller"), "Escape closes a menu");
 }
 
 /// The menu speaks the language of the app, names its shortcuts, and ⌘W closes the window.
 fn menu() {
     let mut s = Screen::open(1440., 900.);
-    let named = |app: &[&str], window: &[&str], title: &str| {
+    let named = |menus: &[(&str, &[&str])]| {
         let own = |items: &[&str]| items.iter().map(|i| i.to_string()).collect::<Vec<_>>();
-        vec![("Atalaya".to_string(), own(app)), (title.to_string(), own(window))]
+        menus.iter().map(|(title, items)| (title.to_string(), own(items))).collect::<Vec<_>>()
     };
-    let app = [
+    let app: &[&str] = &[
         "Ocultar Atalaya cmd-h",
         "Ocultar otros alt-cmd-h",
         "Mostrar todo",
         "Salir de Atalaya cmd-q",
     ];
-    assert_eq!(s.menus(), named(&app, &["Minimizar cmd-m", "Cerrar cmd-w"], "Ventana"));
-    s.click("Idioma: Español");
+    let edit: &[&str] = &[
+        "Deshacer cmd-z",
+        "Rehacer cmd-shift-z",
+        "Cortar cmd-x",
+        "Copiar cmd-c",
+        "Pegar cmd-v",
+        "Seleccionar todo cmd-a",
+        "Copiar lista cmd-shift-c",
+    ];
+    let view: &[&str] = &[
+        "Actualizar cmd-r",
+        "Última visita cmd-1",
+        "Hoy cmd-2",
+        "24 h cmd-3",
+        "Esta semana cmd-4",
+        "Semana pasada cmd-5",
+        "Este mes cmd-6",
+        "Mes anterior cmd-7",
+        "Ampliar cmd-e",
+        "Cambiar tema cmd-shift-t",
+        "Idioma: English cmd-shift-l",
+    ];
+    let go: &[&str] = &["Comandos… cmd-k", "Elegir repos… cmd-o"];
+    let window: &[&str] = &["Minimizar cmd-m", "Zoom", "Cerrar cmd-w"];
+    let spanish = [
+        ("Atalaya", app),
+        ("Edición", edit),
+        ("Visualización", view),
+        ("Ir", go),
+        ("Ventana", window),
+    ];
+    assert_eq!(s.menus(), named(&spanish));
+    // The shortcut of the menu, which also writes it again in the other language.
+    s.press(keys::LANGUAGE);
     s.settle();
-    let app = ["Hide Atalaya cmd-h", "Hide Others alt-cmd-h", "Show All", "Quit Atalaya cmd-q"];
-    assert_eq!(s.menus(), named(&app, &["Minimize cmd-m", "Close cmd-w"], "Window"));
+    let titles: Vec<_> = s.menus().into_iter().map(|(title, _)| title).collect();
+    assert_eq!(titles, ["Atalaya", "Edit", "View", "Go", "Window"]);
+    let (_, window) = s.menus().pop().unwrap();
+    assert_eq!(window, ["Minimize cmd-m", "Zoom", "Close cmd-w"]);
     assert!(s.closes_with("cmd-w"));
 }
 
@@ -262,6 +409,12 @@ fn reading() {
     s.click("Imagen 1");
     s.load();
     s.capture("24-picture");
+    let copied = s.copied();
+    for key in [keys::COPY_LIST, keys::EXPAND, keys::PERIODS[4]] {
+        s.press(key);
+    }
+    s.settle();
+    assert!(s.copied() == copied && s.shows("Ampliar") && !s.is_on("Semana pasada"));
     let fit = "Ajustar: ";
     let scale =
         |s: &mut Screen| (1..=400).find(|n| s.shows(&format!("{fit}{n} %"))).expect("a scale");

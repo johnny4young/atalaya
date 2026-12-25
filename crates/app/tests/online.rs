@@ -1,7 +1,7 @@
 //! The window over a made-up GitHub: logging in, choosing repos, refreshing and reading.
 mod screen;
 
-use atalaya::{Dashboard, updates::Way};
+use atalaya::{Dashboard, keys, updates::Way};
 use atalaya_core::{Lang, iso};
 use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
 use screen::Screen;
@@ -23,6 +23,8 @@ struct World {
     pulses: Vec<Result<&'static str, Fault>>,
     /// Fails every question from now on.
     down: Option<Fault>,
+    /// The issues of faro do not come, so its read breaks halfway.
+    half: bool,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -114,6 +116,13 @@ impl Source for Fake {
         }
         if let Some(down) = &world.down {
             return Err(down.clone());
+        }
+        if world.half
+            && !query.contains("rateLimit")
+            && query.contains("issues(")
+            && query.contains("\"faro\"")
+        {
+            return Err(Fault::Other("boom".into()));
         }
         let page = |nodes: Vec<Value>| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
         let body = format!("Texto {}\n\n![foto]({PICTURE})", world.title);
@@ -292,8 +301,16 @@ fn main() {
     assert!(s.shows("ana/viejo") && !s.shows("ana/faro"));
     s.capture("24-search");
     world.lock().unwrap().asked.clear();
-    s.click("ana/viejo");
+    // The arrows walk the list from its search: the owner first, then its repo.
+    s.press("down");
+    s.press("down");
+    s.capture("36-repo-reached");
+    s.press("enter");
+    s.settle();
+    assert!(s.is_on("ana/viejo"), "Enter takes the repo the arrows reached");
     s.press("escape");
+    s.settle();
+    s.capture("34-repo-awaited");
     s.after(1000);
     s.load();
     let asked = |name: &str| world.lock().unwrap().asked.iter().any(|q| q.contains(name));
@@ -317,11 +334,19 @@ fn main() {
     // Open a PR: its text and picture are read and kept.
     s.click("faro: 1 PRs");
     s.settle();
-    s.press("enter");
+    s.press_at_once("enter");
+    assert!(s.shows("Cargando…"), "lines stand for the text until it is read");
     s.load();
+    assert!(!s.shows("Cargando…"));
     s.capture("26-reading");
     assert!(folder.join("accounts/ana/details/ana/faro/pr-7.json").exists());
     assert_eq!(std::fs::read_dir(folder.join("accounts/ana/images")).unwrap().count(), 1);
+    s.click("Imagen 1");
+    s.press(keys::REPOS);
+    s.settle();
+    assert!(!s.shows("ana/faro"), "the list of repos does not open behind a picture");
+    s.press("escape");
+    s.settle();
 
     // A refresh changes the PR under the reader without closing it.
     {
@@ -342,9 +367,52 @@ fn main() {
     s.settle();
     assert!(s.shows("faro: 1 PR fallando"));
 
-    // The repo created meanwhile is announced and found.
-    s.click("Elegir repos");
+    // The repo created meanwhile is announced and found. The arrows stay where they were.
+    for key in [keys::REPOS, "down", "down"] {
+        s.press_at_once(key);
+    }
     s.load();
+    s.press("enter");
+    s.settle();
+    assert!(!s.is_on("ana/recien") && !s.is_on("ana/faro"), "Enter takes the line it was on");
+    s.press("enter");
+    s.settle();
+    assert!(s.is_on("ana/faro"));
+    s.press(keys::EXPAND);
+    s.write("faro");
+    s.load();
+    assert!(!s.shows("ana/recien"), "expanding the panel leaves the search as it was");
+    s.press(keys::EXPAND);
+    for _ in 0..4 {
+        s.press("backspace");
+    }
+    // A repo past the first ones leaves the list when it is taken off, and Enter has no line left.
+    s.write("cajon-9");
+    s.load();
+    s.click("ana/cajon-9");
+    for _ in 0..7 {
+        s.press("backspace");
+    }
+    s.load();
+    let walk = |s: &mut Screen| (0..12).for_each(|_| s.press("down"));
+    walk(&mut s);
+    assert!(s.is_on("ana/cajon-9"));
+    s.press("enter");
+    s.settle();
+    s.press("enter");
+    s.settle();
+    assert!(!s.shows("ana/cajon-9") && !s.shows("ana/cajon-6"));
+    // On the line that shows the rest, it goes on to the first of them.
+    walk(&mut s);
+    for on in [false, true, false] {
+        s.press("enter");
+        s.settle();
+        assert_eq!(s.is_on("ana/cajon-6"), on);
+    }
+    for _ in 0..11 {
+        s.press("up");
+    }
+    s.settle();
     s.capture("28-new-repo");
     assert!(s.shows("ana/recien") && !s.is_on("ana/recien"));
     s.click("Elegir repos");
@@ -459,6 +527,17 @@ fn main() {
     s.load();
     s.press("l");
     assert!(s.copied().ends_with(&format!("/{other}")));
+    // It goes away under the list of commands, which keeps the keyboard.
+    world.lock().unwrap().open.clear();
+    for key in [keys::REFRESH, keys::COMMANDS] {
+        s.press_at_once(key);
+    }
+    s.load();
+    assert!(!s.shows("Copiar enlace") && s.shows("Hoy, Periodo"));
+    s.write("tema");
+    s.settle();
+    assert!(s.shows("Cambiar tema, Acción") && !s.shows("Hoy, Periodo"));
+    world.lock().unwrap().open.push(other);
     drop(s);
 
     // Repos of an organization only, one of them gone: it is said once and both can be taken off.
@@ -474,6 +553,10 @@ fn main() {
     let log = std::fs::read_to_string(folder.join("atalaya.log")).unwrap();
     assert_eq!(log.matches("taller/perdido: not found").count(), 1);
     assert!(s.shows("perdido: Aún sin leer"), "what was never read is not said to be fine");
+    s.after(2000);
+    let still = s.drawn(None);
+    s.after(700);
+    assert!(still == s.drawn(None), "a repo GitHub does not have is not waited for");
     s.click("Elegir repos");
     s.load();
     s.write("taller");
@@ -484,6 +567,21 @@ fn main() {
     s.after(1000);
     s.load();
     assert!(!s.is_on("taller/taller-api") && !s.is_on("taller/perdido"));
+    drop(s);
+
+    // Nor among the repos of every owner.
+    let picks = [("ana", "brisa"), ("taller", "perdido")];
+    let picks = picks.map(|(owner, repo)| Pick { owner: owner.into(), repos: vec![repo.into()] });
+    ana.save_own(&Own { picks: picks.into(), ..Own::default() }).unwrap();
+    let mut s = open(&fake);
+    s.load();
+    s.click("Actualizar");
+    s.load();
+    assert!(s.shows("Espacio: Todos") && s.shows("perdido: Aún sin leer"));
+    s.after(2000);
+    let still = s.drawn(None);
+    s.after(700);
+    assert!(still == s.drawn(None), "a lost repo is not waited for next to the others either");
     drop(s);
 
     // A repo taken off the board takes its text and its picture.
@@ -512,8 +610,12 @@ fn main() {
     // Another account in `gh`: its own board, and the first one stays as it was.
     let before = (ana.own().picks, ana.saved().unwrap());
     world.lock().unwrap().me = "bea";
-    s.click("Actualizar");
+    for key in [keys::REFRESH, keys::COMMANDS, "b", "r", "i"] {
+        s.press_at_once(key);
+    }
+    assert!(s.shows("brisa, Proyecto"));
     s.load();
+    assert!(!s.shows("brisa, Proyecto"), "the commands were for the board of the other account");
     s.capture("33-another-account");
     assert!(s.is_on("bea/faro") && !s.shows("ana/brisa"), "it starts like the first time");
     s.press("escape");
@@ -616,6 +718,48 @@ fn main() {
     s.capture("30-version");
     s.click(news);
     assert_eq!(s.copied(), "descarga 99.1.0");
+    drop(s);
+
+    // A repo whose read breaks halfway keeps what it got while it is read again.
+    std::fs::remove_dir_all(&folder).unwrap();
+    let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
+    let ana = Home { folder: folder.clone() }.store("ana").unwrap();
+    ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+    {
+        let mut world = world.lock().unwrap();
+        (world.me, world.down, world.half) = ("ana", None, true);
+    }
+    let mut s = open(&fake);
+    s.load();
+    let read = s.drawn(Some("faro: 1 PRs"));
+    s.click_at_once("Actualizar");
+    assert!(s.shows("faro: Cargando…"), "what is not read yet is said to be on its way");
+    assert!(s.drawn(Some("faro: 1 PRs")) == read, "and what was read stays");
+    s.load();
+
+    // A repo just chosen is on its way, whatever another one answered.
+    s.click("Elegir repos");
+    s.load();
+    s.click("ana/viejo");
+    s.press("escape");
+    assert!(s.shows("viejo: Cargando…"), "its zeros say nothing yet");
+    s.after(1000);
+    s.load();
+    assert!(!s.shows("viejo: Cargando…"));
+    drop(s);
+
+    // With nothing chosen, the list of repos that opens by itself takes the place of the commands.
+    ana.save_own(&Own::default()).unwrap();
+    world.lock().unwrap().down = Some(Fault::Offline);
+    let mut s = open(&fake);
+    s.load();
+    world.lock().unwrap().down = None;
+    for key in [keys::REFRESH, keys::COMMANDS] {
+        s.press_at_once(key);
+    }
+    assert!(s.shows("Hoy, Periodo"));
+    s.load();
+    assert!(s.shows("ana/faro") && !s.shows("Hoy, Periodo"));
     drop(s);
     std::fs::remove_dir_all(folder).unwrap();
 }

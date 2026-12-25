@@ -1,0 +1,199 @@
+/* Page CSS: only what sits inside a visual. Layout, type, buttons and motion come from assets/. */
+
+/* the system font standing in while Chivo loads keeps Chivo's x-height, so no line moves */
+html { font-size-adjust: from-font; }
+
+/* ---- Atalaya's own window: the board, its panel and the reading view ---- */
+.atl, .ui.app {
+  --fx-bg: #ffffff; --fx-surface: #f3f5f6; --fx-ink: #14181c; --fx-muted: #59626b; --fx-accent: #1765c1;
+  --atl-ok: #1a7f45; --atl-warn: #8f5a00; --atl-bad: #c02a20; --atl-run: #1765c1;
+  --ui-font: var(--font-text); --ui-mono: var(--font-mono);
+}
+.atl { container-type: inline-size; overflow: hidden; }
+.atl[data-dark], .ui.app[data-dark], .ui.app[data-dark] .atl {
+  --fx-bg: #181b1e; --fx-surface: #202428; --fx-ink: #eceff1; --fx-muted: #a0a9b1; --fx-accent: #75b5ff;
+  --atl-ok: #5fd08c; --atl-warn: #f0b44c; --atl-bad: #ff8b7e; --atl-run: #75b5ff;
+}
+.atl em, .atl i { font-style: normal; }
+.atl__bar { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--u-line); flex: none; white-space: nowrap; }
+.atl__space { font-size: 14px; font-weight: 500; }
+.atl__repos { color: var(--u-muted); }
+.atl__periods { display: flex; gap: 2px; color: var(--u-muted); }
+.atl__periods > span { padding: 4px 10px; border-radius: 8px; }
+.atl__periods > .is-on { background: var(--u-fill-2); color: var(--u-ink); font-weight: 500; }
+
+.atl__table { padding: 0 8px; flex: none; }
+.atl__row {
+  display: grid; align-items: center; column-gap: 12px; min-height: 40px; padding: 0 8px;
+  grid-template-columns: 84px minmax(0, 1fr) 216px 84px 84px 60px 60px 136px 40px;
+  border-bottom: 1px solid var(--u-line); white-space: nowrap;
+}
+.atl__row--head { min-height: 36px; color: var(--u-muted); font-size: 12px; }
+.atl__row--all { background: var(--u-fill); }
+.atl__name { font-weight: 500; }
+.atl__status { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.atl__status > span + span::before { content: "·"; margin-right: 6px; color: var(--u-muted); }
+.atl__status[data-st="bad"] { color: var(--atl-bad); }
+.atl__status[data-st="warn"] { color: var(--atl-warn); }
+.atl__status[data-st="bad"] > span + span { color: var(--atl-warn); }
+.atl__status[data-st="bad"] > .is-rest { color: var(--u-muted); }
+.atl__dot {
+  flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%;
+  color: var(--dot, var(--u-muted));
+  background: color-mix(in oklab, var(--dot, var(--u-muted)) 18%, var(--u-bg));
+}
+.atl__dot > svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.atl__dot[data-st="bad"] { --dot: var(--atl-bad); }
+.atl__dot[data-st="warn"] { --dot: var(--atl-warn); }
+.atl__dot[data-st="ok"] { --dot: var(--atl-ok); }
+.atl__cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.atl__n { min-width: 32px; padding: 2px 6px; border-radius: 6px; background: var(--u-fill-2); font-weight: 500; font-size: 14px; text-align: right; }
+.atl__n.is-zero { background: none; font-weight: 400; color: var(--u-muted); }
+.atl__d, .atl__last, .atl__since, .atl__checks { font-size: 12px; color: var(--u-muted); }
+.atl__checks { display: flex; gap: 8px; margin-left: auto; }
+.atl__checks > span { display: inline-flex; align-items: center; gap: 4px; }
+.atl__since { margin-left: auto; }
+.atl__since.is-due { color: var(--atl-warn); }
+.atl__last { text-align: right; }
+
+.atl--under { background: var(--u-fill); }
+.atl__tabs { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 16px; color: var(--u-muted); white-space: nowrap; overflow: hidden; }
+.atl__tabs > b { font-size: 14px; font-weight: 500; color: var(--u-ink); margin-right: 12px; }
+.atl__tabs > span { padding: 4px 10px; border-radius: 8px; }
+.atl__tabs > span > em { margin-left: 6px; }
+.atl__tabs > .is-on { background: var(--u-bg); color: var(--u-ink); font-weight: 500; box-shadow: inset 0 0 0 1px var(--u-line); }
+.atl__list { padding: 4px 16px 16px; display: grid; }
+.atl__group { padding: 8px 0 4px; font-weight: 500; }
+.atl__group > em { margin-left: 6px; color: var(--u-muted); font-weight: 400; }
+.atl__sub { padding: 6px 0 2px; font-size: 12px; font-weight: 500; color: var(--u-text-2); }
+.atl__item { display: flex; align-items: center; gap: 10px; min-height: 30px; white-space: nowrap; }
+.atl__repo { width: 72px; color: var(--u-muted); }
+.atl__ord { width: 12px; color: var(--u-muted); }
+.atl__age { margin-left: auto; font-size: 12px; color: var(--u-muted); }
+
+@container (max-width: 1040px) { .atl__row { grid-template-columns: 84px minmax(0, 1fr) 216px 72px 72px 136px; } .atl .c-commits, .atl .c-merged, .atl .c-last { display: none; } .atl__periods > :nth-child(n+5) { display: none; } }
+@container (max-width: 960px) or ((min-width: 1041px) and (max-width: 1180px)) { .atl__status > .is-rest { display: none; } }
+@container (max-width: 780px) { .atl__row { grid-template-columns: 76px minmax(0, 1fr) 96px 72px; } .atl .c-bugs, .atl .c-unrel, .atl__checks, .atl__status > span + span { display: none; } .atl__periods > :nth-child(n+3) { display: none; } .atl__tabs > :nth-child(n+6) { display: none; } }
+@container (max-width: 460px) { .atl__row { grid-template-columns: 60px minmax(0, 1fr) 40px; column-gap: 8px; } .atl .c-issues, .atl .c-prs > .atl__d, .atl__periods > :nth-child(n+2), .atl__tabs > :nth-child(n+4), .atl__repos, .atl__repo { display: none; } }
+
+/* a section is at least its screens and grows with what it holds: a short window never lays it over the next */
+@media (min-width: 1280px) {
+  main > .section { display: flex; flex-direction: column; height: auto; min-height: calc(var(--h, 1) * 100svh); }
+  main > .section > .wrap { flex: 1 0 auto; height: auto; }
+}
+@media (min-width: 1280px) and (max-height: 860px) { main > .section.g2 > .wrap { grid-template-rows: auto auto; } }
+main > .section > .wrap > .fill { flex: 1 0 auto; }
+@media (min-width: 640px) and (max-width: 1023px) {
+  main > .hero { display: grid; grid-template: 1fr / minmax(0, 1fr); height: auto; min-height: 100svh; }
+  main > .hero > .wrap { height: auto; }
+}
+
+/* the window across the page, as tall as its rows */
+.app.ui { display: grid; margin-top: var(--s-7); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); overflow: hidden; }
+.app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.app > .app__pane > .ui-panel { width: 100%; min-height: 100%; border: 0; border-radius: 0; box-shadow: none; }
+.app--board { grid-template-rows: auto 1fr; }
+.app--board > .app__pane--open { border-top: 1px solid var(--u-line); }
+.app--read { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; }
+.app--read > .atl__bar { grid-column: 1 / -1; }
+@media (max-width: 1023px) {
+  .app--read { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; }
+  .app--read > .app__pane--side { border-top: 1px solid var(--u-line); }
+}
+@media (max-width: 639px) {
+  .app--read { grid-template-rows: auto 1fr; }
+  .app--read > .app__pane--side, .atl-read__act + .atl-read__act { display: none; }
+}
+
+/* the reading view */
+.atl-read__back { font-weight: 500; }
+.atl-read__act { color: var(--u-text-2); }
+.atl-read__text, .atl-read__side { display: grid; gap: 12px; align-content: start; padding: 20px 24px 32px; }
+.atl-read__side { padding-left: 0; }
+@media (max-width: 1023px) { .atl-read__side { padding-left: 24px; } }
+.atl-read__title { display: flex; align-items: center; gap: 10px; font-size: 18px; line-height: 24px; }
+.atl-read__title > b { font-weight: 500; }
+.atl-read__meta { display: flex; gap: 12px; font-size: 12px; color: var(--u-muted); white-space: nowrap; }
+.atl-read__p > u { color: var(--atl-run); text-underline-offset: 2px; }
+.atl-read__note, .atl-read__share { display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--u-fill-2); }
+.atl-read__note > b, .atl-read__share > b, .atl-read__fail > b { font-weight: 500; display: flex; align-items: center; gap: 8px; }
+.atl-read code, .atl-read pre { font-family: var(--u-mono, var(--font-mono)); font-size: 12px; }
+.atl-read pre { margin: 0; white-space: pre; overflow: hidden; }
+.atl-read__h { font-size: 14px; font-weight: 500; }
+.atl-read__grid { display: grid; grid-template-columns: 1fr 1fr 1.6fr; border: 1px solid var(--u-line-2); border-radius: 8px; overflow: hidden; }
+.atl-read__grid > * { padding: 6px 10px; border-bottom: 1px solid var(--u-line); font-weight: 400; }
+.atl-read__grid > :nth-child(-n+3) { background: var(--u-fill); color: var(--u-text-2); }
+.atl-read__grid > :nth-last-child(-n+3) { border-bottom: 0; }
+.atl-read__grid > b { font-weight: 500; }
+.atl-read__todo { display: grid; gap: 4px; color: var(--u-text-2); }
+.atl-read__todo > span { display: flex; align-items: center; gap: 8px; }
+.atl-read__todo > span::before { content: ""; width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--u-line-2); }
+.atl-read__todo > [data-done]::before { background: var(--atl-run); box-shadow: none; }
+.atl-read__share > span { display: flex; align-items: center; gap: 8px; }
+.atl-read__share em { margin-left: auto; font-size: 12px; color: var(--u-muted); }
+.atl-read__fail { display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: color-mix(in oklab, var(--atl-bad) 14%, var(--u-bg)); }
+.atl-read__fail > b { color: var(--atl-bad); }
+.atl-read__file { display: flex; justify-content: space-between; padding: 6px 10px; border-radius: 8px; background: var(--u-fill); }
+.atl-read__file em { margin-left: 6px; color: var(--u-muted); }
+.atl-read ins { text-decoration: none; color: var(--atl-ok); }
+.atl-read del { text-decoration: none; color: var(--atl-bad); }
+.atl-read__diff { display: grid; border: 1px solid var(--u-line-2); border-radius: 8px; line-height: 20px; }
+.atl-read__diff > span { padding: 0 10px; min-height: 20px; }
+.atl-read__diff > .hunk { color: var(--u-muted); }
+.atl-read__diff > .add { background: color-mix(in oklab, var(--atl-ok) 16%, var(--u-bg)); }
+.atl-read__diff > .del { background: color-mix(in oklab, var(--atl-bad) 16%, var(--u-bg)); }
+@container (max-width: 460px) { .atl-read__grid > :nth-child(3n+2) { display: none; } .atl-read__grid { grid-template-columns: 1fr 1.6fr; } .atl-read__meta > :nth-child(n+3) { display: none; } }
+
+/* ---- under the name: the nine repositories as the lights you look for ---- */
+.atl-lights { margin-top: var(--s-7); display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 1px; background: var(--u-line); }
+.atl-lights > span { display: flex; align-items: center; gap: 8px; min-height: 64px; padding: 0 16px; background: var(--u-bg); font-size: 14px; }
+.atl-lights > [data-st="bad"] { background: color-mix(in oklab, var(--atl-bad) 9%, var(--u-bg)); }
+.atl-lights > [data-st="warn"] { background: color-mix(in oklab, var(--atl-warn) 9%, var(--u-bg)); }
+.atl-lights b { font-weight: 500; }
+@media (max-width: 1023px) { .atl-lights { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 639px) { .atl-lights > span { min-height: 56px; padding: 0 10px; gap: 6px; font-size: 13px; } }
+
+/* ---- where the window sits ---- */
+.hero__media > .stage > .at-corner > .atl { width: 1000px; }
+
+/* ---- the four answers: one fragment a panel ---- */
+#answers .panel { --p-h: 300px; }
+@media (min-width: 1024px) { #answers > .wrap > .grid .panel { --p-h: clamp(180px, 100svh - 380px, 480px); } }
+/* a tablet stacks the four over its two screens, so each window keeps its width */
+@media (min-width: 640px) and (max-width: 1023px) { #answers .grid > .card { grid-column: 1 / -1; } #answers .panel { --p-h: max(280px, (200svh - 1210px) / 4); } }
+@media (max-width: 639px) { #answers .panel { --p-h: 180px; } #answers > .wrap > .grid .panel { --p-h: 216px; } #answers .stage { --fade-h: 16px; } .desk-only { display: none; } }
+@container (max-width: 460px) {
+  .atl-card .atl__periods > :nth-child(n+4), .atl-card .atl__age { display: none; }
+  .atl-card--delta .atl__row { grid-template-columns: 76px repeat(2, minmax(0, 1fr)); }
+  .atl-card--delta .atl__row > :nth-child(4) { display: none; }
+}
+@media (max-width: 639px) { .atl-card .atl__list > :nth-child(n+5) { display: none; } }
+@media (max-width: 1023px) { .atl-card--delta .atl__row:nth-child(n+4), .atl-card--rel .atl__row:nth-child(n+5) { display: none; } }
+.atl-card > .atl__periods { padding: 8px 8px 0; }
+#answers > .wrap > .grid .at-rise { --ay: 48px; }
+#answers > .wrap > .grid .card:last-child .at-rise { --ay: 96px; }
+@media (max-width: 1023px) { #answers > .wrap > .grid .card .at-rise { --ay: 24px; } }
+@container (max-width: 460px) { .atl-card--rel .atl__row { grid-template-columns: 76px minmax(0, 1fr); } .atl-card--rel .atl__row > :nth-child(2) { display: none; } }
+
+@container (max-width: 290px) {
+  .atl__table { padding: 0; }
+  .atl__row { grid-template-columns: 60px minmax(0, 1fr); } .atl .c-prs { display: none; }
+  .atl-card--delta .atl__row { grid-template-columns: 76px minmax(0, 1fr); } .atl-card--delta .atl__row > :nth-child(3) { display: none; }
+}
+
+/* ---- install: the packages and the two guides the window shows ---- */
+#install .panel { --p-h: 336px; }
+@media (min-width: 1280px) { #install .panel { --p-h: clamp(260px, 100svh - 460px, 440px); } }
+/* stacked, the three take two screens: their panels share what those leave */
+@media (min-width: 1024px) and (max-width: 1279px) { #install { --h: 2; } #install .panel { --p-h: max(260px, 100svh - 340px); } }
+@media (min-width: 640px) and (max-width: 1023px) { #install { --h: 2; } #install .panel { --p-h: max(260px, (200svh - 800px) / 3); } }
+@media (max-width: 639px) { #install .panel { --p-h: max(260px, (200lvh - 830px) / 3); } }
+@media (max-width: 359px) { html[data-buttons] .nav__actions .btn::after { display: none; } .nav__logo > img { width: 20px; height: 20px; } }
+.atl-sys { width: 320px; max-width: 100%; }
+.atl-sys .atl__row { grid-template-columns: 18px minmax(0, 1fr) auto; min-height: 44px; }
+@media (max-width: 359px) { .atl-sys .atl__row > span { white-space: normal; line-height: 18px; } }
+.atl-sys code { font-family: var(--font-mono); font-size: 12px; color: var(--u-muted); }
+.atl-guide { width: 300px; max-width: 100%; display: grid; gap: 10px; padding: 20px; justify-items: start; }
+.atl-guide > b { font-size: 16px; font-weight: 500; }
+.atl-guide > span:not(.atl-guide__btn) { color: var(--u-text-2); }
+.atl-guide__btn { padding: 6px 12px; border-radius: 8px; background: var(--atl-run); color: #fff; font-weight: 500; }

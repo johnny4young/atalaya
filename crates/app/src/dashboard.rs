@@ -1,19 +1,23 @@
 use crate::{
     columns::Columns,
+    commands::Commands,
     frame::{Cell, Frame, Input, Live, Mark, Row, slot},
     help::{self, Help},
     icons::Icon,
+    keys,
     library::Library,
     online::Online,
     palette::Palette,
     picker::Picker,
     reading::{Reading, view_of},
     stall::{self, Waiting},
+    theme::{FONT, control, curve, ease, icon, motion, radius, text},
+    ui::{self, On, Pressable, Track},
     zoom::Zoom,
 };
 use atalaya_core::{Clock, Column, Lang, Line, Period, Since, Snapshot, Sort, Space, View};
 use gpui_kit::{
-    base::{TestSupportExt as _, animation::cubic_bezier},
+    base::TestSupportExt as _,
     component::{Theme, ThemeMode, TitleBar, tooltip::Tooltip},
     prelude::*,
     *,
@@ -35,7 +39,7 @@ const HELP_AFTER: Duration = Duration::from_millis(350);
 /// The least the panel keeps: its header and three lines.
 const PANEL_MIN: f32 = 170.;
 /// Window width from which every period fits in the header; below it they go in a menu.
-const ALL_PERIODS: f32 = 1340.;
+const ALL_PERIODS: f32 = 1380.;
 /// What a new version takes from them.
 const VERSION: f32 = 140.;
 
@@ -62,7 +66,7 @@ pub struct Dashboard {
     pub(crate) snapshot: Snapshot,
     pub(crate) clock: Clock,
     pub(crate) space: usize,
-    since: Since,
+    pub(crate) since: Since,
     sort: Sort,
     reversed: bool,
     pub(crate) selected: Selected,
@@ -70,9 +74,17 @@ pub struct Dashboard {
     pub(crate) flipped: HashSet<String>,
     pub(crate) lines: Rc<Vec<Line>>,
     pub(crate) list: UniformListScrollHandle,
+    /// The colours on screen, which are between two themes while `fade` lasts.
     pub(crate) palette: Palette,
+    /// The palette it is leaving, and since when.
+    fade: Option<(Palette, Instant)>,
     /// Set once the user picks a theme; until then the system's is followed.
     dark: Option<bool>,
+    periods: Track,
+    /// Frames drawn so far, which tells a track whether it was on the last one.
+    pub(crate) frames: u64,
+    pub(crate) tabs: Track,
+    pub(crate) strip: Track,
     pub(crate) frame: Frame,
     refresh: u64,
     slide_from: Option<[f32; 4]>,
@@ -85,6 +97,8 @@ pub struct Dashboard {
     pub(crate) big: bool,
     pub(crate) toast: Option<(&'static str, Task<()>)>,
     menu: Option<Menu>,
+    /// The option the arrows reached, which Enter takes.
+    menu_at: Option<usize>,
     /// The list a press outside just closed, and where it was.
     pub(crate) dismissed: Option<(Menu, Point<Pixels>)>,
     /// Height the user gave to the rows; until then it follows the window.
@@ -99,14 +113,11 @@ pub struct Dashboard {
     /// `None` over a board that is only read from a file.
     pub(crate) online: Option<Online>,
     pub(crate) picker: Option<Picker>,
+    pub(crate) commands: Option<Commands>,
     /// The repos the list had the last time, to show something at once.
     pub(crate) listed: Option<Vec<atalaya_github::Listed>>,
     start: Instant,
     waiting: Waiting,
-}
-
-pub(crate) fn ease(ms: u64) -> Animation {
-    Animation::new(Duration::from_millis(ms)).with_easing(cubic_bezier(0.2, 0.8, 0.2, 1.))
 }
 
 fn tabular() -> FontFeatures {
@@ -138,7 +149,7 @@ fn frame_of(
         if text.is_empty() {
             return 0.;
         }
-        let font = Font { weight, features: tabular(), ..font(".SystemUIFont") };
+        let font = Font { weight, features: tabular(), ..font(FONT) };
         let run = TextRun {
             len: text.len(),
             font,
@@ -173,7 +184,7 @@ impl Dashboard {
         focus.focus(window, cx);
         // A text that is no longer on screen takes the keyboard with it.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx)).detach();
-        cx.observe_window_appearance(window, |this, window, cx| this.paint_theme(window, cx))
+        cx.observe_window_appearance(window, |this, window, cx| this.paint_theme(true, window, cx))
             .detach();
         let mut this = Self {
             snapshot,
@@ -187,7 +198,12 @@ impl Dashboard {
             lines: Rc::default(),
             list: UniformListScrollHandle::new(),
             palette: Palette::new(false),
+            fade: None,
             dark: None,
+            periods: Track::default(),
+            frames: 0,
+            tabs: Track::default(),
+            strip: Track::default(),
             frame,
             refresh: 0,
             slide_from: None,
@@ -199,6 +215,7 @@ impl Dashboard {
             big: false,
             toast: None,
             menu: None,
+            menu_at: None,
             dismissed: None,
             split: None,
             grab: None,
@@ -207,12 +224,13 @@ impl Dashboard {
             actors: None,
             online: None,
             picker: None,
+            commands: None,
             listed: None,
             start: Instant::now(),
             waiting: Waiting::default(),
         };
         this.relist();
-        this.paint_theme(window, cx);
+        this.paint_theme(false, window, cx);
         if demo {
             crate::demo::start(window, cx);
         }
@@ -234,7 +252,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         (self.dark, self.split) = (dark, split);
-        self.paint_theme(window, cx);
+        self.paint_theme(false, window, cx);
     }
 
     /// Whether the press of this click already closed the list, which is all it had to do.
@@ -244,29 +262,34 @@ impl Dashboard {
     }
 
     pub(crate) fn close_menu(&mut self) {
-        self.menu = None;
+        (self.menu, self.menu_at) = (None, None);
     }
 
-    fn paint_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `fade` goes from the colours on screen to the new ones instead of jumping.
+    fn paint_theme(&mut self, fade: bool, window: &mut Window, cx: &mut Context<Self>) {
         let system =
             matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
         let dark = self.dark.unwrap_or(system);
+        let changes = fade && dark != self.palette.dark && !cx.reduce_motion();
+        self.fade = changes.then(|| (self.palette, cx.background_executor().now()));
         self.palette = Palette::new(dark);
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         let theme = Theme::global_mut(cx);
         (theme.link, theme.link_hover) = (self.palette.run, self.palette.ink);
         (theme.border, theme.table_hover) = (self.palette.line, self.palette.soft);
+        (theme.font_family, theme.font_size) = (FONT.into(), px(text::BASE));
+        theme.radius = px(radius::SM);
         cx.notify();
     }
 
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.palette.card == Palette::new(true).card;
+    pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.palette.dark;
         self.dark = Some(!now);
         self.keep(|s| s.dark = Some(!now));
-        self.paint_theme(window, cx);
+        self.paint_theme(true, window, cx);
     }
 
-    fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clock.lang = self.clock.lang.other();
         let code = self.clock.lang.code().to_lowercase();
         self.keep(|s| s.lang = Some(code));
@@ -340,16 +363,16 @@ impl Dashboard {
         self.update_board(window, cx);
     }
 
-    fn set_since(&mut self, since: Since, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_since(&mut self, since: Since, window: &mut Window, cx: &mut Context<Self>) {
         self.since = since;
-        self.menu = None;
+        self.close_menu();
         self.list = UniformListScrollHandle::new();
         self.update_board(window, cx);
     }
 
     pub(crate) fn open_space(&mut self, space: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.close_item(window, cx);
-        self.menu = None;
+        self.close_menu();
         self.space = space;
         self.selected = Selected::home();
         self.frame = build(self, None, window);
@@ -369,12 +392,18 @@ impl Dashboard {
             cx.stop_propagation();
             return self.picture_key(key, window, cx);
         }
-        if self.picker.is_some() {
+        if self.commands.is_some() || self.picker.is_some() {
             // The rest is what the user types in its search.
-            if key == "escape" {
-                self.close_picker(window, cx);
+            match (key, self.commands.is_some()) {
+                ("escape", true) => self.close_commands(window, cx),
+                ("escape", false) => self.close_picker(window, cx),
+                _ => {}
             }
             return;
+        }
+        if let Some(menu) = self.menu {
+            cx.stop_propagation();
+            return self.menu_key(menu, key, window, cx);
         }
         if key == "escape" && self.hide_connect(cx) {
             return;
@@ -387,10 +416,6 @@ impl Dashboard {
             return self.reading_key(key, window, cx);
         }
         let step = match key {
-            "escape" if self.menu.is_some() => {
-                self.menu = None;
-                return cx.notify();
-            }
             "enter" => return self.open_first(window, cx),
             "escape" => return self.select(Selected::home(), window, cx),
             "up" => (0, -1),
@@ -418,8 +443,39 @@ impl Dashboard {
         }
     }
 
-    fn space_name(&self, space: &Space) -> SharedString {
+    pub(crate) fn space_name(&self, space: &Space) -> SharedString {
         if space.is_all() { self.clock.lang.all().into() } else { space.name.clone().into() }
+    }
+
+    /// The arrows walk an open list from the option in use, and Enter takes the one they reach.
+    fn menu_key(&mut self, menu: Menu, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (count, now) = match menu {
+            Menu::Spaces => (self.snapshot.spaces.len(), self.space),
+            Menu::Periods => {
+                (Since::ALL.len(), Since::ALL.iter().position(|s| *s == self.since).unwrap_or(0))
+            }
+            Menu::Repos => return,
+        };
+        let by = match (key, self.menu_at) {
+            ("escape", _) => {
+                self.close_menu();
+                return cx.notify();
+            }
+            ("enter", Some(at)) if menu == Menu::Spaces => return self.open_space(at, window, cx),
+            ("enter", Some(at)) => return self.set_since(Since::ALL[at], window, cx),
+            ("down", _) => 1,
+            ("up", _) => -1,
+            _ => return,
+        };
+        let next = |at: usize| (at as isize + by).rem_euclid(count as isize) as usize;
+        self.menu_at = Some(self.menu_at.map_or(now, next));
+        cx.notify();
+    }
+
+    /// Whether the header has room for the periods, which need no menu then.
+    fn shows_periods(&self, window: &Window) -> bool {
+        let taken = if self.has_news() { VERSION } else { 0. };
+        f32::from(window.viewport_size().width) >= ALL_PERIODS + taken
     }
 
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -427,14 +483,13 @@ impl Dashboard {
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
         let version = self.new_version(cx);
-        let taken = if version.is_some() { VERSION } else { 0. };
-        let wide = f32::from(window.viewport_size().width) >= ALL_PERIODS + taken;
+        let wide = self.shows_periods(window);
         let named = |since: Since| SharedString::from(self.clock.named(since));
+        let keys_of =
+            |since: Since| keys::PERIODS[Since::ALL.iter().position(|s| *s == since).unwrap_or(0)];
         let hint = |d: Stateful<Div>, since: Since| match since {
-            Since::LastVisit => {
-                d.tooltip(move |window, cx| Tooltip::new(lang.last_visit()).build(window, cx))
-            }
-            _ => d,
+            Since::LastVisit => d.tooltip(ui::tip_keys(p, lang.last_visit(), keys_of(since))),
+            _ => d.tooltip(ui::tip_keys(p, "", keys_of(since))),
         };
         let spaces = self.snapshot.spaces.iter().enumerate().map(|(i, s)| {
             let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
@@ -450,28 +505,20 @@ impl Dashboard {
                 this.set_since(since, window, cx)
             });
             if !wide {
-                return hint(self.option(("since", i), named(since), on), since).on_click(set);
+                let option = self.option(("since", i), named(since), on);
+                return option.child(ui::keys(p, keys_of(since))).on_click(set);
             }
-            hint(div().id(("since", i)), since)
+            let rides = self.periods.holds(i);
+            hint(ui::segment(p, ("since", i), named(since), on, On::Ground, rides), since)
                 .role(Role::Button)
-                .aria_label(named(since))
-                .aria_selected(on)
-                .flex()
-                .items_center()
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .map(|d| match on {
-                    true => d.bg(p.card).font_weight(FontWeight::SEMIBOLD),
-                    false => d.text_color(p.mid).hover(|d| d.text_color(p.ink)),
-                })
                 .child(named(since))
                 .on_click(set)
         });
         let periods: Vec<_> = periods.collect();
         let periods = if wide {
-            div().flex().gap(px(2.)).children(periods.into_iter().map(|d| d.test_support()))
+            let chosen = Since::ALL.into_iter().position(|since| since == self.since);
+            let row = self.periods.row(p, On::Ground, chosen, self.frames).gap(px(2.));
+            row.children(periods.into_iter().map(|d| d.test_support()))
         } else {
             let open = self.menu == Some(Menu::Periods);
             let label = format!("{}: {}", lang.period(), named(self.since));
@@ -483,6 +530,7 @@ impl Dashboard {
                 )
                 .children(open.then(|| self.menu(periods, cx).right_0()))
         };
+        let language = format!("{}: {}", lang.language(), lang.name());
         TitleBar::new()
             .h(px(HEADER))
             .bg(p.bg)
@@ -498,7 +546,7 @@ impl Dashboard {
                             Menu::Spaces,
                             cx,
                         )
-                        .text_size(px(17.))
+                        .text_size(px(text::LG))
                         .test_support(),
                     )
                     .children(spaces),
@@ -509,40 +557,41 @@ impl Dashboard {
             .children(version.map(|d| div().ml(px(8.)).child(d)))
             .children(self.freshness(cx).map(|d| div().ml(px(8.)).child(d)))
             .child(
-                div()
-                    .id("language")
-                    .role(Role::Button)
-                    .aria_label(format!("{}: {}", lang.language(), lang.name()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(34.))
-                    .ml(px(8.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
+                ui::icon_button(
+                    p,
+                    "commands",
+                    lang.commands(),
+                    Icon::Search,
+                    On::Ground,
+                    true,
+                    Some(keys::COMMANDS),
+                )
+                .ml(px(8.))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_commands(window, cx)))
+                .test_support(),
+            )
+            .child(
+                ui::button(p, "language", language.clone(), On::Ground)
+                    .text_size(px(text::SM))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .hover(|d| d.bg(p.card))
                     .child(lang.code())
+                    .tooltip(ui::tip_keys(p, language, keys::LANGUAGE))
                     .on_click(cx.listener(|this, _, window, cx| this.change_language(window, cx)))
                     .test_support(),
             )
             .child(
-                div()
-                    .id("theme")
-                    .role(Role::Button)
-                    .aria_label(lang.change_theme())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(34.))
-                    .mr(px(MARGIN - 8.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.card))
-                    .child(Icon::Theme.draw(18., p.ink))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
-                    .test_support(),
+                ui::icon_button(
+                    p,
+                    "theme",
+                    lang.change_theme(),
+                    Icon::Theme,
+                    On::Ground,
+                    true,
+                    Some(keys::THEME),
+                )
+                .mr(px(MARGIN - 8.))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx)))
+                .test_support(),
             )
     }
 
@@ -555,64 +604,34 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette;
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
+        ui::button(p, id, label, On::Ground)
             .aria_expanded(self.menu == Some(menu))
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
+            .px(px(control::PAD))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|d| d.bg(p.card))
             .child(text)
-            .child(Icon::Open.draw(14., p.mid))
+            .child(Icon::Open.draw(icon::SM, p.mid))
             .on_click(cx.listener(move |this, click, _, cx| {
                 let close = this.just_closed(menu, click) || this.menu == Some(menu);
-                this.menu = if close { None } else { Some(menu) };
+                (this.menu, this.menu_at) = (if close { None } else { Some(menu) }, None);
                 cx.notify()
             }))
     }
 
     fn option(&self, id: (&'static str, usize), text: SharedString, on: bool) -> Stateful<Div> {
         let p = self.palette;
-        div()
-            .id(id)
-            .role(Role::MenuItem)
-            .aria_label(text.clone())
-            .aria_selected(on)
-            .px(px(12.))
-            .h(px(34.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-            .hover(|d| d.bg(p.soft))
-            .child(text)
+        ui::option(p, id, text, on).when(self.menu_at == Some(id.1), |d| d.bg(p.soft))
     }
 
     fn menu(&self, options: Vec<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let list = div()
+        let list = ui::overlay(self.palette)
             .min_w(px(210.))
-            .p(px(6.))
-            .rounded(px(12.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
-            .shadow_lg()
-            .occlude()
             .on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, _, cx| {
                 this.dismissed = this.menu.take().map(|menu| (menu, press.position));
                 cx.notify()
             }))
             .children(options.into_iter().map(|o| o.test_support()));
-        div().absolute().top(px(38.)).child(deferred(list))
+        let opened = self.menu.map_or(0, |menu| menu as usize);
+        div().absolute().top(px(38.)).child(deferred(ui::arrive(list, ("menu", opened), (0., -4.))))
     }
 
     /// Height of the visible rows: what the user chose, or half the window when nothing was.
@@ -704,13 +723,11 @@ impl Dashboard {
         let row_h = self.row_h();
         let columns = self.columns(window);
         let body_h = self.frame.rows.len() as f32 * row_h;
-        div()
+        ui::surface(p)
             .id("board")
             .role(Role::Table)
             .aria_label(self.clock.lang.projects())
             .flex_none()
-            .bg(p.card)
-            .rounded(px(16.))
             .px(px(INSET))
             .pb(px(4.))
             .on_hover(cx.listener(|this, over, _, _| this.pointed = *over))
@@ -763,14 +780,15 @@ impl Dashboard {
                             .flex()
                             .items_center()
                             .gap(px(4.))
-                            .h(px(28.))
-                            .px(px(10.))
-                            .text_size(px(13.))
+                            .h(px(control::SM))
+                            .px(px(control::PAD))
+                            .text_size(px(text::SM))
                             .text_color(if on { p.ink } else { p.mid })
                             .cursor_pointer()
                             .hover(|d| d.text_color(p.ink))
+                            .active(|d| d.opacity(0.7))
                             .child(if sort == Sort::LastCommit { lang.last() } else { title })
-                            .when(on, |d| d.child(arrow.draw(14., p.ink)))
+                            .when(on, |d| d.child(arrow.draw(icon::SM, p.ink)))
                             .tooltip_show_delay(HELP_AFTER)
                             .tooltip(move |window, cx| {
                                 help_card(&dashboard, window, cx, move |d| {
@@ -792,7 +810,7 @@ impl Dashboard {
             .top(px(28.))
             .flex()
             .whitespace_nowrap()
-            .text_size(px(11.))
+            .text_size(px(text::XS))
             .line_height(px(14.))
             .text_color(self.palette.mid)
     }
@@ -836,7 +854,7 @@ impl Dashboard {
     fn selection(&self, window: &Window) -> Option<AnyElement> {
         let to = self.place(window)?;
         let from = self.slide_from.unwrap_or(to);
-        let shape = div().absolute().rounded(px(9.)).bg(self.palette.ink);
+        let shape = div().absolute().rounded(px(radius::SM)).bg(self.palette.ink);
         let place = move |d: Div, t: f32| {
             let at = |i: usize| px(from[i] + (to[i] - from[i]) * t);
             d.left(at(0)).top(at(1)).w(at(2)).h(at(3))
@@ -844,7 +862,9 @@ impl Dashboard {
         Some(if self.slide == 0 {
             place(shape, 1.).into_any_element()
         } else {
-            shape.with_animation(("selection", self.slide), ease(200), place).into_any_element()
+            shape
+                .with_animation(("selection", self.slide), ease(motion::BASE), place)
+                .into_any_element()
         })
     }
 
@@ -859,6 +879,17 @@ impl Dashboard {
         let row_h = self.row_h();
         let x = |i: usize| px(columns.x[i]);
         let widths = self.frame.widths(columns);
+        // A zero of a repo that is still being read would be taken for an answer.
+        let awaited = row.unread && self.is_reading(&row.name);
+        // Said once for the row, however many of its numbers are on the way.
+        let said = awaited.then(|| {
+            div()
+                .id(SharedString::from(format!("{}/awaited", row.name)))
+                .role(Role::Status)
+                .aria_label(format!("{}: {}", row.name, self.clock.lang.loading()))
+                .absolute()
+                .test_support()
+        });
         let content = div()
             .id(SharedString::from(format!("row/{}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Row)
@@ -870,8 +901,10 @@ impl Dashboard {
             .border_color(p.line)
             .child(self.name(row, cx).left(x(0)).test_support())
             .child(self.status(row, columns.w[1], cx).left(x(1)).test_support())
+            .children(said)
             .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
-                self.number(row, column, &row.cells[i], columns, cx).left(x(i + 2)).test_support()
+                let cell = self.number(row, column, &row.cells[i], awaited, columns, cx);
+                cell.left(x(i + 2)).test_support()
             }))
             .child(self.chips(row, cx).left(x(2) + px(widths.cell(Column::Prs) + 4.)))
             .when(columns.shows_release, |d| {
@@ -890,7 +923,7 @@ impl Dashboard {
         let from = row.from as f32 * row_h;
         content
             // Opaque only while it travels: at rest the selection box shows through.
-            .with_animation(("moved", row.moved), ease(220), move |d, t| {
+            .with_animation(("moved", row.moved), ease(motion::BASE), move |d, t| {
                 d.top(px(from + (to - from) * t)).when(t < 1., |d| d.bg(p.card))
             })
             .into_any_element()
@@ -903,7 +936,7 @@ impl Dashboard {
             .bottom_0()
             .flex()
             .items_center()
-            .text_size(px(13.))
+            .text_size(px(text::SM))
             .text_color(self.palette.mid)
             .child(text)
     }
@@ -922,7 +955,9 @@ impl Dashboard {
         let to = Selected { repo: row.repo.clone(), view };
         let on = self.selected == to;
         let top = (self.row_h() - height) / 2.;
-        let hover = if row.repo.is_none() { p.card } else { p.soft };
+        // The totals stand on a tinted row.
+        let under = if row.repo.is_none() { On::Soft } else { On::Card };
+        let plain = !on && !matches!(view, View::Column(_));
         div()
             .id(SharedString::from(format!("{}/{view:?}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Button)
@@ -934,9 +969,14 @@ impl Dashboard {
             .h(px(height))
             .flex()
             .items_center()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .when(!on && !matches!(view, View::Column(_)), |d| d.hover(|d| d.bg(hover)))
+            // A number answers the pointer in its pill.
+            .map(|d| {
+                if plain {
+                    d.pressable(p, under)
+                } else {
+                    d.rounded(px(radius::SM)).cursor_pointer()
+                }
+            })
             .when(on, |d| d.text_color(p.card))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let to = if this.selected == to { Selected::home() } else { to.clone() };
@@ -970,7 +1010,7 @@ impl Dashboard {
             .pl(px(if row.mark.is_some() { 8. } else { 32. }))
             .gap(px(6.))
             .overflow_hidden()
-            .text_size(px(14.))
+            .text_size(px(text::MD))
             .children(row.mark.as_ref().map(|m| self.mark(m, on)))
             .children(row.status.reasons.iter().take(shown).enumerate().flat_map(
                 |(n, (text, tone))| {
@@ -992,6 +1032,7 @@ impl Dashboard {
         row: &Row,
         column: Column,
         cell: &Cell,
+        awaited: bool,
         columns: &Columns,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1002,7 +1043,15 @@ impl Dashboard {
         let empty = cell.count == 0;
         let label = format!("{}: {} {}", row.name, cell.count, self.clock.lang.column(column));
         let group: SharedString = format!("{}/{column:?}", row.name).into();
+        // What was read before a failure stays in sight.
+        let figure = match awaited && empty {
+            true => ui::skeleton(p, SharedString::from(format!("{group}/wait")), px(18.))
+                .into_any_element(),
+            false => roll(&cell.text).into_any_element(),
+        };
+        // Named, so it can answer a press anywhere in its cell.
         let pill = div()
+            .id(SharedString::from(format!("{group}/pill")))
             .flex_none()
             .flex()
             .justify_end()
@@ -1010,16 +1059,17 @@ impl Dashboard {
             .w(px(widths.pill))
             .h(px(30.))
             .px(px(9.))
-            .rounded(px(9.))
+            .rounded(px(radius::SM))
             .overflow_hidden()
-            .text_size(px(16.))
+            .text_size(px(text::LG))
             .when(!empty, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(!empty && !on, |d| {
                 d.bg(if row.repo.is_none() { p.card } else { p.soft })
                     .group_hover(group.clone(), |d| d.bg(p.line))
+                    .group_active(group.clone(), |d| d.bg(p.press))
             })
             .when(empty && !on, |d| d.text_color(p.mid))
-            .child(roll(&cell.text));
+            .child(figure);
         let delta = |text: &Live<SharedString>, width: f32| slide_in(text).flex_none().w(px(width));
         let hit = self.hit(row, view, widths.cell(column), 30., label, cx);
         // A zero opens nothing: it keeps its place but takes no clicks.
@@ -1040,7 +1090,7 @@ impl Dashboard {
                 d.child(
                     div()
                         .flex()
-                        .text_size(px(13.))
+                        .text_size(px(text::SM))
                         .child(delta(&cell.opened, widths.opened[slot(column)]))
                         .when(column != Column::Unreleased, |d| {
                             d.child(
@@ -1084,8 +1134,9 @@ impl Dashboard {
                     .gap(px(3.))
                     .pr(px(6.))
                     .cursor_pointer()
+                    .active(|d| d.opacity(0.6))
                     .child(self.mark(&chip.mark, false))
-                    .child(roll(&chip.count).text_size(px(13.)).text_color(p.mid))
+                    .child(roll(&chip.count).text_size(px(text::SM)).text_color(p.mid))
                     .tooltip_show_delay(HELP_AFTER)
                     .tooltip(move |window, cx| {
                         let repo = repo.clone();
@@ -1125,19 +1176,19 @@ impl Dashboard {
     fn mark(&self, mark: &Live<Mark>, on: bool) -> AnyElement {
         let (icon, tone) = mark.value;
         let color = if on { self.palette.card } else { self.palette.tone(tone) };
-        let icon = icon.draw(18., color);
+        let icon = icon.draw(icon::LG, color);
         if mark.id == 0 {
             return icon.into_any_element();
         }
         // The box keeps its size while the icon pops, so its neighbours stay still.
         div()
             .flex_none()
-            .size(px(18.))
+            .size(px(icon::LG))
             .flex()
             .items_center()
             .justify_center()
-            .child(icon.with_animation(("pop", mark.id), ease(220), |icon, t| {
-                icon.size(px(18. * (0.4 + 0.6 * t))).opacity(t)
+            .child(icon.with_animation(("pop", mark.id), ease(motion::BASE), |icon, t| {
+                icon.size(px(icon::LG * (0.4 + 0.6 * t))).opacity(t)
             }))
             .into_any_element()
     }
@@ -1160,13 +1211,10 @@ fn help_card(
             help.draw(p).id("help").role(Role::Tooltip).aria_label(title).test_support()
         }))
     };
-    Tooltip::element(card)
-        .bg(p.card)
-        .border_color(p.line)
-        .rounded(px(12.))
+    ui::floating(Tooltip::element(card), p)
+        .rounded(px(radius::LG))
         .px(px(14.))
         .py(px(10.))
-        .shadow_lg()
         .build(window, cx)
 }
 
@@ -1184,7 +1232,7 @@ fn moving(text: &Live<SharedString>, step: impl Fn(Div, f32) -> Div + 'static) -
     let inner = div().relative().child(text.value.clone());
     div().whitespace_nowrap().child(match text.id {
         0 => inner.into_any_element(),
-        id => inner.with_animation(("changed", id), ease(200), step).into_any_element(),
+        id => inner.with_animation(("changed", id), ease(motion::BASE), step).into_any_element(),
     })
 }
 
@@ -1196,12 +1244,29 @@ impl Focusable for Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames += 1;
+        // A menu that is no longer drawn would still take the keys.
+        if self.menu == Some(Menu::Periods) && self.shows_periods(window) {
+            self.close_menu();
+        }
+        // Kept for the whole frame: lists draw their rows after this returns.
+        if let Some((from, since)) = self.fade {
+            let to = Palette::new(self.palette.dark);
+            let spent = cx.background_executor().now().saturating_duration_since(since);
+            let t = spent.as_secs_f32() * 1000. / motion::SLOW as f32;
+            if t < 1. {
+                self.palette = from.towards(&to, curve(t));
+                let me = cx.entity_id();
+                window.on_next_frame(move |_, cx| cx.notify(me));
+            } else {
+                (self.palette, self.fade) = (to, None);
+            }
+        }
         let p = self.palette;
         let pictures = self.reading.as_ref().and_then(|r| r.page.as_ref());
         let pictures = pictures.map(|page| page.pictures.clone());
         let picture = pictures.and_then(|pictures| self.picture(pictures, window, cx));
-        div()
-            .id("dashboard")
+        self.with_shortcuts(div().id("dashboard"), cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(
@@ -1212,10 +1277,10 @@ impl Render for Dashboard {
             .flex_col()
             .bg(p.bg)
             .text_color(p.ink)
-            .font_family(".SystemUIFont")
+            .font_family(FONT)
             .font_features(tabular())
-            .text_size(px(15.))
-            .line_height(px(22.))
+            .text_size(px(text::BASE))
+            .line_height(px(text::LINE))
             .child(self.header(window, cx))
             .child(
                 div()
@@ -1234,6 +1299,7 @@ impl Render for Dashboard {
             .children(self.connect_card(cx))
             .children(picture)
             .children(self.dragging(cx))
+            .children(self.commands_list(cx))
             .children(self.toast())
     }
 }

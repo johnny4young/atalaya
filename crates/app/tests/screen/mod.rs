@@ -47,6 +47,7 @@ impl Screen {
             platform::current_headless_renderer,
         );
         cx.update(gpui_kit::init);
+        cx.update(|cx| atalaya::load_fonts(cx).expect("the packed fonts load"));
         cx.update(atalaya::menu::init);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -76,18 +77,60 @@ impl Screen {
         self.with(|window, cx| window.render_frame(cx));
     }
 
+    /// The pixels of the window or of one element, where there is something to draw them.
+    pub fn drawn(&mut self, of: Option<&str>) -> Option<Vec<u8>> {
+        if cfg!(target_os = "windows") {
+            return None;
+        }
+        let image = self.cx.capture_screenshot(self.window).expect("off-screen rendering");
+        let Some(label) = of else { return Some(image.into_raw()) };
+        let (part, window) = self
+            .with(|window, _| (window.find_by_label(label).bounds(), window.viewport_size().width));
+        let scale = image.width() as f32 / f32::from(window);
+        let at = |v: Pixels| (f32::from(v) * scale) as u32;
+        let (x, y) = (at(part.origin.x), at(part.origin.y));
+        let (w, h) = (at(part.size.width), at(part.size.height));
+        Some(image::imageops::crop_imm(&image, x, y, w, h).to_image().into_raw())
+    }
+
+    /// Presses a key and draws what it leaves, before anything in the background answers it.
+    pub fn press_at_once(&mut self, key: &str) {
+        self.with(|window, cx| window.press(key, cx));
+        self.with(|window, cx| window.render_frame(cx));
+    }
+
     /// Lets every animation end.
     pub fn settle(&mut self) {
         self.after(1);
         self.after(400);
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        let scale = self.with(|window, _| {
+            window.resize(size(px(width), px(height)));
+            window.scale_factor()
+        });
+        // The test window keeps the size to itself until something else about it is told.
+        self.cx.simulate_window_scale_factor_change(self.window, scale);
+        self.settle();
+    }
+
     pub fn click(&mut self, label: &str) {
+        self.press_on(label);
+        self.after(1);
+    }
+
+    /// Clicks and draws what it leaves, before anything in the background answers it.
+    pub fn click_at_once(&mut self, label: &str) {
+        self.press_on(label);
+        self.with(|window, cx| window.render_frame(cx));
+    }
+
+    fn press_on(&mut self, label: &str) {
         self.with(|window, cx| {
             let id = window.find_by_label(label).path().last().unwrap().clone();
             window.click(id, cx);
         });
-        self.after(1);
     }
 
     /// Two clicks before anything they start can end.

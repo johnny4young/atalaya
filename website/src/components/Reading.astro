@@ -1,0 +1,55 @@
+---
+import Dot from './Dot.astro';
+
+// A pull request open in the panel: its text on the left, the failed check and the diff on the right.
+interface Props { label: string; class?: string }
+const { label, class: extra = '' } = Astro.props;
+const failure = 'shelf::label: expected "Bolts (4 left)"\n   found "Bolts"';
+const diff: Array<[string, string]> = [
+  ['hunk', '@@ -12,7 +12,9 @@ impl Shelf {'],
+  ['', '      pub fn label(&self) -> String {'],
+  ['del', '-         self.name.clone()'],
+  ['add', '+         let left = self.available();'],
+  ['add', '+         format!("{} ({left} left)", self.name)'],
+  ['', '      }'],
+  ['', ' '],
+  ['', '      /// Stock that can still be promised to someone.'],
+  ['', '      pub fn available(&self) -> u32 {'],
+  ['', '          self.counted.saturating_sub(self.reserved)'],
+  ['', '      }'],
+];
+---
+<div class:list={['ui app app--read atl-read', extra]} data-dark role="img" aria-label={label}>
+  <div class="atl__bar" aria-hidden="true">
+    <span class="atl-read__back">‹ PRs</span>
+    <span class="ui-spacer"></span>
+    <span class="atl-read__act">Copy content</span>
+    <span class="atl-read__act">Copy link</span>
+  </div>
+  <div class="app__pane" aria-hidden="true">
+    <div class="ui ui-panel atl atl-read__text">
+      <div class="atl-read__title"><Dot st="bad" /><b>Simplify the summary</b></div>
+      <div class="atl-read__meta"><span>almacen #320</span><span>ejemplo</span><span>opened 2 h ago</span><span>+300 −12</span></div>
+      <div class="atl-read__p">Shelves now say how much is left before you open them. Closes <u>#210</u>, follows <u>#319</u>.</div>
+      <div class="atl-read__note"><b><Dot st="warn" />Important</b><span>Run <code>almacen migrate</code> once before the first start.</span></div>
+      <div class="atl-read__h">What changes</div>
+      <div class="atl-read__grid">
+        <span>Surface</span><span>Before</span><span>After</span>
+        <span>Shelf list</span><span>Name only</span><span>Name, stock and last move</span>
+        <span>Empty shelf</span><span>Blank page</span><span>Says what to do next</span>
+        <span>Search</span><span>420 ms</span><b>38 ms</b>
+      </div>
+      <div class="atl-read__todo"><span data-done>Counts match the ledger</span><span data-done>Works without a network</span><span>Try it with a real scanner</span></div>
+    </div>
+  </div>
+  <div class="app__pane app__pane--side" aria-hidden="true">
+    <div class="ui ui-panel atl atl-read__side">
+      <div class="atl-read__share"><b>Shares files with other PRs</b><span><Dot st="wait" />#322 Document search<em>1 file, merge first</em></span></div>
+      <div class="atl-read__fail"><b><Dot st="bad" />test (macos) failed</b><pre>{failure}</pre></div>
+      <div class="atl-read__h">2 files</div>
+      <div class="atl-read__file"><span>stock.rs <em>src</em></span><span><ins>+2</ins> <del>−1</del></span></div>
+      <pre class="atl-read__diff">{diff.map(([kind, line]) => <span class={kind}>{line}</span>)}</pre>
+      <div class="atl-read__file"><span>ui.rs <em>src</em></span><span><ins>+2</ins> <del>−1</del></span></div>
+    </div>
+  </div>
+</div>

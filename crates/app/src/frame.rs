@@ -2,6 +2,7 @@ use crate::{
     columns::{COUNT, Columns, Room},
     icons::Icon,
     palette::Tone,
+    theme::{icon, text},
 };
 use atalaya_core::{Clock, Column, Delta, Level, Period, Repo, Sort, Space, View};
 use gpui_kit::{FontWeight, SharedString};
@@ -61,7 +62,7 @@ pub struct Status {
 
 impl Status {
     fn new(input: &Input, before: Option<&Status>, reasons: Vec<(String, Tone)>) -> Self {
-        let measure = |text: &str| (input.measure)(text, 14., FontWeight::NORMAL);
+        let measure = |text: &str| (input.measure)(text, text::MD, FontWeight::NORMAL);
         let (mut rest, mut fits, mut width) = (vec![], vec![], 32. + 12.);
         for (n, (text, _)) in reasons.iter().enumerate() {
             width += measure(text) + if n > 0 { SEPARATOR } else { 0. };
@@ -108,6 +109,8 @@ pub struct Row {
     /// Row it slid from, and the refresh that moved it.
     pub from: usize,
     pub moved: u64,
+    /// Chosen but still not read: its zeros say nothing.
+    pub unread: bool,
 }
 
 /// Everything the board shows, worked out once per change instead of once per frame.
@@ -172,16 +175,17 @@ impl Frame {
         let widest = |f: &dyn Fn(&Row) -> f32| rows.iter().map(f).fold(0., f32::max);
         let bold = FontWeight::SEMIBOLD;
         let pill = widest(&|r| {
-            r.cells.iter().map(|c| measure(&c.text.value, 16., bold)).fold(0., f32::max)
+            r.cells.iter().map(|c| measure(&c.text.value, text::LG, bold)).fold(0., f32::max)
         });
-        let small = |text: &str| measure(text, 11., FontWeight::NORMAL);
+        let small = |text: &str| measure(text, text::XS, FontWeight::NORMAL);
         let lang = clock.lang;
         let first = small(lang.now()).max(small(lang.opened_in_period()));
         let pill = (pill + 16.).max(first + 12.);
         // Never narrower than its title, so a first change does not push the columns.
         let changes = |least: f32, text: &dyn Fn(&Cell) -> SharedString| {
             Column::ALL.map(|c| {
-                let cell = |r: &Row| measure(&text(&r.cells[slot(c)]), 13., FontWeight::NORMAL);
+                let cell =
+                    |r: &Row| measure(&text(&r.cells[slot(c)]), text::SM, FontWeight::NORMAL);
                 widest(&cell).max(least) + 4.
             })
         };
@@ -191,11 +195,11 @@ impl Frame {
             closed: changes(closed, &|c| c.closed.value.clone()),
         };
         let widths = with(small(lang.opened_in_period()), small(lang.closed_in_it()));
-        let least = measure("+99", 13., FontWeight::NORMAL);
+        let least = measure("+99", text::SM, FontWeight::NORMAL);
         let tight = with(least, least);
-        let release = widest(&|r| measure(&r.release, 13., FontWeight::NORMAL)) + 4.;
+        let release = widest(&|r| measure(&r.release, text::SM, FontWeight::NORMAL)) + 4.;
         // The sort arrow falls in the margin between two titles; only the last one has none.
-        let head = |text: &str| measure(text, 13., FontWeight::NORMAL) + 12.;
+        let head = |text: &str| measure(text, text::SM, FontWeight::NORMAL) + 12.;
         let chips = widest(&|r| chips_width(r, measure));
         let mut needed = [0.; COUNT];
         needed[0] = widest(&|r| r.name_w).max(110.) + 8.;
@@ -209,8 +213,9 @@ impl Frame {
             };
             needed[i + 2] = (widths.cell(column) + extra).max(head(clock.lang.column(column))) + 8.;
         }
-        needed[COUNT - 1] = widest(&|r| measure(&r.last_commit, 13., FontWeight::NORMAL) + 20.)
-            .max(head(clock.lang.last()) + 26.);
+        needed[COUNT - 1] =
+            widest(&|r| measure(&r.last_commit, text::SM, FontWeight::NORMAL) + 20.)
+                .max(head(clock.lang.last()) + 26.);
         let mut words = [0.; COUNT];
         for (i, column) in Column::ALL.into_iter().enumerate() {
             words[i + 2] = (widths.cell(column) - tight.cell(column)).max(0.);
@@ -252,7 +257,7 @@ pub fn slot(column: Column) -> usize {
 }
 
 fn chips_width(row: &Row, measure: &dyn Fn(&str, f32, FontWeight) -> f32) -> f32 {
-    let one = |c: &Chip| 18. + 3. + measure(&c.count.value, 13., FontWeight::NORMAL) + 6.;
+    let one = |c: &Chip| icon::LG + 3. + measure(&c.count.value, text::SM, FontWeight::NORMAL) + 6.;
     row.chips.iter().map(one).sum()
 }
 
@@ -325,7 +330,7 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
     Row {
         repo: None,
         name: lang.all().into(),
-        name_w: measure(lang.all(), 15., FontWeight::SEMIBOLD) + 20.,
+        name_w: measure(lang.all(), text::BASE, FontWeight::SEMIBOLD) + 20.,
         mark: None,
         status: Status::new(input, before.map(|r| &r.status), reasons),
         cells: cells(input, before, |column| {
@@ -339,6 +344,7 @@ fn totals(input: &Input, before: Option<&Row>) -> Row {
         last_commit: SharedString::default(),
         from: 0,
         moved: 0,
+        unread: false,
     }
 }
 
@@ -369,7 +375,7 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
     Row {
         repo: Some(repo.name.clone().into()),
         name: repo.name.clone().into(),
-        name_w: measure(&repo.name, 15., FontWeight::SEMIBOLD) + 20.,
+        name_w: measure(&repo.name, text::BASE, FontWeight::SEMIBOLD) + 20.,
         mark: Some(Live::new(mark, before.and_then(|r| r.mark.as_ref()), refresh, true)),
         status: Status::new(input, before.map(|r| &r.status), reasons),
         cells: cells(input, before, |column| {
@@ -382,5 +388,6 @@ fn repo_row(input: &Input, repo: &Repo, before: Option<&Row>) -> Row {
         last_commit: repo.last_commit.map(|t| clock.age(t)).unwrap_or_default().into(),
         from: 0,
         moved: 0,
+        unread: repo.unread,
     }
 }

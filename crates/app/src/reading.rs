@@ -1,9 +1,12 @@
 use crate::{
-    dashboard::{Dashboard, Selected, ease},
+    dashboard::{Dashboard, Selected},
     icons::Icon,
+    keys,
     library::{DECODING, Picture, Pictures, decode},
     online::{Access, now},
     palette::{Palette, Tone},
+    theme::{Lift, control, ease, icon, motion, radius, text},
+    ui::{self, On, Pressable},
 };
 use atalaya_core::{
     Ci, Column, Detail, File, Item, Kind, Lang, Line, View, github, happened, issue_in, lifespan,
@@ -16,7 +19,6 @@ use gpui_kit::{
     component::{
         ActiveTheme as _,
         text::{MarkdownExtensions, TextView, TextViewStyle},
-        tooltip::Tooltip,
     },
     prelude::*,
     *,
@@ -335,8 +337,15 @@ impl Dashboard {
         if let Some(page) = self.reading.take().and_then(|r| r.page) {
             page.pictures.release(window, cx);
         }
-        self.focus.focus(window, cx);
+        self.focus_board(window, cx);
         cx.notify();
+    }
+
+    /// Unless the search of an open list has the focus, which keeps what is being typed.
+    fn focus_board(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commands.is_none() && self.picker.is_none() {
+            self.focus.focus(window, cx);
+        }
     }
 
     /// Opens an item from another one, which stays one step back.
@@ -410,7 +419,7 @@ impl Dashboard {
 
     pub(crate) fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.big = !self.big;
-        self.focus.focus(window, cx);
+        self.focus_board(window, cx);
         cx.notify();
     }
 
@@ -489,33 +498,12 @@ impl Dashboard {
         }
     }
 
-    pub(crate) fn button(&self, id: &'static str, label: &str, icon: Icon) -> Stateful<Div> {
-        let p = self.palette;
-        let label = SharedString::from(label.to_string());
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(7.))
-            .h(px(34.))
-            .min_w(px(34.))
-            .rounded(px(9.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.soft))
-            .child(icon.draw(17., p.ink))
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-    }
-
     /// The buttons that end every header of the panel.
     pub(crate) fn expand_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.clock.lang;
         let (label, icon) =
             if self.big { (lang.shrink(), Icon::Shrink) } else { (lang.expand(), Icon::Expand) };
-        self.button("expand", label, icon)
+        ui::icon_button(self.palette, "expand", label, icon, On::Card, true, Some(keys::EXPAND))
             .on_click(cx.listener(|this, _, window, cx| this.expand(window, cx)))
             .test_support()
     }
@@ -537,16 +525,20 @@ impl Dashboard {
             }
             None => list.to_string(),
         };
-        let step = |id, label, icon, by: isize| {
+        let step = |id: &'static str, label: &'static str, icon: Icon, by: isize| {
             let on = self.neighbour(by).is_some();
-            let button = self.button(id, label, icon).when(!on, |d| d.opacity(0.3));
-            button.when(on, |d| {
+            let keys = if by < 0 { "k" } else { "j" };
+            ui::icon_button(p, id, label, icon, On::Card, on, Some(keys)).when(on, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)))
             })
         };
-        let wide = |id, label: &str, icon| {
-            let button = self.button(id, label, icon).px(px(10.)).text_size(px(14.));
-            button.child(label.to_string())
+        let wide = |id: &'static str, label: &str, icon: Icon, keys: &'static str| {
+            ui::button(p, id, label.to_string(), On::Card)
+                .px(px(control::PAD))
+                .text_size(px(text::MD))
+                .child(icon.draw(icon::MD, p.ink))
+                .child(label.to_string())
+                .tooltip(ui::tip_keys(p, "", keys))
         };
         let header = div()
             .flex_none()
@@ -558,7 +550,7 @@ impl Dashboard {
             .border_b_1()
             .border_color(p.line)
             .child(
-                wide("back", &back, Icon::Back)
+                wide("back", &back, Icon::Back, "escape")
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
                     .test_support(),
             )
@@ -566,12 +558,12 @@ impl Dashboard {
             .child(step("next", lang.next(), Icon::Open, 1).test_support())
             .child(div().flex_1())
             .child(
-                wide("copy-content", lang.copy_content(), Icon::Copy)
+                wide("copy-content", lang.copy_content(), Icon::Copy, "c")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_content(cx)))
                     .test_support(),
             )
             .child(
-                wide("copy-link", lang.copy_link(), Icon::Link)
+                wide("copy-link", lang.copy_link(), Icon::Link, "l")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_link(cx)))
                     .test_support(),
             )
@@ -609,7 +601,7 @@ impl Dashboard {
             );
         let body = div().relative().flex_1().min_h_0().child(body).with_animation(
             shown,
-            ease(180),
+            ease(motion::BASE),
             move |d, t| d.left(px(x * (1. - t))).top(px(y * (1. - t))).opacity(t),
         );
         Some(div().size_full().flex().flex_col().child(header).child(body).into_any_element())
@@ -633,22 +625,15 @@ impl Dashboard {
         if let Some(d) = detail.filter(|d| d.added + d.removed > 0) {
             facts.push(format!("+{} −{}", d.added, d.removed));
         }
-        let label = |text: &String| {
-            div()
-                .px(px(8.))
-                .rounded(px(9.))
-                .bg(p.soft)
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .child(text.clone())
-        };
+        let label = |text: &String| ui::badge(p, text.clone(), None);
+        let copy = |n: usize| format!("{} {}", lang.copy(), n + 1);
         let title = div()
             .flex()
             .gap(px(12.))
-            .text_size(px(23.))
-            .line_height(px(30.))
+            .text_size(px(text::XL))
+            .line_height(px(text::LINE_XL))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_none().pt(px(6.)).child(icon.draw(18., p.tone(tone))))
+            .child(div().flex_none().pt(px(5.)).child(icon.draw(icon::LG, p.tone(tone))))
             .child(div().min_w_0().child(item.title.clone()));
         let meta = div()
             .flex()
@@ -658,13 +643,29 @@ impl Dashboard {
             .gap_y(px(6.))
             .mt(px(8.))
             .mb(px(16.))
-            .text_size(px(13.))
+            .text_size(px(text::SM))
             .text_color(p.mid)
             .children(facts)
             .children(item.labels.iter().map(label));
         let article =
             div().flex_1().min_w_0().max_w(px(TEXT_W)).overflow_hidden().child(title).child(meta);
-        let Some(page) = &reading.page else { return article };
+        let Some(page) = &reading.page else {
+            // Lines where the text will be, while it is read.
+            let lines = [0.94, 1., 0.88, 0.97, 0.6].into_iter().enumerate();
+            let lines = lines.map(|(n, wide)| ui::skeleton(p, ("awaited", n), relative(wide)));
+            return article.child(
+                div()
+                    .id("text-awaited")
+                    .role(Role::Status)
+                    .aria_label(lang.loading())
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .pt(px(6.))
+                    .children(lines)
+                    .test_support(),
+            );
+        };
         let empty = page.body.is_empty() && matches!(item.kind, Kind::Pr | Kind::Issue);
         article
             .when(empty, |d| d.child(div().text_color(p.mid).child(lang.no_description())))
@@ -682,7 +683,7 @@ impl Dashboard {
                             .items_center()
                             .gap(px(12.))
                             .mb(px(8.))
-                            .text_size(px(13.))
+                            .text_size(px(text::SM))
                             .text_color(p.mid)
                             .child(
                                 div()
@@ -695,19 +696,10 @@ impl Dashboard {
                                 div().flex_1().min_w_0().truncate().children(comment.path.clone()),
                             )
                             .child(
-                                div()
-                                    .id(("copy-comment", n))
-                                    .role(Role::Button)
-                                    .aria_label(format!("{} {}", lang.copy(), n + 1))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .h(px(28.))
+                                ui::button(p, ("copy-comment", n), copy(n), On::Card)
+                                    .h(px(control::SM))
                                     .px(px(8.))
-                                    .rounded(px(8.))
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(p.soft))
-                                    .child(Icon::Copy.draw(15., p.mid))
+                                    .child(Icon::Copy.draw(icon::SM, p.mid))
                                     .child(lang.copy())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let page =
@@ -749,7 +741,7 @@ impl Dashboard {
                             StyleRefinement::default()
                                 .border_0()
                                 .bg(p.soft)
-                                .rounded(px(10.))
+                                .rounded(px(radius::MD))
                                 .px(px(14.))
                                 .py(px(8.))
                                 .text_color(p.ink),
@@ -761,8 +753,8 @@ impl Dashboard {
                         .on_link_click(move |url, _, window, cx| {
                             view.update(cx, |this, cx| this.follow(url, window, cx)).ok();
                         })
-                        .text_size(px(15.))
-                        .line_height(px(24.))
+                        .text_size(px(text::BASE))
+                        .line_height(px(text::LINE_READING))
                         .into_any_element()
                 }
                 Piece::Fold { title, open, inner } => {
@@ -770,7 +762,7 @@ impl Dashboard {
                     let content = open.then(|| self.text(id.to_string(), inner, reading, page, cx));
                     div()
                         .my(px(8.))
-                        .rounded(px(10.))
+                        .rounded(px(radius::MD))
                         .border_1()
                         .border_color(p.line)
                         .child(self.fold(id, title.clone(), open, cx))
@@ -799,11 +791,9 @@ impl Dashboard {
             .items_center()
             .gap(px(8.))
             .min_h(px(36.))
-            .px(px(10.))
-            .rounded(px(9.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.soft))
-            .child(if open { Icon::Open } else { Icon::Closed }.draw(16., p.mid))
+            .px(px(control::PAD))
+            .pressable(p, On::Card)
+            .child(if open { Icon::Open } else { Icon::Closed }.draw(icon::MD, p.mid))
             .child(div().flex_1().min_w_0().font_weight(FontWeight::MEDIUM).child(title))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(reading) = &mut this.reading else { return };
@@ -816,7 +806,7 @@ impl Dashboard {
     }
 
     fn card(&self) -> Div {
-        div().rounded(px(12.)).bg(self.palette.soft).p(px(14.)).text_size(px(14.))
+        div().rounded(px(radius::LG)).bg(self.palette.soft).p(px(14.)).text_size(px(text::MD))
     }
 
     /// Another item, opened with one click.
@@ -837,12 +827,10 @@ impl Dashboard {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
+            .h(px(control::SM))
             .px(px(6.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.line))
-            .child(icon.draw(17., p.tone(tone)))
+            .pressable(p, On::Soft)
+            .child(icon.draw(icon::MD, p.tone(tone)))
             .child(div().flex_1().min_w_0().truncate().child(text))
             .on_click(cx.listener(move |this, _, window, cx| this.visit(at, window, cx)))
     }
@@ -875,11 +863,13 @@ impl Dashboard {
                     .aria_label(lang.picture(n + 1))
                     .h(px(150.))
                     .p(px(8.))
-                    .rounded(px(10.))
+                    .rounded(px(radius::MD))
                     .bg(p.soft)
                     .border_1()
                     .border_color(p.line)
                     .cursor_pointer()
+                    .hover(|d| d.border_color(p.mid))
+                    .active(|d| d.bg(p.line))
                     .children(image.map(whole))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open_picture(&url, window, cx)),
@@ -925,7 +915,7 @@ impl Dashboard {
                     .flex()
                     .gap(px(8.))
                     .mt(px(4.))
-                    .child(div().pt(px(3.)).child(Icon::Unchecked.draw(15., p.mid)))
+                    .child(div().pt(px(3.)).child(Icon::Unchecked.draw(icon::SM, p.mid)))
                     .child(div().flex_1().min_w_0().child(text.replace(['`', '*'], "")))
             });
             let card = self.card().child(heading(lang.left_unchecked().into())).children(boxes);
@@ -942,7 +932,7 @@ impl Dashboard {
                     .overflow_scroll()
                     .whitespace_nowrap()
                     .font_family(mono.clone())
-                    .text_size(px(12.))
+                    .text_size(px(text::SM))
                     .line_height(px(18.))
                     .child(div().flex().flex_col().children(
                         note.trim_end().lines().map(|l| div().min_h(px(18.)).child(l.to_string())),
@@ -987,18 +977,16 @@ impl Dashboard {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(30.))
+            .h(px(control::SM))
             .px(px(6.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .text_size(px(13.))
-            .hover(|d| d.bg(p.soft))
-            .child(if open { Icon::Open } else { Icon::Closed }.draw(15., p.mid))
+            .text_size(px(text::SM))
+            .pressable(p, On::Card)
+            .child(if open { Icon::Open } else { Icon::Closed }.draw(icon::MD, p.mid))
             .child(div().flex_none().max_w(px(300.)).truncate().child(name.to_string()))
             .child(div().flex_1().min_w_0().truncate().text_color(p.mid).child(folder.to_string()))
             .child(div().flex_none().text_color(p.ok).child(format!("+{}", file.added)))
             .child(div().flex_none().text_color(p.bad).child(format!("−{}", file.removed)))
-            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+            .tooltip(ui::tip(p, path))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(reading) = &mut this.reading else { return };
                 if !reading.flipped.remove(&id) {
@@ -1012,7 +1000,7 @@ impl Dashboard {
     fn patch(&self, n: usize, lines: &Rc<Vec<SharedString>>, cx: &App) -> AnyElement {
         let p = self.palette;
         if lines.is_empty() {
-            let none = div().px(px(30.)).py(px(6.)).text_size(px(13.)).text_color(p.mid);
+            let none = div().px(px(30.)).py(px(6.)).text_size(px(text::SM)).text_color(p.mid);
             return none.child(self.clock.lang.no_diff()).into_any_element();
         }
         let height = lines.len().min(DIFF_LINES) as f32 * DIFF_LINE;
@@ -1038,12 +1026,12 @@ impl Dashboard {
         });
         div()
             .my(px(4.))
-            .rounded(px(10.))
+            .rounded(px(radius::MD))
             .border_1()
             .border_color(p.line)
             .overflow_hidden()
             .font_family(cx.theme().mono_font_family.clone())
-            .text_size(px(12.))
+            .text_size(px(text::SM))
             .line_height(px(DIFF_LINE))
             .child(
                 list.with_width_from_item(widest)
@@ -1057,28 +1045,21 @@ impl Dashboard {
     pub(crate) fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let view = self.selected.view;
-        div().id("strip").flex_none().flex().gap(px(4.)).overflow_x_scroll().children(
-            self.frame.rows.iter().enumerate().map(|(i, row)| {
+        let chosen = self.frame.row_of(self.selected.repo.as_deref());
+        // The row is inside what scrolls, so its box scrolls with the names.
+        let names = self
+            .strip
+            .row(p, On::Ground, chosen, self.frames)
+            .flex_none()
+            .gap(px(4.))
+            .children(self.frame.rows.iter().enumerate().map(|(i, row)| {
                 let to = Selected { repo: row.repo.clone(), view };
                 let on = self.selected == to;
-                let mark = row.mark.as_ref().map(|m| m.value.0.draw(17., p.tone(m.value.1)));
-                div()
-                    .id(("strip", i))
+                let mark = row.mark.as_ref().map(|m| m.value.0.draw(icon::MD, p.tone(m.value.1)));
+                ui::segment(p, ("strip", i), row.name.clone(), on, On::Ground, self.strip.holds(i))
                     .role(Role::Button)
-                    .aria_label(row.name.clone())
-                    .aria_selected(on)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .h(px(34.))
-                    .px(px(11.))
-                    .rounded(px(9.))
-                    .cursor_pointer()
-                    .map(|d| match on {
-                        true => d.bg(p.card).font_weight(FontWeight::SEMIBOLD),
-                        false => d.hover(|d| d.bg(p.card)),
-                    })
+                    // Names stay in ink: here the icon says the state.
+                    .text_color(p.ink)
                     .children(mark)
                     .child(row.name.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1086,8 +1067,8 @@ impl Dashboard {
                         this.select(to.clone(), window, cx)
                     }))
                     .test_support()
-            }),
-        )
+            }));
+        div().id("strip").flex_none().flex().overflow_x_scroll().child(names)
     }
 
     pub(crate) fn toast(&self) -> Option<AnyElement> {
@@ -1099,12 +1080,14 @@ impl Dashboard {
             .aria_label(*said)
             .px(px(16.))
             .py(px(9.))
-            .rounded(px(12.))
+            .rounded(px(radius::LG))
             .bg(p.ink)
             .text_color(p.card)
+            .shadow(p.shadow(Lift::Overlay))
             .child(*said)
             .test_support();
         let place = div().absolute().bottom(px(28.)).left_0().right_0().flex().justify_center();
+        let pill = ui::arrive(pill, SharedString::from(format!("toast/{said}")), (0., 8.));
         Some(deferred(place.child(pill)).with_priority(3).into_any_element())
     }
 }
@@ -1128,19 +1111,22 @@ fn whole(image: Arc<RenderImage>) -> impl IntoElement {
 }
 
 fn text_style(p: Palette, scrolls: bool) -> TextViewStyle {
-    let mut table = StyleRefinement::default().border_color(p.line).rounded(px(10.));
+    let mut table = StyleRefinement::default().border_color(p.line).rounded(px(radius::MD));
     if scrolls {
         table.overflow.x = Some(Overflow::Scroll);
     }
     TextViewStyle::default()
         .heading_font_size(|level, _| match level {
-            1 => px(21.),
-            2 => px(18.),
-            3 => px(16.),
-            _ => px(15.),
+            1 => px(text::HEAD),
+            2 => px(text::LG),
+            _ => px(text::BASE),
         })
         .code_block(
-            StyleRefinement::default().bg(p.soft).rounded(px(10.)).p(px(12.)).text_size(px(13.)),
+            StyleRefinement::default()
+                .bg(p.soft)
+                .rounded(px(radius::MD))
+                .p(px(12.))
+                .text_size(px(text::SM)),
         )
         .table(table)
         .table_head(StyleRefinement::default().bg(p.soft).text_color(p.ink))
@@ -1162,7 +1148,7 @@ fn alerts(p: Palette, lang: Lang) -> MarkdownExtensions {
             div()
                 .flex()
                 .flex_col()
-                .rounded(px(10.))
+                .rounded(px(radius::MD))
                 .bg(color.opacity(0.07))
                 .px(px(14.))
                 .py(px(10.))
@@ -1174,7 +1160,7 @@ fn alerts(p: Palette, lang: Lang) -> MarkdownExtensions {
                         .mb(px(4.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
-                        .child(icon.draw(17., color))
+                        .child(icon.draw(icon::MD, color))
                         .child(title),
                 )
         })

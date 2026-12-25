@@ -1,10 +1,12 @@
 mod columns;
+mod commands;
 mod connect;
 mod dashboard;
 mod demo;
 mod frame;
 mod help;
 mod icons;
+pub mod keys;
 mod library;
 pub mod menu;
 mod online;
@@ -13,9 +15,12 @@ mod panel;
 mod picker;
 mod reading;
 mod stall;
+mod theme;
+mod ui;
 pub mod updates;
 mod zoom;
 
 pub use dashboard::Dashboard;
 pub use icons::Assets;
 pub use library::Library;
+pub use theme::load_fonts;

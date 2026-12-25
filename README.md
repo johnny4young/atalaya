@@ -63,7 +63,7 @@ On macOS, and on Windows with the installer, Atalaya finds new versions, checks 
 
 You also need [GitHub CLI](https://cli.github.com) 2.48 or later. The one Debian and Ubuntu ship is older, so install it from its own page. If it is missing, is too old or has no session, the window guides you.
 
-While the packages are not signed, the system asks before opening them the first time. On macOS, open *System Settings > Privacy & Security* and choose *Open Anyway*. On Windows, choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
+The macOS package is notarized. The Windows ones are not signed yet, so Windows asks before opening them the first time: choose *More info* and then *Run anyway*. `SHA256SUMS` lets you check what you downloaded.
 
 To try it with an invented board, without a connection or an account:
 
