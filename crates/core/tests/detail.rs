@@ -35,4 +35,5 @@ fn a_fix_names_the_whole_package() {
         serde_json::from_value(json!({"name": "me", "owner": "me", "repos": [repo]})).unwrap();
     assert_eq!(space.solved("yaml", None), Some((0, 0)));
     assert_eq!(space.solved("yaml", Some((0, 0))), None);
+    assert_eq!(space.solved("", None), None);
 }

@@ -9,7 +9,7 @@ mod model;
 mod status;
 mod time;
 
-pub use detail::{Comment, Detail, Failure, File, happened, issue_in, lifespan};
+pub use detail::{Comment, Detail, Failure, File, happened, issue_in, lifespan, unchecked_in};
 pub use lang::Lang;
 pub use lines::{Line, lines, list_markdown};
 pub use model::*;

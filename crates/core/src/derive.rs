@@ -64,14 +64,16 @@ impl Repo {
 
     fn batches_of_issues(&self) -> Vec<Batch> {
         let mut issues: Vec<&Item> = self.items.iter().filter(|i| i.is_open(Kind::Issue)).collect();
-        issues.sort_by_key(|i| i.opened);
-        issues
-            .chunk_by(|a, b| b.opened - a.opened <= BATCH_GAP && a.by == b.by)
+        issues.sort_by(|a, b| a.by.cmp(&b.by).then_with(|| a.opened.cmp(&b.opened)));
+        let mut batches: Vec<Batch> = issues
+            .chunk_by(|a, b| a.by == b.by && b.opened - a.opened <= BATCH_GAP)
             .filter(|batch| batch.len() >= BATCH_MIN)
             .map(|batch| Batch {
                 at: batch[0].opened,
                 ids: batch.iter().map(|i| i.id.clone()).collect(),
             })
-            .collect()
+            .collect();
+        batches.sort_by_key(|b| b.at);
+        batches
     }
 }

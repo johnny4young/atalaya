@@ -260,10 +260,16 @@ impl Snapshot {
         if self.spaces.len() < 2 {
             return;
         }
-        let own = || self.spaces.iter().flat_map(|s| s.own().iter().map(move |r| (s, r)));
-        let mut repos: Vec<Repo> = own()
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for space in &self.spaces {
+            for repo in space.own() {
+                *counts.entry(repo.name.as_str()).or_default() += 1;
+            }
+        }
+        let own = self.spaces.iter().flat_map(|s| s.own().iter().map(move |r| (s, r)));
+        let mut repos: Vec<Repo> = own
             .map(|(space, repo)| {
-                let twice = own().filter(|(_, r)| r.name == repo.name).count() > 1;
+                let twice = counts[repo.name.as_str()] > 1;
                 let name = match twice {
                     true => format!("{}/{}", space.owner, repo.name),
                     false => repo.name.clone(),

@@ -203,15 +203,22 @@ impl<'a> Builder<'a> {
     fn security(&mut self, repos: &[usize]) {
         let (space, lang) = (self.space, self.clock.lang);
         // One line per vulnerable package, not one per advisory.
-        let mut packages: BTreeMap<(Severity, &str, &str), Vec<&crate::Alert>> = BTreeMap::new();
+        let mut grouped: BTreeMap<(&str, &str), (Severity, Vec<&crate::Alert>)> = BTreeMap::new();
         for repo in repos.iter().map(|&r| &space.repos[r]) {
             for alert in &repo.alerts {
-                let worst = repo.alerts.iter().filter(|a| a.package == alert.package);
-                let worst = worst.map(|a| a.severity).min().expect("at least this one");
-                packages.entry((worst, &repo.name, &alert.package)).or_default().push(alert);
+                let entry = grouped
+                    .entry((&repo.name, &alert.package))
+                    .or_insert_with(|| (alert.severity, vec![]));
+                entry.0 = entry.0.min(alert.severity);
+                entry.1.push(alert);
             }
         }
-        let total = packages.values().map(Vec::len).sum();
+        let mut packages: Vec<_> = grouped
+            .into_iter()
+            .map(|((repo, package), (severity, alerts))| ((severity, repo, package), alerts))
+            .collect();
+        packages.sort_by_key(|(key, _)| *key);
+        let total = packages.iter().map(|(_, alerts)| alerts.len()).sum();
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
