@@ -8,7 +8,7 @@ use crate::{
     ui,
     updates::{CheckForUpdates, can_check},
 };
-use atalaya_core::{Column, Since, View};
+use atalaya_core::{Since, View};
 use gpui_kit::{
     base::TestSupportExt as _,
     component::input::{Input, InputEvent, InputState},
@@ -56,7 +56,7 @@ enum Run {
     View(View),
 }
 
-/// Without accents or capitals, so "accion" finds "Acción".
+/// Without accents or capitals, so "accion" finds "Acción" and "pestana" finds "Pestaña".
 fn plain(text: &str) -> String {
     let plain = |c: char| match c {
         'á' => 'a',
@@ -64,6 +64,7 @@ fn plain(text: &str) -> String {
         'í' => 'i',
         'ó' => 'o',
         'ú' | 'ü' => 'u',
+        'ñ' => 'n',
         c => c,
     };
     text.to_lowercase().chars().map(plain).collect()
@@ -102,10 +103,7 @@ impl Dashboard {
             let on = row.repo == self.selected.repo;
             add(lang.project(), row.name.clone(), None, on, Run::Repo(row.repo.clone()));
         }
-        let mut tabs = vec![(View::Status, lang.status())];
-        tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
-        tabs.extend([(View::Shared, lang.shared()), (View::History, lang.history())]);
-        for (view, name) in tabs {
+        for (view, name) in crate::panel::tabs(lang) {
             add(lang.tab(), name.into(), None, view == self.selected.view, Run::View(view));
         }
         all
@@ -357,5 +355,17 @@ impl Dashboard {
                 this.run_chosen(window, cx)
             }));
         Some(row.test_support().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn spanish_diacritics_and_enie_fold_for_search() {
+        assert_eq!(plain("Acción"), "accion");
+        assert_eq!(plain("Pestaña"), "pestana");
+        assert_eq!(plain("Última visita"), "ultima visita");
     }
 }

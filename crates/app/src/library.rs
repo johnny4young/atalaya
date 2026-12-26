@@ -14,6 +14,13 @@ pub struct Library {
     folder: Arc<Path>,
 }
 
+/// Ensures a path segment from untrusted board data cannot escape its parent folder.
+fn safe_part(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
+        && !name.contains(['/', '\\'])
+}
+
 impl Library {
     pub fn beside(board: &Path) -> Self {
         Self { folder: board.parent().unwrap_or(Path::new("")).into() }
@@ -21,6 +28,9 @@ impl Library {
 
     /// Reads one item: from its own file, or from the one a board brings for a whole repo.
     pub fn read(&self, owner: &str, repo: &str, item: &Item) -> anyhow::Result<Option<Detail>> {
+        if !safe_part(owner) || !safe_part(repo) {
+            return Ok(None);
+        }
         let folder = self.folder.join("details").join(owner);
         let own = folder.join(repo).join(format!("{}.json", item.file()));
         if let Ok(text) = std::fs::read(own) {
@@ -35,8 +45,8 @@ impl Library {
         Ok(all.get(item.key().as_str()).map(|raw| serde_json::from_str(raw.get())).transpose()?)
     }
 
-    fn picture(&self, file: &str) -> PathBuf {
-        self.folder.join("images").join(file)
+    fn picture(&self, file: &str) -> Option<PathBuf> {
+        safe_part(file).then(|| self.folder.join("images").join(file))
     }
 }
 
@@ -97,7 +107,8 @@ pub static DECODING: Semaphore = Semaphore::new(3);
 
 /// Decodes a stored picture, reduced to reading size unless `full`.
 pub fn decode(library: &Library, file: &str, full: bool) -> anyhow::Result<Picture> {
-    let open = || image::ImageReader::open(library.picture(file))?.with_guessed_format();
+    let path = library.picture(file).ok_or_else(|| anyhow::anyhow!("invalid picture path"))?;
+    let open = || image::ImageReader::open(&path)?.with_guessed_format();
     // A small file can claim to be a huge picture, and in memory every pixel takes four bytes.
     let (width, height) = open()?.into_dimensions()?;
     let memory = u64::from(width) * u64::from(height) * 4;
@@ -146,6 +157,22 @@ mod tests {
         assert!(decode(&library, "huge", false).is_err());
         assert!(decode(&library, "huge", true).is_err());
         assert!(decode(&library, "long", false).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn path_traversal_in_details_and_pictures_is_rejected() {
+        let folder = std::env::temp_dir().join(format!("atalaya-path-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("images")).unwrap();
+        std::fs::write(folder.join("secret.json"), r#"{"body":"secret"}"#).unwrap();
+        let library = Library { folder: folder.as_path().into() };
+        let item: atalaya_core::Item =
+            serde_json::from_str(r#"{"kind":"pr","id":"1","title":"t","opened":1,"touched":1}"#)
+                .unwrap();
+        assert_eq!(library.read("..", "secret", &item).unwrap(), None);
+        assert_eq!(library.read("me", "../secret", &item).unwrap(), None);
+        assert!(decode(&library, "../secret.json", false).is_err());
+        assert!(decode(&library, "/etc/passwd", false).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

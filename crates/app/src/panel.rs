@@ -6,11 +6,21 @@ use crate::{
     theme::{control, ease, icon, motion, text},
     ui::{self, On, Pressable},
 };
-use atalaya_core::{Column, Item, Kind, Line, View};
+use atalaya_core::{Column, Item, Kind, Lang, Line, View};
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::ops::Range;
 
 const LINE_H: f32 = control::ROW;
+
+/// Panel tabs in the order shown below the board and in the command palette.
+pub(crate) fn tabs(lang: Lang) -> Vec<(View, &'static str)> {
+    let mut all = Vec::with_capacity(Column::COUNT + 3);
+    all.push((View::Status, lang.status()));
+    all.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
+    all.push((View::Shared, lang.shared()));
+    all.push((View::History, lang.history()));
+    all
+}
 
 impl Dashboard {
     fn tab_count(&self, row: &Row, view: View) -> Option<SharedString> {
@@ -31,10 +41,7 @@ impl Dashboard {
         let lang = self.clock.lang;
         let home = self.selected == Selected::home();
         let title = self.selected.repo.clone().unwrap_or_else(|| lang.all().into());
-        let mut tabs = vec![(View::Status, lang.status())];
-        tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
-        tabs.push((View::Shared, lang.shared()));
-        tabs.push((View::History, lang.history()));
+        let tabs = tabs(lang);
         let chosen = tabs.iter().position(|(view, _)| *view == self.selected.view);
         let list = uniform_list(
             "lines",

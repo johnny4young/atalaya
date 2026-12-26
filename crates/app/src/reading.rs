@@ -426,8 +426,8 @@ impl Dashboard {
     pub(crate) fn reading_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reading) = &self.reading else { return };
         let page = f32::from(reading.scroll.bounds().size.height) * 0.9;
+        let most = -reading.scroll.max_offset().y;
         let scroll = |by: f32| {
-            let most = -reading.scroll.max_offset().y;
             let y = (reading.scroll.offset().y - px(by)).clamp(most, px(0.));
             reading.scroll.set_offset(point(px(0.), y));
         };
@@ -441,8 +441,8 @@ impl Dashboard {
             "up" => scroll(-60.),
             "space" | "pagedown" => scroll(page),
             "pageup" => scroll(-page),
-            "home" => scroll(f32::MIN),
-            "end" => scroll(f32::MAX),
+            "home" => reading.scroll.set_offset(point(px(0.), px(0.))),
+            "end" => reading.scroll.set_offset(point(px(0.), most)),
             _ => return,
         }
         cx.notify();
