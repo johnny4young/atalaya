@@ -130,6 +130,43 @@ fn a_name_never_leads_out_of_the_folder() {
     let store = home.store("me").unwrap();
     assert!(store.save_detail("..", "app", &item(), &text(&[])).is_err());
     assert!(store.save_detail("me", "../../x", &item(), &text(&[])).is_err());
+    folder.put("accounts/me/board.json", "{}");
+    assert!(!store.has_picture("../board.json"));
+    assert!(!store.has_picture("/etc/passwd"));
+    assert!(!store.has_picture("a/b"));
+}
+
+#[test]
+fn adopting_and_cleaning_ignore_the_gathered_all_space() {
+    let folder = Folder::new("gathered");
+    let home = folder.home();
+    let mut snap = Snapshot {
+        now: 100,
+        last_visit: 50,
+        spaces: vec![
+            Space { name: "Personal".into(), owner: "me".into(), repos: vec![Repo::empty("app")] },
+            Space { name: "team".into(), owner: "team".into(), repos: vec![Repo::empty("app")] },
+        ],
+    };
+    snap.gather();
+    assert!(snap.spaces[0].is_all());
+    let source = folder.0.join("incoming/board.json");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, serde_json::to_vec(&snap).unwrap()).unwrap();
+
+    home.adopt(&source).unwrap();
+    assert_eq!(home.settings().account, "me");
+    let store = home.store("me").unwrap();
+    assert_eq!(
+        store.own().picks,
+        vec![
+            Pick { owner: "me".into(), repos: vec!["app".into()] },
+            Pick { owner: "team".into(), repos: vec!["app".into()] },
+        ]
+    );
+    store.save_detail("team", "app", &item(), &text(&[])).unwrap();
+    store.clean(&snap).unwrap();
+    assert!(folder.has("accounts/me/details/team/app/pr-7.json"));
 }
 
 #[test]
