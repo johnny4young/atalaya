@@ -1,6 +1,6 @@
-use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
+use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
-    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
+    Alert, Ci, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,14 +69,15 @@ impl Saved {
     pub(crate) fn adopted(board: Snapshot) -> Self {
         let mut saved = Self::new(board.now);
         let until = iso(board.now);
-        for space in &board.spaces {
+        for space in board.spaces.iter().filter(|s| !s.is_all()) {
             for repo in space.own() {
                 let mark = Mark { prs: until.clone(), issues: until.clone(), ..Mark::default() };
-                saved.marks.insert(format!("{}/{}", space.owner, repo.name), mark);
+                saved.marks.insert(format!("{}/{}", space.owner, repo.plain_name()), mark);
             }
         }
         // The first space is always the user's own.
-        saved.me = board.spaces.first().map(|s| s.owner.clone()).unwrap_or_default();
+        saved.me =
+            board.spaces.iter().find(|s| !s.is_all()).map(|s| s.owner.clone()).unwrap_or_default();
         saved.board = board;
         saved
     }
@@ -175,7 +176,9 @@ pub fn refresh(
         let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
         let most = open.clamp(*CHECKED.start(), *CHECKED.end());
         query += &format!(
-            " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
+            " r{n}:repository(owner:{},name:{}){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}",
+            quote(&owner),
+            quote(&repo),
         );
     }
     query += "}";
@@ -347,11 +350,11 @@ impl Reader<'_> {
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
         let mut after = String::new();
+        let (owner_q, repo_q) = (quote(self.owner), quote(repo));
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
-                "{{repository(owner:\"{}\",name:\"{repo}\"){{{list}{{{fields}}}{}}}}}",
-                self.owner,
+                "{{repository(owner:{owner_q},name:{repo_q}){{{list}{{{fields}}}{}}}}}",
                 "}".repeat(list.matches('{').count() - list.matches('}').count()),
             );
             let answer = self.source.graphql(&query)?;
@@ -364,7 +367,7 @@ impl Reader<'_> {
             if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
-            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
+            after = format!(",after:{}", quote(text(page, "/pageInfo/endCursor")));
         }
     }
 
@@ -492,13 +495,12 @@ impl Reader<'_> {
 
     fn ahead(&self, repo: &Repo, branch: &str) -> Result<usize, Fault> {
         let Some(tag) = &repo.release else { return Ok(0) };
-        let quoted = |text: String| Value::String(text).to_string();
         let query = format!(
-            "{{repository(owner:\"{}\",name:\"{}\"){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
-            self.owner,
-            repo.name,
-            quoted(format!("refs/tags/{tag}")),
-            quoted(branch.into()),
+            "{{repository(owner:{},name:{}){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
+            quote(self.owner),
+            quote(&repo.name),
+            quote(&format!("refs/tags/{tag}")),
+            quote(branch),
         );
         let answer = self.source.graphql(&query)?;
         Ok(number(part(&answer, "repository")?, "/ref/compare/aheadBy"))
@@ -581,7 +583,8 @@ fn elsewhere(
     );
     let search = |name: &str, only: &str| {
         format!(
-            "{name}:search(type:ISSUE,first:100,query:\"{asked} {only}\"){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}"
+            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}",
+            quote(&format!("{asked} {only}")),
         )
     };
     let recent = search("recent", &format!("is:closed closed:>={}", iso(since)));
@@ -669,10 +672,18 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     if closed.is_none() {
         item.files = nodes(node, "/files/nodes").map(|f| text(f, "/path").into()).collect();
     }
-    item.images = github::images(&github::blocks(body, "", true)).len();
+    if body.contains("![") || body.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
+        item.images = github::images(&github::blocks(body, "", true)).len();
+    }
     if kind == Kind::Pr {
-        let detail = Detail { body: body.into(), ..Detail::default() };
-        item.unchecked = detail.unchecked().len();
+        item.unchecked = body
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim_start();
+                l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] "))
+            })
+            .filter(|b| !b.trim().is_empty())
+            .count();
     }
     item
 }

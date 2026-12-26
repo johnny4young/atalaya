@@ -6,7 +6,10 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
 };
 
 /// The repos of one owner that are on the board.
@@ -42,9 +45,9 @@ pub struct Own {
 impl Own {
     /// What a board says about how it was set up.
     fn of(board: &Snapshot) -> Self {
-        let picks = board.spaces.iter().map(|s| Pick {
+        let picks = board.spaces.iter().filter(|s| !s.is_all()).map(|s| Pick {
             owner: s.owner.clone(),
-            repos: s.own().iter().map(|r| r.name.clone()).collect(),
+            repos: s.own().iter().map(|r| r.plain_name().to_string()).collect(),
         });
         Self { picks: picks.collect(), repos_seen: board.now, ..Self::default() }
     }
@@ -122,10 +125,23 @@ fn tighten(path: &Path) -> io::Result<()> {
 
 /// Through a second file, so closing the app halfway never leaves half of one.
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    private_folder(path.parent().unwrap())?;
-    let half = path.with_extension("part");
-    private_file().write(true).truncate(true).open(&half)?.write_all(bytes)?;
-    fs::rename(half, path)
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap();
+    private_folder(parent)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let seq = NEXT.fetch_add(1, Relaxed);
+    let half = parent.join(format!(".{name}.{}.{seq}.part", std::process::id()));
+    let wrote =
+        private_file().write(true).truncate(true).open(&half).and_then(|mut f| f.write_all(bytes));
+    if let Err(error) = wrote {
+        fs::remove_file(&half).ok();
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&half, path) {
+        fs::remove_file(&half).ok();
+        return Err(error);
+    }
+    Ok(())
 }
 
 impl Home {
@@ -347,6 +363,9 @@ impl Store {
 
     /// Whether a picture is already there for a text that is about to be saved.
     pub fn has_picture(&self, file: &str) -> bool {
+        if !is_name(file) {
+            return false;
+        }
         let mut guard = self.guard.lock().unwrap();
         let has = self.folder.join("images").join(file).is_file();
         if has {
@@ -434,10 +453,11 @@ fn is_name(name: &str) -> bool {
 /// Every repo with something on a board, also the ones of others.
 fn on(board: &Snapshot) -> HashSet<String> {
     let of = |s: &Space| -> Vec<String> {
-        let name = |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].name).to_lowercase();
+        let name =
+            |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].plain_name()).to_lowercase();
         (0..s.repos.len()).map(name).collect()
     };
-    board.spaces.iter().flat_map(of).collect()
+    board.spaces.iter().filter(|s| !s.is_all()).flat_map(of).collect()
 }
 
 /// What a folder has; nothing when it is not there or is a link.

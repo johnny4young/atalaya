@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -180,6 +180,7 @@ impl Gh {
 
 fn wait(child: &mut Child) -> std::io::Result<bool> {
     let start = Instant::now();
+    let mut step = Duration::from_millis(5);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
@@ -189,7 +190,8 @@ fn wait(child: &mut Child) -> std::io::Result<bool> {
             child.wait()?;
             return Err(std::io::ErrorKind::TimedOut.into());
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(step);
+        step = (step + Duration::from_millis(5)).min(Duration::from_millis(25));
     }
 }
 
@@ -268,13 +270,16 @@ impl Source for Gh {
     }
 
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(40)))
-            .user_agent("atalaya")
-            .build()
-            .into();
+        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+        let agent = AGENT.get_or_init(|| {
+            ureq::Agent::config_builder()
+                .https_only(true)
+                .max_redirects(0)
+                .timeout_global(Some(Duration::from_secs(40)))
+                .user_agent("atalaya")
+                .build()
+                .into()
+        });
         let mut at = url.to_string();
         // By hand, so no step leaves GitHub.
         for _ in 0..HOPS {

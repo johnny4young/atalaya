@@ -508,3 +508,23 @@ fn the_list_has_every_owner_and_page() {
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
+
+#[test]
+fn graphql_strings_are_escaped_and_non_numeric_ids_rejected() {
+    let fake = Fake::default()
+        .says("release(", json!({"repository": {"release": null}}))
+        .says("it:issue", json!({"repository": {"it": null}}));
+    let mut bad_issue = find(&first().1, Kind::Pr, "1").clone();
+    bad_issue.kind = Kind::Issue;
+    bad_issue.id = "1){__schema{types{name}}}".into();
+    assert_eq!(fetch(&fake, "me", "app", &bad_issue, NOW), Err(Fault::Gone));
+    assert!(fake.asked().is_empty(), "non-numeric issue ID must not reach GraphQL");
+
+    let mut weird_release = find(&first().1, Kind::Release, "v1").clone();
+    weird_release.id = "v1\"\\n".into();
+    assert_eq!(fetch(&fake, "me\"x", "app\\y", &weird_release, NOW), Err(Fault::Gone));
+    let query = fake.asked().remove(0);
+    assert!(query.contains(r#"owner:"me\"x""#), "{query}");
+    assert!(query.contains(r#"name:"app\\y""#), "{query}");
+    assert!(query.contains(r#"tagName:"v1\"\\n""#), "{query}");
+}
