@@ -128,9 +128,21 @@ impl Space {
 
 /// `text` has `package` as a whole name, not as part of a longer one.
 fn names(text: &str, package: &str) -> bool {
+    if package.is_empty() {
+        return false;
+    }
     let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '/');
     text.match_indices(package)
         .any(|(at, _)| !text[..at].ends_with(part) && !text[at + package.len()..].starts_with(part))
+}
+
+/// Boxes left unchecked in a Markdown text.
+pub fn unchecked_in(body: &str) -> Vec<&str> {
+    let boxes = body.lines().filter_map(|l| {
+        let l = l.trim_start();
+        l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] "))
+    });
+    boxes.map(str::trim).filter(|b| !b.is_empty()).collect()
 }
 
 impl Detail {
@@ -150,11 +162,7 @@ impl Detail {
 
     /// Boxes left unchecked in the description.
     pub fn unchecked(&self) -> Vec<&str> {
-        let boxes = self.body.lines().filter_map(|l| {
-            let l = l.trim_start();
-            l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] "))
-        });
-        boxes.map(str::trim).filter(|b| !b.is_empty()).collect()
+        unchecked_in(&self.body)
     }
 
     /// The whole item as Markdown, ready to paste somewhere else.

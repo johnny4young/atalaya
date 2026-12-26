@@ -42,6 +42,15 @@ fn pictures_open_in_place() {
         ["u/2.png", "u/3.png"]
     );
     assert_eq!(found("<a href=\"l\"><img src='u/4.png'></a>"), ["u/4.png"]);
+    assert_eq!(found("<img data-src=\"bad.png\" src=\"u/5.png\">"), ["u/5.png"]);
+    assert_eq!(found("<IMG SRC=\"u/6.png\">"), ["u/6.png"]);
+}
+
+#[test]
+fn urls_keep_balanced_parentheses_and_tilde_fences_stay_raw() {
+    let wiki = "https://en.wikipedia.org/wiki/Rust_(programming_language)";
+    assert_eq!(text(&format!("See ({wiki}).")), format!("See ({wiki})."));
+    assert_eq!(text("~~~\r\n#12\r\n```\r\n~~~"), "~~~\n#12\n```\n~~~");
 }
 
 #[test]
