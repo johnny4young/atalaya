@@ -86,6 +86,18 @@ The first time it takes your repositories with recent work and opens the list so
 | `+` `-` `0` | | | Zoom and fit |
 | Esc | Back to the overview | Back to the list | Close |
 
+Global shortcuts (`⌘` on macOS, `Ctrl` on Windows and Linux):
+
+| Shortcut | Action |
+|---|---|
+| `⌘K` | Open commands (jump to any repo, space, tab, period, or action) |
+| `⌘1`–`⌘7` | Switch period (last visit, today, 24 h, this/last week, this/last month) |
+| `⌘O` | Choose repositories |
+| `⌘R` | Refresh now |
+| `⌘E` | Expand or shrink the panel |
+| `⌘⇧C` | Copy current list as Markdown |
+| `⌘⇧T` / `⌘⇧L` | Switch theme / switch language |
+
 Drag the border between the board and the panel to share the window between them; a double click resets it.
 
 <details>
@@ -123,6 +135,10 @@ To publish a version, change it in `Cargo.toml`, run `cargo build` so `Cargo.loc
 `scripts/update-key.sh` makes the key that signs them, once, on a Mac: its private half stays in the Keychain and in the `UPDATE_KEY` secret, and `packaging/update-key.txt` has the other one. Without both, no version is published. `scripts/try-update.sh` and `scripts/try-update.ps1` check that an installed app replaces itself.
 
 `scripts/signing-secrets.sh` keeps in the repository the Developer ID of that Mac and the key that notarizes, and without them no version is published either. To try both without publishing, run the workflow by hand: `gh workflow run release.yml`.
+
+## Contributing & Security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines, and [SECURITY.md](SECURITY.md) to report vulnerabilities privately.
 
 ## Credits
 

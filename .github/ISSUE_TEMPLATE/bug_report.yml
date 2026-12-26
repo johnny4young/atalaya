@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a crash, wrong count, sync failure, or UI issue.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Atalaya with ...
+        2. Click / press ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Atalaya version
+      placeholder: e.g. 0.1.2 (or output of `atalaya --version`)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11
+        - Windows 10
+        - Linux (.deb)
+        - Linux (.tar.gz / built from source)
+    validations:
+      required: true
+  - type: input
+    id: gh-version
+    attributes:
+      label: GitHub CLI version
+      description: Output of `gh --version` (if relevant).
+      placeholder: e.g. gh version 2.65.0
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines or screenshots
+      description: Check `atalaya.log` in your app data folder. Redact private repository names before posting.
+      render: text
