@@ -85,7 +85,8 @@ impl Status {
 
     /// Width with this many reasons in full, or with all when there are fewer.
     fn width(&self, reasons: usize) -> f32 {
-        self.fits[reasons.min(self.fits.len()) - 1]
+        let Some(index) = reasons.min(self.fits.len()).checked_sub(1) else { return 0. };
+        self.fits[index]
     }
 
     pub fn all(&self) -> String {

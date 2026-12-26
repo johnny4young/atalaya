@@ -632,6 +632,13 @@ impl Dashboard {
             board.last_visit = online.own.last_visit;
         }
         board.now = now();
+        if board.spaces.is_empty() {
+            board.spaces.push(Space {
+                name: "Personal".into(),
+                owner: String::new(),
+                repos: vec![],
+            });
+        }
         board.gather();
         // The first repo of another owner would go unseen from the space there was. What was
         // among all of them stays first, also when only one space is left.

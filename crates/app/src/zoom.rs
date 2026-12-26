@@ -21,6 +21,8 @@ pub struct Lens {
 
 impl Lens {
     pub fn fit(stage: (f32, f32), size: (f32, f32)) -> Self {
+        let stage = (stage.0.max(1.), stage.1.max(1.));
+        let size = (size.0.max(1.), size.1.max(1.));
         let mut lens = Self { stage, size, scale: 1., at: (0., 0.) };
         lens.scale = lens.least();
         lens.settle();
@@ -157,6 +159,9 @@ impl Dashboard {
 
     fn next_picture(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(zoom) = &self.zoom else { return };
+        if zoom.urls.len() <= 1 {
+            return;
+        }
         let total = zoom.urls.len() as isize;
         let index = (zoom.index as isize + by).rem_euclid(total) as usize;
         if index != zoom.index {
@@ -403,5 +408,13 @@ mod tests {
         lens.zoom(2., (0., 0.));
         lens.pan((900., -9000.));
         assert_eq!(lens.at, (0., -500.));
+    }
+
+    #[test]
+    fn degenerate_dimensions_stay_finite() {
+        let mut lens = Lens::fit((0., -10.), (0., 0.));
+        lens.zoom(2., (0., 0.));
+        lens.pan((10., 10.));
+        assert!(lens.scale.is_finite() && lens.at.0.is_finite() && lens.at.1.is_finite());
     }
 }
