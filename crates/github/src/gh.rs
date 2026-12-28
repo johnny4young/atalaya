@@ -10,8 +10,6 @@ use std::{
 };
 
 const AGAIN: Duration = Duration::from_secs(1);
-/// How GitHub stumbles.
-const STUMBLES: [&str; 4] = ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"];
 const PATIENCE: Duration = Duration::from_secs(90);
 const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
@@ -33,8 +31,6 @@ pub enum Fault {
     Switched(String),
     /// It was deleted, or the user can no longer see it.
     Gone,
-    /// GitHub gave up on a query, and a smaller one may get through.
-    GaveUp(String),
     Other(String),
 }
 
@@ -51,7 +47,7 @@ impl fmt::Display for Fault {
             Fault::Limited => f.write_str("rate limited"),
             Fault::Switched(account) => write!(f, "the session is of {account}"),
             Fault::Gone => f.write_str("not found"),
-            Fault::GaveUp(text) | Fault::Other(text) => f.write_str(text),
+            Fault::Other(text) => f.write_str(text),
         }
     }
 }
@@ -63,10 +59,6 @@ pub trait Source: Send + Sync {
     /// The `data` of a query. What GitHub could not find comes as null, and in place of a part it
     /// could not answer comes the reason. `part` tells them apart.
     fn graphql(&self, query: &str) -> Result<Value, Fault>;
-    /// `graphql` for a question that is split, so what GitHub gave up on is not asked again.
-    fn graphql_once(&self, query: &str) -> Result<Value, Fault> {
-        self.graphql(query)
-    }
     fn rest(&self, path: &str) -> Result<String, Fault>;
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
 }
@@ -144,14 +136,13 @@ impl Gh {
     }
 
     /// Asks twice when GitHub itself stumbles, which passes at once.
-    fn ask(
-        &self,
-        args: &[&str],
-        input: Option<&str>,
-        again: &[&str],
-    ) -> Result<(bool, Vec<u8>, String), Fault> {
+    fn ask(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
         let answer = self.run(args, input)?;
-        if answer.0 || !again.iter().any(|e| answer.2.contains(e)) {
+        if answer.0
+            || !["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"]
+                .iter()
+                .any(|e| answer.2.contains(e))
+        {
             return Ok(answer);
         }
         std::thread::sleep(AGAIN);
@@ -212,67 +203,20 @@ fn version(said: &str) -> Option<(u32, u32)> {
 fn fault(said: &str) -> Fault {
     let low = said.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    // GitHub was reached, and it is the one that ran out of time.
+    let gave_up = has(&["http 504", "while executing your query"]);
     if has(&["http 401", "bad credentials", "gh auth login", "not logged"]) {
         Fault::LoggedOut
     } else if has(&["rate limit", "http 429", "abuse detection"]) {
         Fault::Limited
-    } else if unreached(said) || has(&["timeout", "timed out"]) {
+    } else if has(&["error connecting", "dial tcp", "no such host", "network is", "connection re"])
+        || has(&["timeout", "timed out"]) && !gave_up
+    {
         Fault::Offline
     } else if has(&["http 404"]) {
         Fault::Gone
     } else {
-        Fault::Other(line(said))
-    }
-}
-
-/// The network did not get to GitHub.
-fn unreached(said: &str) -> bool {
-    let low = said.to_lowercase();
-    ["error connecting", "dial tcp", "no such host", "network is", "connection re"]
-        .iter()
-        .any(|w| low.contains(w))
-}
-
-/// GitHub gave up on a question, and a smaller one may get through.
-fn gave_up(said: &str) -> bool {
-    let low = said.to_lowercase();
-    [
-        "http 500",
-        "http 502",
-        "http 504",
-        "something went wrong while executing",
-        "respond to your request in time",
-        "resource limits for this query",
-    ]
-    .iter()
-    .any(|w| low.contains(w))
-}
-
-/// One line, as logs and tooltips take it.
-fn line(said: &str) -> String {
-    said.trim().lines().next().unwrap_or("gh failed").to_string()
-}
-
-/// What was said in words. JSON and web pages may speak of anything.
-fn plain(said: &str) -> Option<&str> {
-    let said = said.trim_start();
-    Some(said).filter(|said| !said.is_empty() && !said.starts_with(['{', '[', '<']))
-}
-
-/// Why a query was refused. The words of `gh` and GitHub decide the kind of fault; what is shown
-/// is one of GitHub's own messages, or else what `gh` said.
-fn refused<'a>(err: &str, out: &str, whys: impl Iterator<Item = &'a str>) -> Fault {
-    let whys: Vec<&str> = whys.filter(|why| !why.trim().is_empty()).collect();
-    let out = plain(out).unwrap_or_default();
-    let said = format!("{err}\n{}\n{out}", whys.join("\n"));
-    let why = whys.iter().find(|why| gave_up(why)).or(whys.first()).copied();
-    let shown = line(why.or_else(|| plain(err)).or_else(|| plain(out)).unwrap_or("gh failed"));
-    match fault(&said) {
-        Fault::Offline | Fault::Other(_) if gave_up(&said) && !unreached(&said) => {
-            Fault::GaveUp(shown)
-        }
-        Fault::Other(_) => Fault::Other(shown),
-        fault => fault,
+        Fault::Other(said.trim().lines().next().unwrap_or("gh failed").to_string())
     }
 }
 
@@ -286,20 +230,15 @@ fn lost(error: ureq::Error) -> Fault {
     }
 }
 
-impl Gh {
-    fn query(&self, query: &str, again: &[&str]) -> Result<Value, Fault> {
+impl Source for Gh {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let body = json!({ "query": query }).to_string();
-        let args = ["api", "graphql", HOST, "--input", "-"];
-        let (_, out, err) = self.ask(&args, Some(&body), again)?;
+        let (_, out, err) = self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body))?;
         let mut answer: Value = serde_json::from_slice(&out).unwrap_or_default();
         // A repo that is gone fails the command but still brings the others.
         let mut data = match answer.get_mut("data").map(Value::take) {
             Some(data) if data.is_object() => data,
-            _ => {
-                let out = String::from_utf8_lossy(&out);
-                let whys = nodes(&answer, "/errors").map(|error| text(error, "/message"));
-                return Err(refused(&err, &out, whys.chain([text(&answer, "/message")])));
-            }
+            _ => return Err(fault(&format!("{err}\n{}", String::from_utf8_lossy(&out)))),
         };
         for error in nodes(&answer, "/errors") {
             let inside = error.pointer("/path/1").is_some();
@@ -311,27 +250,15 @@ impl Gh {
             }
             let why = text(error, "/message");
             match error.pointer("/path/0").and_then(Value::as_str) {
-                Some(part) => data[part] = line(why).into(),
-                // About the whole question, so what `gh` said counts too.
-                None => return Err(refused(&err, "", [why].into_iter())),
+                Some(part) => data[part] = why.into(),
+                None => return Err(fault(why)),
             }
         }
         Ok(data)
     }
-}
-
-impl Source for Gh {
-    fn graphql(&self, query: &str) -> Result<Value, Fault> {
-        self.query(query, &STUMBLES)
-    }
-
-    fn graphql_once(&self, query: &str) -> Result<Value, Fault> {
-        // A query GitHub gave up on is better asked smaller than asked again.
-        self.query(query, &["HTTP 503"])
-    }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None, &STUMBLES)?;
+        let (done, out, err) = self.ask(&["api", HOST, path], None)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
@@ -490,55 +417,13 @@ mod tests {
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
         assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
         assert_eq!(fault("gh: HTTP 502"), Fault::Other("gh: HTTP 502".into()));
-    }
-
-    #[test]
-    fn a_query_github_gave_up_on_is_not_a_lost_connection() {
         for said in [
             "gh: HTTP 504: 504 Gateway Timeout",
-            "gh: Something went wrong while executing your query. This may be a timeout.",
+            "gh: Something went wrong while executing your query. This may be the result of a timeout",
         ] {
-            assert_eq!(refused(said, "", [].into_iter()), Fault::GaveUp(said.into()));
+            assert_eq!(fault(said), Fault::Other(said.into()));
         }
-        for said in [
-            "error connecting to api.github.com: HTTP 502",
-            "dial tcp: i/o timeout",
-            "lookup api.github.com: no such host",
-            "connect: network is unreachable",
-            "read: connection reset by peer",
-            "net/http: TLS handshake timeout",
-        ] {
-            assert_eq!(refused(said, "", [].into_iter()), Fault::Offline, "{said}");
-        }
-        assert!(!gave_up("gh: timed out") && !gave_up("gh: broken pipe"));
-    }
-
-    #[test]
-    fn a_refusal_is_one_line_of_github_and_keeps_its_kind() {
-        let json = r#"{"data":null}"#;
-        let said = |err, whys: &[&str]| refused(err, json, whys.iter().copied());
-        assert_eq!(said("", &["a stumble\nmore"]), Fault::Other("a stumble".into()));
-        assert_eq!(said("", &[]), Fault::Other("gh failed".into()));
-        // Said by `gh` in its second line, and shown in GitHub's words.
-        let err = "gh: Server Error\ngh: HTTP 502";
-        assert_eq!(said(err, &["Server Error"]), Fault::GaveUp("Server Error".into()));
-        let second = "Something went wrong while executing your query";
-        assert_eq!(said("", &["a stumble", second]), Fault::GaveUp(second.into()));
-        assert_eq!(said("gh: HTTP 504", &["timeout"]), Fault::GaveUp("timeout".into()));
-        assert_eq!(said("gh: HTTP 500", &[]), Fault::GaveUp("gh: HTTP 500".into()));
-    }
-
-    #[test]
-    fn the_data_of_an_answer_neither_classifies_nor_shows() {
-        let out = " \n {\"data\":null,\"x\":\"rate limit, timeout, HTTP 502, bad credentials\"}";
-        let whys = ["a stumble"].into_iter();
-        assert_eq!(refused("", out, whys), Fault::Other("a stumble".into()));
-        for out in [out, "\t[\"timeout\"]", "<html>bad credentials"] {
-            assert_eq!(refused("", out, [].into_iter()), Fault::Other("gh failed".into()));
-        }
-        // What is not JSON still counts.
-        let fault = refused("", "  HTTP 502", [].into_iter());
-        assert_eq!(fault, Fault::GaveUp("HTTP 502".into()));
+        assert_eq!(fault("net/http: TLS handshake timeout"), Fault::Offline);
     }
 
     #[test]

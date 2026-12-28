@@ -64,18 +64,6 @@ touch "$0.once"; echo 'gh: HTTP 502' >&2; exit 1"#,
 }
 
 #[test]
-fn a_question_that_is_split_is_not_asked_again_after_github_gave_up() {
-    for code in [500, 502, 504] {
-        let script = format!(
-            r#"cat > /dev/null; [ -f "$0.once" ] && {{ echo '{{"data":{{"a":1}}}}'; exit 0; }}
-touch "$0.once"; echo 'gh: HTTP {code}' >&2; exit 1"#
-        );
-        let gh = gh(&format!("once-{code}"), &script);
-        assert_eq!(gh.graphql_once("{a}"), Err(Fault::GaveUp(format!("gh: HTTP {code}"))));
-    }
-}
-
-#[test]
 fn logging_in_shows_the_code_and_waits() {
     let gh = gh(
         "login",

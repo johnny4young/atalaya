@@ -729,7 +729,7 @@ impl Dashboard {
         };
         let mut details = vec![];
         details.extend(hour.map(|hour| lang.updated_at(&hour)));
-        if let Some(Fault::GaveUp(why) | Fault::Other(why)) = &online.fault {
+        if let Some(Fault::Other(why)) = &online.fault {
             details.push(why.clone());
         }
         details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
