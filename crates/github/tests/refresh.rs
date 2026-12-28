@@ -525,13 +525,89 @@ fn when_github_is_down_the_repos_are_not_asked_about_one_by_one() {
 }
 
 #[test]
-fn when_no_repo_is_answered_the_asking_ends_soon() {
+fn when_no_repo_is_answered_the_asking_ends_soon_and_nothing_is_up_to_date() {
     let (mut fake, mut saved) = many();
-    fake.answers.insert(0, (":repository(owner", Err(Fault::Other("gh: HTTP 502".into()))));
+    let before = saved.clone();
+    let fault = Fault::Other("gh: HTTP 502".into());
+    fake.answers.insert(0, (":repository(owner", Err(fault.clone())));
+    assert_eq!(refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap_err(), fault);
+    assert!(saved.board == before.board && saved.marks == before.marks);
+    // A chunk, who asks, five repos alone and one chunk more.
+    assert_eq!(pulses(&fake), 8);
+}
+
+/// Makes GitHub give up on every question with one of these repos.
+fn breaks(fake: &mut Fake, repos: &[usize]) {
+    for n in repos {
+        let fault = Fault::Other("gh: HTTP 502".into());
+        fake.answers.insert(0, (format!("r{n}:repository").leak(), Err(fault)));
+    }
+}
+
+#[test]
+fn a_repo_that_failed_alone_does_not_break_the_question_again() {
+    let (mut fake, mut saved) = many();
+    breaks(&mut fake, &[13]);
+    let mut asked = |fake: &Fake| {
+        refresh(fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        pulses(fake)
+    };
+    // Three chunks, who asks and ten repos alone. Then three chunks and the repo.
+    assert_eq!([asked(&fake), asked(&fake)], [14, 4]);
+    drop(fake.answers.remove(0));
+    assert_eq!([asked(&fake), asked(&fake)], [4, 3]);
+}
+
+#[test]
+fn repos_that_fail_do_not_keep_others_from_being_asked_about() {
+    let (mut fake, mut saved) = many();
+    breaks(&mut fake, &[0, 1, 2, 3, 4, 20]);
+    for n in 0..2 {
+        refresh(&fake, &mut saved, NOW + n, &mut |_, _| {}).unwrap();
+    }
+    assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 19);
+    // The last of many that failed is asked about too once it is well.
+    drop(fake.answers.remove(0));
+    breaks(&mut fake, &[5, 6]);
+    for n in 2..5 {
+        refresh(&fake, &mut saved, NOW + n, &mut |_, _| {}).unwrap();
+    }
+    assert!(saved.marks["me/repo20"].whole);
+}
+
+#[test]
+fn a_repo_left_out_of_an_answer_is_asked_about_alone() {
+    let (mut fake, mut saved) = many();
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    answer["r7"] = "a timeout".into();
+    fake.answers.insert(0, ("r6:repository", Ok(answer)));
     let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    assert_eq!(report.failed.len(), 25);
-    // Three chunks, who asks, and five repos alone.
-    assert_eq!(pulses(&fake), 9);
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(pulses(&fake), 4);
+}
+
+#[test]
+fn few_repos_left_out_of_every_answer_are_asked_about_alone() {
+    let (mut fake, mut saved) = many();
+    for n in 0..7 {
+        fake.answers[0].1.as_mut().unwrap()[format!("r{n}")] = "not allowed".into();
+    }
+    for n in 0..3 {
+        let report = refresh(&fake, &mut saved, NOW + n, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed.len(), 7);
+        // Two or three chunks with the rest of the repos, and five alone.
+        assert!(pulses(&fake) <= 8);
+    }
+}
+
+#[test]
+fn an_answer_without_the_quota_keeps_the_last_one() {
+    let (mut fake, mut saved) = many();
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    answer["rateLimit"] = "a stumble".into();
+    fake.answers.insert(0, ("r20:repository", Ok(answer)));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!((report.left, report.resets), (4990, NOW + 60));
 }
 
 #[test]

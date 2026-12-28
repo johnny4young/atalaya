@@ -22,7 +22,8 @@ const EARLIER_RELEASES: i64 = 60 * DAY;
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
-/// Repos that may fail alone in one refresh before no more are asked about one by one.
+/// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
+/// the last one.
 const MOST_ALONE: usize = 5;
 
 /// How far a repo is known, in GitHub's own words. Empty means not at all.
@@ -48,6 +49,9 @@ pub struct Saved {
     pub marks: BTreeMap<String, Mark>,
     #[serde(default)]
     pub mine_at: i64,
+    /// Repos that failed even alone, and when. They are asked about last, each by itself.
+    #[serde(skip)]
+    pub stuck: BTreeMap<String, i64>,
 }
 
 #[derive(Default, Debug)]
@@ -66,7 +70,13 @@ pub struct Report {
 impl Saved {
     pub fn new(now: i64) -> Self {
         let board = Snapshot { now, last_visit: now, spaces: vec![] };
-        Self { board, me: String::new(), marks: BTreeMap::new(), mine_at: 0 }
+        Self {
+            board,
+            me: String::new(),
+            marks: BTreeMap::new(),
+            mine_at: 0,
+            stuck: BTreeMap::new(),
+        }
     }
 
     /// A board made elsewhere is up to date until its own `now`.
@@ -92,6 +102,7 @@ impl Saved {
             picks.iter().any(|p| p.owner == owner && p.repos.iter().any(|r| r == name))
         };
         self.marks.retain(|key, _| chosen(key));
+        self.stuck.retain(|key, _| chosen(key));
         let changed = arrange(&mut self.board, &self.me, picks);
         if changed {
             // What the user did in a repo that left is now a collaboration.
@@ -171,19 +182,20 @@ pub fn refresh(
         let space = &saved.board.spaces[s];
         (space.owner.clone(), space.repos[r].name.clone())
     };
-    let asks: Vec<String> = places
+    let asks: Vec<Ask> = places
         .iter()
         .enumerate()
         .map(|(n, &at)| {
             let (owner, repo) = name(saved, at);
             let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
             let most = open.clamp(*CHECKED.start(), *CHECKED.end());
-            format!(
+            let query = format!(
                 " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
-            )
+            );
+            (format!("{owner}/{repo}"), query)
         })
         .collect();
-    let (me, mut report, parts) = pulse(source, &saved.me, &asks)?;
+    let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
 
     let jobs: Vec<_> = places
         .iter()
@@ -253,14 +265,22 @@ pub fn refresh(
     Ok(report)
 }
 
+/// A repo and what is asked about it.
+type Ask = (String, String);
 type Parts = Vec<Result<Value, Fault>>;
 
-/// Who asks, and what came about each repo. A question GitHub gives up on is asked again repo by
-/// repo, so one does not hide the others. Any other fault stops everything.
-fn pulse(source: &dyn Source, me: &str, asks: &[String]) -> Result<(String, Report, Parts), Fault> {
-    let (mut me, mut report, mut parts) = (me.to_string(), Report::default(), Parts::new());
-    let mut ask = |asks: &[String]| {
-        let answer = pulse_of(source, asks)?;
+/// Who asks, and what came about each repo. A repo GitHub gives up on together with others is
+/// asked about alone, so it does not hide them. Any other fault stops everything.
+fn pulse(
+    source: &dyn Source,
+    me: &str,
+    asks: &[Ask],
+    stuck: &mut BTreeMap<String, i64>,
+    now: i64,
+) -> Result<(String, Report, Parts), Fault> {
+    let (mut me, mut report) = (me.to_string(), Report::default());
+    let mut ask = |group: &[usize]| -> Result<Parts, Fault> {
+        let answer = pulse_of(source, group.iter().map(|&n| asks[n].1.as_str()).collect())?;
         let login = text(&answer, "/viewer/login");
         if login.is_empty() {
             return Err(incomplete());
@@ -269,52 +289,82 @@ fn pulse(source: &dyn Source, me: &str, asks: &[String]) -> Result<(String, Repo
             return Err(Fault::Switched(login.into()));
         }
         me = login.into();
-        report = Report {
-            left: number(&answer, "/rateLimit/remaining"),
-            resets: when(&answer, "/rateLimit/resetAt").unwrap_or_default(),
-            created: nodes(&answer, "/viewer/repositories/nodes")
-                .filter_map(|r| Some((text(r, "/nameWithOwner").into(), when(r, "/createdAt")?)))
-                .collect(),
-            ..Report::default()
-        };
-        Ok(answer)
+        if answer.pointer("/rateLimit/remaining").is_some_and(Value::is_u64) {
+            report.left = number(&answer, "/rateLimit/remaining");
+            report.resets = when(&answer, "/rateLimit/resetAt").unwrap_or_default();
+        }
+        report.created = nodes(&answer, "/viewer/repositories/nodes")
+            .filter_map(|r| Some((text(r, "/nameWithOwner").into(), when(r, "/createdAt")?)))
+            .collect();
+        Ok(group.iter().map(|n| part(&answer, &format!("r{n}")).cloned()).collect())
     };
     if asks.is_empty() {
-        ask(asks)?;
+        ask(&[])?;
     }
-    let mut alone = 0;
-    for chunk in asks.chunks(TOGETHER) {
-        let whole = match ask(chunk) {
-            Err(Fault::Other(why)) => Err(why),
-            answer => Ok(answer?),
+    let mut order: Vec<usize> = (0..asks.len()).collect();
+    // The one that waits the longest first, so all have their turn.
+    order.sort_by_key(|&n| stuck.get(&asks[n].0));
+    let (well, ill) = order.split_at(order.partition_point(|&n| !stuck.contains_key(&asks[n].0)));
+    let mut parts: Vec<Option<Result<Value, Fault>>> = vec![None; asks.len()];
+    let (mut alone, mut answered, mut last) = (0, asks.is_empty(), incomplete());
+    for group in well.chunks(TOGETHER).chain(ill.chunks(1)) {
+        if alone >= MOST_ALONE && stuck.contains_key(&asks[group[0]].0) {
+            break;
+        }
+        let found = match ask(group) {
+            Err(fault @ Fault::Other(_)) => {
+                last = fault.clone();
+                if alone >= MOST_ALONE {
+                    break;
+                }
+                // If not even who asks is answered, the trouble is not in a repo.
+                if group.len() > 1 {
+                    ask(&[])?;
+                }
+                vec![Err(fault); group.len()]
+            }
+            found => {
+                answered = true;
+                found?
+            }
         };
-        // If not even who asks is answered, the trouble is not in a repo.
-        if whole.is_err() && alone < MOST_ALONE {
-            ask(&[])?;
-        }
-        for one in chunk {
-            let name = format!("r{}", parts.len());
-            parts.push(match &whole {
-                Ok(answer) => part(answer, &name).cloned(),
-                Err(why) if alone == MOST_ALONE => Err(Fault::Other(why.clone())),
-                Err(_) => match ask(std::slice::from_ref(one)) {
-                    Err(Fault::Other(why)) => {
-                        alone += 1;
-                        Err(Fault::Other(why))
+        for (&n, mut found) in group.iter().zip(found) {
+            let again = group.len() > 1 && alone < MOST_ALONE;
+            if again && matches!(found, Err(Fault::Other(_))) {
+                found = match ask(&[n]) {
+                    Err(fault @ Fault::Other(_)) => Err(fault),
+                    one => {
+                        answered = true;
+                        one?.remove(0)
                     }
-                    answer => part(&answer?, &name).cloned(),
-                },
-            });
+                };
+            }
+            let key = &asks[n].0;
+            match &found {
+                Err(fault @ Fault::Other(_)) if again || group.len() == 1 => {
+                    alone += 1;
+                    last = fault.clone();
+                    stuck.insert(key.clone(), now);
+                }
+                Err(Fault::Other(_)) => {}
+                _ => {
+                    stuck.remove(key);
+                }
+            }
+            parts[n] = Some(found);
         }
     }
+    if !answered {
+        return Err(last);
+    }
+    let parts = parts.into_iter().map(|p| p.unwrap_or_else(|| Err(last.clone()))).collect();
     Ok((me, report, parts))
 }
 
 /// Each question says who asks, so what another account sees is never mixed in.
-fn pulse_of(source: &dyn Source, asks: &[String]) -> Result<Value, Fault> {
+fn pulse_of(source: &dyn Source, asks: String) -> Result<Value, Fault> {
     let mut query = format!(
-        "query{{rateLimit{{remaining resetAt}} viewer{{login repositories(first:5,ownerAffiliations:[OWNER],orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{nameWithOwner createdAt}}}}}}{}}}",
-        asks.concat()
+        "query{{rateLimit{{remaining resetAt}} viewer{{login repositories(first:5,ownerAffiliations:[OWNER],orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{nameWithOwner createdAt}}}}}}{asks}}}"
     );
     if !asks.is_empty() {
         query += PULSE;
