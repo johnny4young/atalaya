@@ -82,8 +82,9 @@ impl Fake {
             answer["viewer"]["repositories"]["nodes"] =
                 json!([{"nameWithOwner": "ana/recien", "createdAt": iso(self.start + 100)}]);
         }
-        for n in 0..20 {
-            let Some((_, rest)) = query.split_once(&format!("r{n}:repository(")) else { break };
+        for n in 0..50 {
+            // A question may hold any stretch of the repos.
+            let Some((_, rest)) = query.split_once(&format!(" r{n}:repository(")) else { continue };
             let asked = rest.split(')').next().unwrap();
             if asked.contains("\"perdido\"") {
                 continue;

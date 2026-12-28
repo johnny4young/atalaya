@@ -18,8 +18,16 @@ const MINE_EVERY: i64 = 10 * 60;
 const MOST_COMMITS: usize = 1000;
 /// The usual time between releases needs more of them than the board shows.
 const EARLIER_RELEASES: i64 = 60 * DAY;
-/// Open PRs whose checks come with the question about every repo: the ones it had, up to a page.
+/// Open PRs whose checks come with the question about a repo: the ones it had, up to a page.
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
+/// Repos in one question. With too many, GitHub gives up on all of them.
+const TOGETHER: usize = 10;
+/// Questions GitHub may give up on in one refresh before no more are split.
+const MOST_GIVEN_UP: usize = 20;
+/// Given up one after another, the rest of a chunk is left. One bad repo takes five at most.
+const MOST_IN_A_ROW: usize = 6;
+/// Chunks in a row without an answer before no more are asked about.
+const MOST_SILENT: usize = 2;
 
 /// How far a repo is known, in GitHub's own words. Empty means not at all.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -132,7 +140,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
     before != board.spaces.iter().map(shape).collect::<Vec<_>>()
 }
 
-/// One question about every repo at once: what moved, the CI of what is open and the alerts.
+/// What is asked about each repo: what moved, the CI of what is open and the alerts.
 const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
 
 const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
@@ -167,46 +175,26 @@ pub fn refresh(
         let space = &saved.board.spaces[s];
         (space.owner.clone(), space.repos[r].name.clone())
     };
-    let mut query = String::from(
-        "query{rateLimit{remaining resetAt} viewer{login repositories(first:5,ownerAffiliations:[OWNER],orderBy:{field:CREATED_AT,direction:DESC}){nodes{nameWithOwner createdAt}}}",
-    );
-    for (n, &at) in places.iter().enumerate() {
-        let (owner, repo) = name(saved, at);
-        let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
-        let most = open.clamp(*CHECKED.start(), *CHECKED.end());
-        query += &format!(
-            " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
-        );
-    }
-    query += "}";
-    if !places.is_empty() {
-        query += PULSE;
-        query += &format!(" fragment P on PullRequest{{{CHECKS}}}");
-    }
-    let pulse = source.graphql(&query)?;
-    let me = text(&pulse, "/viewer/login").to_string();
-    if me.is_empty() {
-        return Err(incomplete());
-    }
-    if !saved.me.is_empty() && !saved.me.eq_ignore_ascii_case(&me) {
-        return Err(Fault::Switched(me));
-    }
-    let mut report = Report {
-        left: number(&pulse, "/rateLimit/remaining"),
-        resets: when(&pulse, "/rateLimit/resetAt").unwrap_or_default(),
-        created: nodes(&pulse, "/viewer/repositories/nodes")
-            .filter_map(|r| Some((text(r, "/nameWithOwner").into(), when(r, "/createdAt")?)))
-            .collect(),
-        ..Report::default()
-    };
-
-    let jobs: Vec<_> = places
+    let asks: Vec<String> = places
         .iter()
         .enumerate()
         .map(|(n, &at)| {
             let (owner, repo) = name(saved, at);
+            let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
+            let most = open.clamp(*CHECKED.start(), *CHECKED.end());
+            format!(
+                " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
+            )
+        })
+        .collect();
+    let Pulse { me, mut report, parts } = take_pulse(source, &saved.me, &asks)?;
+
+    let jobs: Vec<_> = places
+        .iter()
+        .zip(parts)
+        .map(|(&at, from)| {
+            let (owner, repo) = name(saved, at);
             let mark = saved.marks.get(&format!("{owner}/{repo}")).cloned().unwrap_or_default();
-            let from = part(&pulse, &format!("r{n}"));
             (at, owner, saved.board.spaces[at.0].repos[at.1].clone(), mark, from)
         })
         .collect();
@@ -224,7 +212,7 @@ pub fn refresh(
                     };
                     let first = !mark.whole;
                     let reader = Reader { source, owner: &owner, me, since, now };
-                    let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, p));
+                    let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
             });
@@ -248,8 +236,10 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers =
-        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
+    let answers = report
+        .failed
+        .iter()
+        .all(|(_, fault)| matches!(fault, Fault::Gone | Fault::GaveUp(_) | Fault::Other(_)));
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -267,6 +257,116 @@ pub fn refresh(
     saved.me = me;
     saved.board.now = now;
     Ok(report)
+}
+
+/// What every repo answered, or why it did not.
+struct Pulse {
+    me: String,
+    report: Report,
+    parts: Vec<Result<Value, Fault>>,
+}
+
+/// Asks a few repos at a time. A question GitHub gives up on is split until the repo that
+/// breaks it is alone. How much is asked in vain is limited, and any other fault stops everything.
+fn take_pulse(source: &dyn Source, known: &str, asks: &[String]) -> Result<Pulse, Fault> {
+    let mut pulse = Pulse {
+        me: String::new(),
+        report: Report::default(),
+        parts: vec![Err(Fault::Gone); asks.len()],
+    };
+    // Chunks in a row without a single answer, and the last reason given.
+    let (mut given_up, mut silent, mut last) = (0, 0, String::new());
+    for start in (0..asks.len().max(1)).step_by(TOGETHER) {
+        let chunk = start..asks.len().min(start + TOGETHER);
+        if silent == MOST_SILENT {
+            pulse.parts[chunk].fill(Err(Fault::GaveUp(last.clone())));
+            continue;
+        }
+        let (mut in_a_row, mut probed, mut answered) = (0, false, false);
+        // Each with whether it may be asked again: not what is split, down to a single repo.
+        let again = chunk.len() <= 1;
+        let mut left = vec![(chunk, again)];
+        while let Some((range, again)) = left.pop() {
+            match ask_pulse(source, known, &asks[range.clone()], again, &mut pulse) {
+                Ok(answer) => {
+                    (in_a_row, answered) = (0, true);
+                    for n in range {
+                        pulse.parts[n] = part(&answer, &format!("r{n}")).cloned();
+                    }
+                }
+                Err(Fault::GaveUp(why)) if !range.is_empty() => {
+                    // If not even this is answered, the trouble is not in a repo.
+                    if !probed && given_up < MOST_GIVEN_UP {
+                        ask_pulse(source, known, &[], true, &mut pulse)?;
+                        probed = true;
+                    }
+                    given_up += 1;
+                    in_a_row += 1;
+                    last = why;
+                    if in_a_row == MOST_IN_A_ROW {
+                        // Nothing comes through: the rest of the chunk is left.
+                        for (rest, _) in left.drain(..) {
+                            pulse.parts[rest].fill(Err(Fault::GaveUp(last.clone())));
+                        }
+                    } else if range.len() > 1 && given_up < MOST_GIVEN_UP {
+                        let half = range.start + range.len() / 2;
+                        left.push((half..range.end, false));
+                        left.push((range.start..half, false));
+                        continue;
+                    }
+                    pulse.parts[range].fill(Err(Fault::GaveUp(last.clone())));
+                }
+                Err(fault) => return Err(fault),
+            }
+        }
+        silent = if answered { 0 } else { silent + 1 };
+    }
+    Ok(pulse)
+}
+
+/// One question. Each says who is asking, so another account is never mixed in.
+fn ask_pulse(
+    source: &dyn Source,
+    known: &str,
+    asks: &[String],
+    again: bool,
+    pulse: &mut Pulse,
+) -> Result<Value, Fault> {
+    let created = if pulse.me.is_empty() {
+        " repositories(first:5,ownerAffiliations:[OWNER],orderBy:{field:CREATED_AT,direction:DESC}){nodes{nameWithOwner createdAt}}"
+    } else {
+        ""
+    };
+    let mut query = format!(
+        "query{{rateLimit{{remaining resetAt}} viewer{{login{created}}}{}}}",
+        asks.concat()
+    );
+    if !asks.is_empty() {
+        query += PULSE;
+        query += &format!(" fragment P on PullRequest{{{CHECKS}}}");
+    }
+    // Splitting is a better second try than the same question.
+    let answer = if again { source.graphql(&query) } else { source.graphql_once(&query) }?;
+    let me = text(&answer, "/viewer/login");
+    if me.is_empty() {
+        return Err(incomplete());
+    }
+    let expected = if pulse.me.is_empty() { known } else { &pulse.me };
+    if !expected.is_empty() && !expected.eq_ignore_ascii_case(me) {
+        return Err(Fault::Switched(me.into()));
+    }
+    if pulse.me.is_empty() {
+        pulse.me = me.into();
+        pulse.report.created = nodes(&answer, "/viewer/repositories/nodes")
+            .filter_map(|r| Some((text(r, "/nameWithOwner").into(), when(r, "/createdAt")?)))
+            .collect();
+    }
+    // An answer without the quota says nothing about it.
+    if answer.pointer("/rateLimit/remaining").is_some_and(Value::is_u64) {
+        pulse.report.left = number(&answer, "/rateLimit/remaining");
+        pulse.report.resets = when(&answer, "/rateLimit/resetAt").unwrap_or(pulse.report.resets);
+    }
+    Ok(answer)
 }
 
 struct Reader<'a> {

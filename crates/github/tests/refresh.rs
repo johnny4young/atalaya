@@ -10,6 +10,8 @@ const NOW: i64 = 1_797_979_578;
 struct Fake {
     answers: Vec<(&'static str, Result<Value, Fault>)>,
     asked: Mutex<Vec<String>>,
+    /// Those of `asked` not to be asked again.
+    once: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -42,6 +44,10 @@ impl Fake {
 
 impl Source for Fake {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        self.answer(query)
+    }
+    fn graphql_once(&self, query: &str) -> Result<Value, Fault> {
+        self.once.lock().unwrap().push(query.into());
         self.answer(query)
     }
     fn rest(&self, path: &str) -> Result<String, Fault> {
@@ -446,6 +452,139 @@ fn a_repo_that_fails_keeps_what_it_had_and_is_tried_again() {
         );
     refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
     assert!(fake.asked().iter().any(|q| q.contains("pullRequests(first:40")));
+}
+
+/// A board of 25 quiet repos never read, which takes three questions.
+fn many() -> (Fake, Saved) {
+    let mut answer = pulse("", NOW, vec![]);
+    for n in 0..25 {
+        answer[format!("r{n}")] = json!({
+            "viewerPermission": "ADMIN", "issues": {"totalCount": 0},
+            "pullRequests": {"totalCount": 0, "nodes": []},
+        });
+    }
+    let fake = Fake::default()
+        .says("rateLimit", answer)
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![]))
+        .says("issues(", page("issues", vec![]))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    let repos = (0..25).map(|n| format!("repo{n}")).collect();
+    saved.arrange(&[Pick { owner: "me".into(), repos }]);
+    (fake, saved)
+}
+
+fn pulses(fake: &Fake) -> usize {
+    fake.asked().iter().filter(|q| q.contains("rateLimit")).count()
+}
+
+#[test]
+fn many_repos_are_asked_about_a_few_at_a_time() {
+    let (fake, mut saved) = many();
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(pulses(&fake), 3);
+    assert!(saved.marks.len() == 25 && saved.marks.values().all(|m| m.whole));
+}
+
+#[test]
+fn a_repo_that_breaks_the_question_does_not_stop_the_others() {
+    let (mut fake, mut saved) = many();
+    let fault = Fault::GaveUp("gh: HTTP 502".into());
+    fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed, [("me/repo13".to_string(), fault)]);
+    let unread: Vec<_> = saved.marks.iter().filter(|(_, m)| !m.whole).map(|(k, _)| k).collect();
+    assert_eq!(unread, ["me/repo13"]);
+    // Three chunks, eight halves and one probe for the chunk that failed.
+    assert_eq!(pulses(&fake), 12);
+    // All but the probe, down to the repo alone.
+    let once = fake.once.lock().unwrap();
+    assert_eq!(once.len(), 11);
+    let alone = |q: &&String| q.contains("name:\"repo13\"") && q.matches(":repository(").count() == 1;
+    assert!(once.iter().any(|q| alone(&q)));
+}
+
+#[test]
+fn an_outage_halfway_stops_at_the_probe() {
+    let (fake, mut saved) = many();
+    let before = saved.clone();
+    let answer = fake.answers[0].1.clone();
+    let fault = Fault::GaveUp("gh: HTTP 502".into());
+    let mut fake = fake.fails("rateLimit", fault.clone());
+    fake.answers.insert(0, ("r0:repository", answer));
+    assert_eq!(refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap_err(), fault);
+    assert_eq!(pulses(&fake), 3);
+    assert!(saved == before);
+}
+
+#[test]
+fn an_answer_without_the_quota_keeps_the_last_one() {
+    let (mut fake, mut saved) = many();
+    let mut none = fake.answers[0].1.clone().unwrap();
+    let mut half = none.clone();
+    none["rateLimit"] = Value::Null;
+    half["rateLimit"] = json!({"remaining": null});
+    fake.answers.insert(0, ("r10:repository", Ok(none)));
+    fake.answers.insert(0, ("r20:repository", Ok(half)));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!((report.left, report.resets), (4990, NOW + 60));
+}
+
+#[test]
+fn a_fault_of_the_session_stops_at_once() {
+    let local = Fault::Other("gh: broken pipe".into());
+    for fault in [Fault::LoggedOut, Fault::Limited, Fault::Offline, local] {
+        let (mut fake, mut saved) = many();
+        let before = saved.clone();
+        fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
+        assert_eq!(refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap_err(), fault);
+        assert_eq!(pulses(&fake), 2);
+        assert!(saved == before);
+    }
+}
+
+#[test]
+fn when_nothing_is_answered_the_question_is_not_split() {
+    let (_, mut saved) = many();
+    let fault = Fault::GaveUp("gh: HTTP 502".into());
+    let fake = Fake::default().fails("rateLimit", fault.clone());
+    assert_eq!(refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap_err(), fault);
+    assert_eq!(pulses(&fake), 2);
+}
+
+#[test]
+fn when_no_repo_is_answered_the_asking_ends_soon() {
+    let (mut fake, mut saved) = many();
+    let fault = Fault::GaveUp("gh: HTTP 502".into());
+    fake.answers.insert(0, (":repository(owner", Err(fault.clone())));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 25);
+    assert!(report.failed.iter().all(|(_, why)| *why == fault));
+    // Six in vain and a probe for each of two chunks. The third is not asked about.
+    assert_eq!(pulses(&fake), 14);
+}
+
+#[test]
+fn a_whole_chunk_of_broken_repos_does_not_stop_the_next() {
+    let (mut fake, mut saved) = many();
+    for repo in [
+        "r0:repository",
+        "r1:repository",
+        "r2:repository",
+        "r3:repository",
+        "r4:repository",
+        "r5:repository",
+        "r6:repository",
+        "r7:repository",
+        "r8:repository",
+        "r9:repository",
+    ] {
+        fake.answers.insert(0, (repo, Err(Fault::GaveUp("gh: HTTP 502".into()))));
+    }
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 10);
+    assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 15);
 }
 
 #[test]

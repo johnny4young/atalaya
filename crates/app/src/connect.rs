@@ -180,7 +180,7 @@ impl Dashboard {
                     d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
                 });
                 let trouble = connect.trouble.clone().or_else(|| match fault {
-                    Fault::Other(why) => Some(why.clone()),
+                    Fault::GaveUp(why) | Fault::Other(why) => Some(why.clone()),
                     _ => None,
                 });
                 card.child(title(lang.connect()))
