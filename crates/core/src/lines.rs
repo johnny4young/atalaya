@@ -171,7 +171,10 @@ impl<'a> Builder<'a> {
         self.security(repos);
 
         let ready = self.pick(repos, |r, i| {
-            i.is_open(Kind::Pr) && i.ci == Some(crate::Ci::Success) && r.ready.contains(&i.id)
+            i.is_open(Kind::Pr)
+                && i.ci == Some(crate::Ci::Success)
+                && r.ready.contains(&i.id)
+                && r.is_stack_ready(i)
         });
         if self.section("ready", lang.ready_to_merge(), ready.len()) {
             self.push_items(ready);

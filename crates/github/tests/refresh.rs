@@ -670,3 +670,193 @@ fn the_list_has_every_owner_and_page() {
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
+
+fn empty_history() -> Value {
+    json!({"repository": {"defaultBranchRef": {"target": {"history": {
+        "pageInfo": {"hasNextPage": false}, "nodes": [],
+    }}}}})
+}
+
+fn stacked_check(
+    number: usize,
+    base_ref: &str,
+    head_ref: &str,
+    cross: bool,
+    stack_entry: Value,
+) -> Value {
+    let mut v = checks(number, "SUCCESS", "SUCCESS");
+    let obj = v.as_object_mut().unwrap();
+    obj.insert("baseRefName".into(), json!(base_ref));
+    obj.insert("headRefName".into(), json!(head_ref));
+    obj.insert("isCrossRepository".into(), json!(cross));
+    obj.insert("stackEntry".into(), stack_entry);
+    v
+}
+
+#[test]
+fn stacked_pr_metadata_and_ready_gating() {
+    let open_checks = vec![
+        stacked_check(
+            1,
+            "main",
+            "feat/1",
+            false,
+            json!({"position": 1, "stack": {"number": 7, "size": 3}}),
+        ),
+        stacked_check(
+            2,
+            "feat/1",
+            "feat/2",
+            false,
+            json!({"position": 2, "stack": {"number": 7, "size": 3}}),
+        ),
+        stacked_check(3, "release/v2", "fix/3", false, Value::Null),
+        stacked_check(
+            4,
+            "main",
+            "feat/4",
+            false,
+            json!({"position": 2, "stack": {"number": 7, "size": 3}}),
+        ),
+        stacked_check(
+            5,
+            "main",
+            "feat/5",
+            false,
+            json!({"position": 4, "stack": {"number": 9, "size": 3}}),
+        ),
+    ];
+    let pulls: Vec<Value> = (1..=5).map(|n| pull(n, NOW - 100, None, "you")).collect();
+    let fake = Fake::default()
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open_checks))
+        .says("pullRequests(states:OPEN", page("pullRequests", pulls.clone()))
+        .says("pullRequests(first:40", page("pullRequests", pulls))
+        .says("issues(", page("issues", vec![]))
+        .says("history(", empty_history())
+        .says("releases(", page("releases", vec![]))
+        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!(repo.default_branch.as_deref(), Some("main"));
+    assert_eq!(repo.ready, ["1", "5"]);
+    assert_eq!(
+        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
+        Some((7, 1, 3))
+    );
+    assert_eq!(find(&saved, Kind::Pr, "5").stack, None, "position > size must be rejected");
+
+    let after_merge = vec![stacked_check(
+        4,
+        "main",
+        "feat/4",
+        false,
+        json!({"position": 2, "stack": {"number": 7, "size": 3}}),
+    )];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 50, after_merge))
+        .says(
+            "pullRequests(first:40",
+            page("pullRequests", vec![pull(1, NOW - 50, Some(NOW - 50), "you")]),
+        )
+        .says(
+            "pullRequests(states:OPEN",
+            page("pullRequests", vec![pull(4, NOW - 100, None, "you")]),
+        );
+    refresh(&fake, &mut saved, NOW + 10, &mut |_, _| {}).unwrap();
+    assert_eq!(saved.board.spaces[0].repos[0].ready, ["4"]);
+}
+
+#[test]
+fn cross_repo_and_default_branch_head_omit_head_ref() {
+    let mut fork_no_head = checks(1, "SUCCESS", "SUCCESS");
+    fork_no_head.as_object_mut().unwrap().insert("baseRefName".into(), json!("main"));
+    fork_no_head.as_object_mut().unwrap().insert("isCrossRepository".into(), json!(true));
+    let open_checks = vec![
+        fork_no_head,
+        stacked_check(2, "main", "main", true, Value::Null),
+        stacked_check(3, "develop", "main", false, Value::Null),
+    ];
+    let pulls: Vec<Value> = (1..=3).map(|n| pull(n, NOW - 100, None, "you")).collect();
+    let fake = Fake::default()
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open_checks))
+        .says("pullRequests(states:OPEN", page("pullRequests", pulls.clone()))
+        .says("pullRequests(first:40", page("pullRequests", pulls))
+        .says("issues(", page("issues", vec![]))
+        .says("history(", empty_history())
+        .says("releases(", page("releases", vec![]))
+        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    for id in ["1", "2", "3"] {
+        let item = find(&saved, Kind::Pr, id);
+        assert_eq!(item.head_ref, None, "PR {id} must omit head_ref");
+    }
+    assert_eq!(find(&saved, Kind::Pr, "3").base_ref.as_deref(), Some("develop"));
+}
+
+#[test]
+fn pulse_updates_and_clears_stack_without_updated_at_change() {
+    let (fake, mut saved) = first();
+    let asked = fake.says(
+        "rateLimit",
+        pulse(
+            "aaaaaaa1",
+            NOW - 100,
+            vec![stacked_check(
+                1,
+                "main",
+                "feat/1",
+                false,
+                json!({"position": 2, "stack": {"number": 5, "size": 3}}),
+            )],
+        ),
+    );
+    refresh(&asked, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(
+        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
+        Some((5, 2, 3))
+    );
+
+    let asked = asked.says(
+        "rateLimit",
+        pulse(
+            "aaaaaaa1",
+            NOW - 100,
+            vec![stacked_check(
+                1,
+                "main",
+                "feat/1",
+                false,
+                json!({"position": 1, "stack": {"number": 5, "size": 2}}),
+            )],
+        ),
+    );
+    refresh(&asked, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(
+        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
+        Some((5, 1, 2))
+    );
+
+    let asked = asked.says(
+        "rateLimit",
+        pulse("aaaaaaa1", NOW - 100, vec![stacked_check(1, "main", "feat/1", false, Value::Null)]),
+    );
+    refresh(&asked, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "1").stack, None);
+}
+
+#[test]
+fn missing_stack_fields_parse_as_none() {
+    let (fake, saved) = first();
+    let _ = fake;
+    let item = find(&saved, Kind::Pr, "1");
+    assert_eq!(item.base_ref, None);
+    assert_eq!(item.head_ref, None);
+    assert_eq!(item.stack, None);
+    assert_eq!(saved.board.spaces[0].repos[0].ready, ["1"]);
+}

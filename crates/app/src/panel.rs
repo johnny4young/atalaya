@@ -172,7 +172,7 @@ impl Dashboard {
                 let at = (*repo, *item);
                 let repo = &self.snapshot.spaces[self.space].repos[at.0];
                 let item = &repo.items[at.1];
-                let row = self.item(base, &repo.name, item, *rank, note);
+                let row = self.item(base, index, &repo.name, item, *rank, note);
                 self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
             }
             Line::Link { repo, item, text } => {
@@ -225,7 +225,15 @@ impl Dashboard {
         }
     }
 
-    fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {
+    fn item(
+        &self,
+        base: Div,
+        index: usize,
+        repo: &str,
+        item: &Item,
+        rank: Option<usize>,
+        note: &str,
+    ) -> Div {
         let p = self.palette;
         let (mark, tone) = Icon::of(item);
         // Suggested merge orders already say the repo in their heading.
@@ -247,6 +255,7 @@ impl Dashboard {
                 .child(n.to_string())
         };
         let bug = item.is_bug() && self.selected.view != View::Column(Column::Bugs);
+        let stack = item.is_open(Kind::Pr).then_some(item.stack).flatten();
         base.children(rank.map(|n| {
             div()
                 .flex_none()
@@ -260,6 +269,19 @@ impl Dashboard {
         .child(div().flex_1().min_w_0().truncate().text_size(px(text::MD)).child(title))
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
+        .when_some(stack, |d, stack| {
+            let tip = self.clock.lang.stack_position(stack.position, stack.size);
+            d.child(
+                div()
+                    .id(("stack", index))
+                    .role(Role::Image)
+                    .aria_label(format!("{}: {tip}", item.reference()))
+                    .flex_none()
+                    .tooltip(ui::tip(p, tip))
+                    .child(ui::badge(p, format!("{}/{}", stack.position, stack.size), None))
+                    .test_support(),
+            )
+        })
         .when(bug, |d| d.child(ui::badge(p, "bug", None)))
         .child(
             div()

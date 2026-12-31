@@ -30,6 +30,8 @@ pub struct Repo {
     pub ahead: usize,
     pub release_pending: bool,
     pub last_commit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
     pub ready: Vec<String>,
     pub alerts_on: bool,
     /// Without permission GitHub answers that there are none. A board that does not say it was
@@ -87,6 +89,13 @@ pub enum Ci {
     Success,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StackRef {
+    pub number: usize,
+    pub position: usize,
+    pub size: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Item {
     pub kind: Kind,
@@ -119,6 +128,12 @@ pub struct Item {
     pub images: usize,
     #[serde(default, skip_serializing_if = "zero")]
     pub unchecked: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<StackRef>,
 }
 
 fn no(b: &bool) -> bool {

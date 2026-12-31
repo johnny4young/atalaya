@@ -18,6 +18,7 @@ impl Repo {
             ahead: 0,
             release_pending: false,
             last_commit: None,
+            default_branch: None,
             ready: vec![],
             alerts_on: true,
             alerts_hidden: true,

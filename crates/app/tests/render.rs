@@ -3,7 +3,7 @@
 mod screen;
 
 use atalaya::{Dashboard, Library, keys};
-use atalaya_core::{Lang, Repo, Snapshot};
+use atalaya_core::{Lang, Repo, Snapshot, StackRef};
 use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
     *,
@@ -187,6 +187,7 @@ fn main() {
     reading();
     keyboard();
     twins();
+    stacked();
     if cfg!(target_os = "macos") {
         menu();
     }
@@ -254,6 +255,42 @@ fn twins() {
     };
     let (one, other) = (line("website"), line("gateway"));
     assert!(cfg!(target_os = "windows") || one != other, "a line says which repo it is of");
+}
+
+fn stacked() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let repo = &mut board.spaces[0].repos[0];
+    repo.default_branch = Some("main".into());
+    for item in &mut repo.items {
+        if item.id == "320" {
+            item.base_ref = Some("main".into());
+            item.head_ref = Some("feat/summary".into());
+            item.stack = Some(StackRef { number: 1, position: 1, size: 3 });
+        } else if item.id == "322" {
+            item.base_ref = Some("feat/summary".into());
+            item.head_ref = Some("feat/docs".into());
+            item.stack = Some(StackRef { number: 1, position: 2, size: 3 });
+        }
+    }
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside(&path), Lang::Es, false, window, cx)
+    });
+    s.click("almacen: 3 PRs");
+    s.settle();
+    let badge = "#320: Stack 1 de 3";
+    assert!(s.shows(badge), "stacked PR row shows its badge label");
+    assert!(s.shows("#322: Stack 2 de 3"));
+    s.point("#320 Simplify the summary");
+    let bare = s.drawn(None);
+    s.point(badge);
+    if let Some(bare) = bare {
+        assert_ne!(Some(bare), s.drawn(None), "hovering the badge renders its tooltip");
+    }
+    s.capture("48-stacked-tooltip");
+    s.click(badge);
+    s.load();
+    assert!(s.shows("Copiar enlace"), "clicking the badge opens the PR reader");
 }
 
 fn keyboard() {

@@ -152,3 +152,223 @@ fn the_last_visit_says_its_day() {
     let older = at(24 * 5, Lang::Es);
     assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
 }
+
+fn stacked_pr(
+    id: &str,
+    ci: &str,
+    size: usize,
+    files: &[&str],
+    base_ref: Option<&str>,
+    head_ref: Option<&str>,
+    stack: Option<(usize, usize, usize)>,
+) -> serde_json::Value {
+    let mut v = pr(id, ci, size, files);
+    let obj = v.as_object_mut().unwrap();
+    if let Some(b) = base_ref {
+        obj.insert("base_ref".into(), json!(b));
+    }
+    if let Some(h) = head_ref {
+        obj.insert("head_ref".into(), json!(h));
+    }
+    if let Some((number, position, size)) = stack {
+        obj.insert("stack".into(), json!({"number": number, "position": position, "size": size}));
+    }
+    v
+}
+
+fn order_ids(r: &Repo) -> Vec<&str> {
+    r.merge_order().into_iter().map(|(pr, _)| pr.id.as_str()).collect()
+}
+
+fn clashes_agree(r: &Repo) {
+    let order = order_ids(r);
+    let pos = |id: &str| order.iter().position(|x| *x == id).unwrap();
+    for clash in r.clashes() {
+        let [a, b] = clash.prs;
+        assert!(
+            pos(&a.id) < pos(&b.id),
+            "clash [{}, {}] contradicts merge_order {order:?}",
+            a.id,
+            b.id
+        );
+    }
+}
+
+#[test]
+fn merge_order_orders_native_stack_bottom_up() {
+    let mut r = repo(
+        "a",
+        json!([
+            stacked_pr(
+                "parent",
+                "pending",
+                90,
+                &["x.rs"],
+                Some("main"),
+                Some("feat/1"),
+                Some((1, 1, 2))
+            ),
+            stacked_pr(
+                "child",
+                "success",
+                5,
+                &["x.rs"],
+                Some("feat/1"),
+                Some("feat/2"),
+                Some((1, 2, 2))
+            ),
+        ]),
+    );
+    r.default_branch = Some("main".into());
+    assert_eq!(order_ids(&r), ["parent", "child"]);
+    clashes_agree(&r);
+}
+
+#[test]
+fn merge_order_and_clashes_order_branch_chain_bottom_up() {
+    let mut r = repo(
+        "a",
+        json!([
+            stacked_pr("a", "failure", 90, &["x.rs"], Some("main"), Some("feat/a"), None),
+            stacked_pr("b", "pending", 40, &["y.rs"], Some("feat/a"), Some("feat/b"), None),
+            stacked_pr("c", "success", 5, &["x.rs"], Some("feat/b"), Some("feat/c"), None),
+        ]),
+    );
+    r.default_branch = Some("main".into());
+    assert_eq!(order_ids(&r), ["a", "c"]);
+    clashes_agree(&r);
+}
+
+#[test]
+fn merge_order_and_clashes_agree_with_independent_pr() {
+    let mut r = repo(
+        "a",
+        json!([
+            stacked_pr(
+                "a",
+                "failure",
+                90,
+                &["x.rs"],
+                Some("main"),
+                Some("feat/a"),
+                Some((1, 1, 2))
+            ),
+            stacked_pr(
+                "b",
+                "success",
+                5,
+                &["x.rs"],
+                Some("feat/a"),
+                Some("feat/b"),
+                Some((1, 2, 2))
+            ),
+            stacked_pr("u", "pending", 20, &["x.rs"], Some("main"), Some("feat/u"), None),
+        ]),
+    );
+    r.default_branch = Some("main".into());
+    assert_eq!(order_ids(&r), ["u", "a", "b"]);
+    clashes_agree(&r);
+}
+
+#[test]
+fn merge_order_handles_cycle_with_dependent_child() {
+    let mut r = repo(
+        "a",
+        json!([
+            stacked_pr("a", "failure", 90, &["x.rs"], Some("feat/b"), Some("feat/a"), None),
+            stacked_pr("b", "pending", 40, &["x.rs"], Some("feat/a"), Some("feat/b"), None),
+            stacked_pr("c", "success", 1, &["x.rs"], Some("feat/a"), Some("feat/c"), None),
+        ]),
+    );
+    r.default_branch = Some("main".into());
+    let order = order_ids(&r);
+    assert_eq!(order.len(), 3);
+    assert_eq!(order[2], "c", "cycle members must precede dependent child: {order:?}");
+    clashes_agree(&r);
+}
+
+#[test]
+fn merge_order_ignores_default_branch_and_same_base_head() {
+    let mut r = repo(
+        "a",
+        json!([
+            stacked_pr("promo", "failure", 90, &["x.rs"], Some("release"), Some("main"), None),
+            stacked_pr("loop", "failure", 80, &["x.rs"], Some("main"), Some("main"), None),
+            stacked_pr("feat", "success", 5, &["x.rs"], Some("main"), Some("feat/ok"), None),
+        ]),
+    );
+    r.default_branch = Some("main".into());
+    assert_eq!(order_ids(&r), ["feat", "loop", "promo"]);
+    clashes_agree(&r);
+}
+
+#[test]
+fn merge_order_preserves_discovery_order_on_ties() {
+    let r =
+        repo("a", json!([pr("9", "success", 10, &["x.rs"]), pr("10", "success", 10, &["x.rs"]),]));
+    assert_eq!(order_ids(&r), ["9", "10"]);
+    clashes_agree(&r);
+}
+
+#[test]
+fn old_board_json_without_stack_fields_deserializes() {
+    let r = repo("a", json!([pr("1", "success", 1, &["x.rs"])]));
+    assert_eq!(r.default_branch, None);
+    assert_eq!(r.items[0].base_ref, None);
+    assert_eq!(r.items[0].head_ref, None);
+    assert_eq!(r.items[0].stack, None);
+    let back = serde_json::to_value(&r).unwrap();
+    assert!(back.get("default_branch").is_none());
+    assert!(back["items"][0].get("base_ref").is_none());
+    assert!(back["items"][0].get("head_ref").is_none());
+    assert!(back["items"][0].get("stack").is_none());
+}
+
+#[test]
+fn lines_ready_excludes_upper_stacked_and_non_default_pr() {
+    let ready_ids = |r: Repo| -> Vec<String> {
+        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+        let all =
+            lines(&space, Some("a"), View::Status, Since::LastVisit, &clock(), &Default::default());
+        let mut inside = false;
+        let mut out = vec![];
+        for line in all {
+            match line {
+                Line::Section { key, .. } => inside = key == "ready",
+                Line::Item { repo, item, .. } if inside => {
+                    out.push(space.repos[repo].items[item].id.clone());
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+
+    let mut open_bottom = repo(
+        "a",
+        json!([
+            stacked_pr("1", "success", 1, &[], Some("main"), Some("feat/1"), Some((1, 1, 2))),
+            stacked_pr("2", "success", 1, &[], Some("main"), Some("feat/2"), Some((1, 2, 2))),
+            stacked_pr("3", "success", 1, &[], Some("release/v2"), Some("fix/3"), None),
+        ]),
+    );
+    open_bottom.default_branch = Some("main".into());
+    open_bottom.ready = vec!["1".into(), "2".into(), "3".into()];
+    assert_eq!(ready_ids(open_bottom), ["1"]);
+
+    let mut merged_bottom = repo(
+        "a",
+        json!([
+            {
+                "kind": "pr", "id": "1", "title": "1", "opened": NOW, "touched": NOW,
+                "closed": NOW, "merged": true, "ci": "success",
+                "base_ref": "main", "head_ref": "feat/1",
+                "stack": {"number": 1, "position": 1, "size": 2}
+            },
+            stacked_pr("2", "success", 1, &[], Some("main"), Some("feat/2"), Some((1, 2, 2))),
+        ]),
+    );
+    merged_bottom.default_branch = Some("main".into());
+    merged_bottom.ready = vec!["2".into()];
+    assert_eq!(ready_ids(merged_bottom), ["2"]);
+}

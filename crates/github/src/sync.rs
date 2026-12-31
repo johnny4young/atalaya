@@ -1,6 +1,7 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
 use atalaya_core::{
-    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
+    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, StackRef, github, iso,
+    oldest_shown,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,14 +151,14 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
 const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
 
-const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable baseRefName headRefName isCrossRepository stackEntry{position stack{number size}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
 fn listing(kind: Kind) -> String {
     let own = match kind {
         Kind::Pr => {
-            "mergedAt additions deletions isDraft files(first:100){nodes{path}} labels(first:10){nodes{name}}"
+            "mergedAt additions deletions isDraft baseRefName headRefName isCrossRepository stackEntry{position stack{number size}} files(first:100){nodes{path}} labels(first:10){nodes{name}}"
         }
         _ => "labels(first:10){nodes{name}}",
     };
@@ -620,6 +621,7 @@ impl Reader<'_> {
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
         repo.alerts_hidden = !read && repo.alerts.is_empty();
+        repo.default_branch = non_empty(text(pulse, "/defaultBranchRef/name"));
         repo.ready.clear();
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());
@@ -635,6 +637,7 @@ impl Reader<'_> {
                 open = all;
             }
         }
+        let mut candidates = vec![];
         for pr in &open {
             let id = number(pr, "/number").to_string();
             let Some(item) = repo.items.iter_mut().find(|i| i.is_open(Kind::Pr) && i.id == id)
@@ -648,8 +651,22 @@ impl Reader<'_> {
                 "MERGEABLE" => item.conflict = false,
                 _ => {}
             }
+            apply_stack(item, pr);
+            if repo.default_branch.as_deref().is_some_and(|d| item.head_ref.as_deref() == Some(d)) {
+                item.head_ref = None;
+            }
             let green = item.ci == Some(Ci::Success);
             if green && text(pr, "/mergeable") == "MERGEABLE" && pr["isDraft"] == Value::Bool(false)
+            {
+                candidates.push(id);
+            }
+        }
+        for id in candidates {
+            if repo
+                .items
+                .iter()
+                .find(|i| i.is_open(Kind::Pr) && i.id == id)
+                .is_some_and(|i| repo.is_stack_ready(i))
             {
                 repo.ready.push(id);
             }
@@ -748,6 +765,9 @@ fn blank(kind: Kind, id: &str, title: &str, at: i64) -> Item {
         files: vec![],
         images: 0,
         unchecked: 0,
+        base_ref: None,
+        head_ref: None,
+        stack: None,
     }
 }
 
@@ -772,6 +792,9 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     item.size = number(node, "/additions") + number(node, "/deletions");
     if closed.is_none() {
         item.files = nodes(node, "/files/nodes").map(|f| text(f, "/path").into()).collect();
+        if kind == Kind::Pr {
+            apply_stack(&mut item, node);
+        }
     }
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
@@ -779,6 +802,35 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
         item.unchecked = detail.unchecked().len();
     }
     item
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.into())
+}
+
+fn stack_ref(node: &Value) -> Option<StackRef> {
+    let num = number(node, "/stackEntry/stack/number");
+    let position = number(node, "/stackEntry/position");
+    let size = number(node, "/stackEntry/stack/size");
+    (num > 0 && position > 0 && size > 0 && position <= size).then_some(StackRef {
+        number: num,
+        position,
+        size,
+    })
+}
+
+fn apply_stack(item: &mut Item, node: &Value) {
+    if node.get("baseRefName").is_some() {
+        item.base_ref = non_empty(text(node, "/baseRefName"));
+    }
+    if node["isCrossRepository"] == Value::Bool(true) {
+        item.head_ref = None;
+    } else if node.get("headRefName").is_some() {
+        item.head_ref = non_empty(text(node, "/headRefName"));
+    }
+    if node.get("stackEntry").is_some() {
+        item.stack = stack_ref(node);
+    }
 }
 
 fn alert(node: &Value) -> Alert {

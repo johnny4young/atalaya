@@ -47,9 +47,109 @@ pub(crate) fn merge_rank(pr: &Item) -> (bool, u8, usize) {
     (pr.conflict, ci, pr.size)
 }
 
+fn direct_dep(parent: &Item, child: &Item, default_branch: Option<&str>) -> bool {
+    if let (Some(p), Some(c)) = (parent.stack, child.stack)
+        && p.number == c.number
+        && p.position < c.position
+    {
+        return true;
+    }
+    if let Some(base) = child.base_ref.as_deref().filter(|s| !s.is_empty())
+        && default_branch != Some(base)
+        && parent.head_ref.as_deref() == Some(base)
+        && parent.base_ref.as_deref() != Some(base)
+    {
+        return true;
+    }
+    false
+}
+
+fn reachability(all: &[&Item], default_branch: Option<&str>) -> Vec<Vec<bool>> {
+    let n = all.len();
+    let mut reach = vec![vec![false; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i != j && direct_dep(all[i], all[j], default_branch) {
+                reach[i][j] = true;
+            }
+        }
+    }
+    for k in 0..n {
+        for i in 0..n {
+            if !reach[i][k] {
+                continue;
+            }
+            for j in 0..n {
+                if i != j && reach[k][j] {
+                    reach[i][j] = true;
+                }
+            }
+        }
+    }
+    reach
+}
+
+fn order_prs<'a>(
+    subset: &[&'a Item],
+    all: &[&'a Item],
+    default_branch: Option<&str>,
+) -> Vec<&'a Item> {
+    let n = subset.len();
+    if n <= 1 {
+        return subset.to_vec();
+    }
+    let reach = reachability(all, default_branch);
+    let idx: Vec<usize> = subset
+        .iter()
+        .map(|pr| all.iter().position(|a| std::ptr::eq(*a, *pr)).expect("own pr"))
+        .collect();
+    let mut edges = vec![vec![]; n];
+    let mut in_deg = vec![0usize; n];
+    for u in 0..n {
+        for v in 0..n {
+            // Strict precedence from reachability collapses cycles so dependents stay after them.
+            if u != v && reach[idx[u]][idx[v]] && !reach[idx[v]][idx[u]] {
+                edges[u].push(v);
+                in_deg[v] += 1;
+            }
+        }
+    }
+    let mut done = vec![false; n];
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let next = (0..n)
+            .filter(|&k| !done[k] && in_deg[k] == 0)
+            .min_by_key(|&k| merge_rank(subset[k]))
+            .expect("strict partial order is acyclic");
+        done[next] = true;
+        out.push(subset[next]);
+        for &v in &edges[next] {
+            in_deg[v] -= 1;
+        }
+    }
+    out
+}
+
 impl Repo {
     pub fn failing_prs(&self) -> impl Iterator<Item = &Item> {
         self.open_prs().filter(|p| p.ci == Some(Ci::Failure))
+    }
+
+    pub fn is_stack_ready(&self, item: &Item) -> bool {
+        let on_default = match (
+            self.default_branch.as_deref().filter(|s| !s.is_empty()),
+            item.base_ref.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            (Some(def), Some(base)) => base == def,
+            _ => true,
+        };
+        let bottom = item.stack.is_none_or(|s| {
+            !self.open_prs().any(|other| {
+                !std::ptr::eq(other, item)
+                    && other.stack.is_some_and(|o| o.number == s.number && o.position < s.position)
+            })
+        });
+        on_default && bottom
     }
 
     /// Nobody can tell whether it has alerts.
@@ -67,33 +167,46 @@ impl Repo {
         old
     }
 
-    pub fn clashes(&self) -> Vec<Clash<'_>> {
-        let prs: Vec<_> = self.open_prs().filter(|p| !p.files.is_empty()).collect();
-        let mut out = vec![];
+    fn ordered_clashes(&self) -> (Vec<&Item>, Vec<Clash<'_>>) {
+        let all: Vec<_> = self.open_prs().collect();
+        let prs: Vec<_> = all.iter().copied().filter(|p| !p.files.is_empty()).collect();
+        let mut pairs = vec![];
+        let mut unique: Vec<&Item> = vec![];
         for (n, a) in prs.iter().enumerate() {
             for b in &prs[n + 1..] {
                 let files = a.files.iter().filter(|f| !is_noise(f) && b.files.contains(f)).count();
                 if files > 0 {
-                    let mut pair = [*a, *b];
-                    pair.sort_by_key(|p| merge_rank(p));
-                    out.push(Clash { prs: pair, files });
+                    pairs.push((*a, *b, files));
+                    for pr in [*a, *b] {
+                        if !unique.iter().any(|p| std::ptr::eq(*p, pr)) {
+                            unique.push(pr);
+                        }
+                    }
                 }
             }
         }
-        out
+        let def = self.default_branch.as_deref().filter(|s| !s.is_empty());
+        let ordered = order_prs(&unique, &all, def);
+        let pos = |pr: &Item| ordered.iter().position(|p| std::ptr::eq(*p, pr)).expect("in order");
+        let clashes = pairs
+            .into_iter()
+            .map(|(a, b, files)| {
+                let pair = if pos(a) < pos(b) { [a, b] } else { [b, a] };
+                Clash { prs: pair, files }
+            })
+            .collect();
+        (ordered, clashes)
+    }
+
+    pub fn clashes(&self) -> Vec<Clash<'_>> {
+        self.ordered_clashes().1
     }
 
     /// PRs that clash with another one, in the suggested merge order, with the ids they clash with.
     pub fn merge_order(&self) -> Vec<(&Item, Vec<&str>)> {
-        let clashes = self.clashes();
-        let mut prs: Vec<&Item> = vec![];
-        for pr in clashes.iter().flat_map(|c| c.prs) {
-            if !prs.iter().any(|p| std::ptr::eq(*p, pr)) {
-                prs.push(pr);
-            }
-        }
-        prs.sort_by_key(|p| merge_rank(p));
-        prs.into_iter()
+        let (ordered, clashes) = self.ordered_clashes();
+        ordered
+            .into_iter()
             .map(|pr| {
                 let with = clashes.iter().filter_map(|c| match c.prs {
                     [a, b] if std::ptr::eq(a, pr) => Some(b.id.as_str()),

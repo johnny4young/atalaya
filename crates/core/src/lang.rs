@@ -414,6 +414,13 @@ impl Lang {
         }
     }
 
+    pub fn stack_position(self, n: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("Stack {n} of {total}"),
+            Lang::Es => format!("Stack {n} de {total}"),
+        }
+    }
+
     pub fn with(self, what: &str) -> String {
         match self {
             Lang::En => format!("with {what}"),
