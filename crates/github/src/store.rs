@@ -1,5 +1,5 @@
 use crate::{Fault, Saved, picture_file};
-use atalaya_core::{Detail, Item, Snapshot, Space};
+use atalaya_core::{Detail, Group, Item, Snapshot, Space};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -37,16 +37,39 @@ pub struct Own {
     pub last_seen: i64,
     /// Repos created after this are announced as new.
     pub repos_seen: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
 }
 
 impl Own {
     /// What a board says about how it was set up.
     fn of(board: &Snapshot) -> Self {
-        let picks = board.spaces.iter().map(|s| Pick {
+        let picks = board.spaces.iter().filter(|s| !s.is_virtual()).map(|s| Pick {
             owner: s.owner.clone(),
             repos: s.own().iter().map(|r| r.name.clone()).collect(),
         });
         Self { picks: picks.collect(), repos_seen: board.now, ..Self::default() }
+    }
+
+    /// Drops pinned and grouped refs that are no longer picked, keeping emptied groups.
+    pub fn prune_unpicked(&mut self) {
+        let picked: HashSet<String> = self
+            .picks
+            .iter()
+            .flat_map(|pick| {
+                pick.repos.iter().map(move |repo| format!("{}/{repo}", pick.owner).to_lowercase())
+            })
+            .collect();
+        let keeps = |key: &String| {
+            let norm = key.trim().to_lowercase();
+            norm.contains('/') && picked.contains(&norm)
+        };
+        self.pinned.retain(keeps);
+        for group in &mut self.groups {
+            group.repos.retain(keeps);
+        }
     }
 }
 
@@ -433,10 +456,7 @@ fn is_name(name: &str) -> bool {
 
 /// Every repo with something on a board, also the ones of others.
 fn on(board: &Snapshot) -> HashSet<String> {
-    let of = |s: &Space| -> Vec<String> {
-        let name = |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].name).to_lowercase();
-        (0..s.repos.len()).map(name).collect()
-    };
+    let of = |s: &Space| -> Vec<String> { (0..s.repos.len()).map(|r| s.key_of(r)).collect() };
     board.spaces.iter().flat_map(of).collect()
 }
 
@@ -482,5 +502,53 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 impl From<io::Error> for Fault {
     fn from(error: io::Error) -> Self {
         Fault::Other(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Own, Pick, on};
+    use atalaya_core::{Repo, Snapshot, Space};
+
+    #[test]
+    fn own_of_ignores_all_and_group_spaces() {
+        let mut board = Snapshot {
+            now: 42,
+            last_visit: 10,
+            spaces: vec![
+                Space {
+                    name: "Personal".into(),
+                    owner: "me".into(),
+                    repos: vec![Repo::empty("app")],
+                    group: false,
+                },
+                Space {
+                    name: "org".into(),
+                    owner: "org".into(),
+                    repos: vec![Repo::empty("app")],
+                    group: false,
+                },
+            ],
+        };
+        board.gather();
+        board.spaces.push(Space {
+            name: "Focus".into(),
+            owner: String::new(),
+            repos: vec![Repo { from: Some("me".into()), ..Repo::empty("app") }],
+            group: true,
+        });
+
+        let own = Own::of(&board);
+        assert_eq!(
+            own.picks,
+            vec![
+                Pick { owner: "me".into(), repos: vec!["app".into()] },
+                Pick { owner: "org".into(), repos: vec!["app".into()] },
+            ]
+        );
+        assert!(on(&board).contains("me/app"));
+        assert!(on(&board).contains("org/app"));
+        assert!(!on(&board).contains("me/me/app"));
+        assert!(!on(&board).contains("org/org/app"));
     }
 }

@@ -61,8 +61,10 @@ fn a_repo_climbs_when_it_breaks() {
         name: "s".into(),
         owner: "s".into(),
         repos: vec![repo("a", json!([])), repo("b", json!([pr("1", "success", 1, &[])]))],
+        group: false,
     };
-    let order = |s: &Space| s.order(Sort::Status, false, &clock(), clock().period(Since::Today));
+    let order =
+        |s: &Space| s.order(Sort::Status, false, &clock(), clock().period(Since::Today), &[]);
     assert_eq!(order(&s), [0, 1]);
     s.repos[1].items[0].ci = Some(Ci::Failure);
     assert_eq!(order(&s), [1, 0]);
@@ -110,7 +112,7 @@ fn a_date_of_another_year_says_which() {
 #[test]
 fn the_panel_does_not_deny_the_warning_of_the_row() {
     let say = |repo: Repo| -> Vec<String> {
-        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo], group: false };
         let view = View::Status;
         let all = lines(&space, Some("a"), view, Since::LastVisit, &clock(), &Default::default());
         let text = |line| match line {

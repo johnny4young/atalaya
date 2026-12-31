@@ -1,6 +1,6 @@
 //! What is kept on disk, always in a folder made for the test.
-use atalaya_core::{Detail, Item, Repo, Snapshot, Space};
-use atalaya_github::{Home, Own, Pick, Saved, Settings, picture_file};
+use atalaya_core::{Detail, Group, Item, Repo, Snapshot, Space};
+use atalaya_github::{Home, Own, Pick, Saved, Settings, arrange, picture_file};
 use std::{
     fs,
     io::{BufRead, BufReader},
@@ -47,7 +47,7 @@ fn picks(owner: &str, repos: &[&str]) -> Vec<Pick> {
 fn board(repos: &[&str]) -> Snapshot {
     let mut repos: Vec<Repo> = repos.iter().map(|name| Repo::empty(name)).collect();
     repos.push(Repo { owner: Some("team".into()), ..Repo::empty("web") });
-    let space = Space { name: "Personal".into(), owner: "me".into(), repos };
+    let space = Space { name: "Personal".into(), owner: "me".into(), repos, group: false };
     Snapshot { now: 100, last_visit: 50, spaces: vec![space] }
 }
 
@@ -286,4 +286,131 @@ fn one_copy_at_a_time_until_its_process_ends() {
     assert!(lock.is_some() && home.lock().unwrap().is_none());
     drop(lock);
     assert!(home.lock().unwrap().is_some());
+}
+
+#[test]
+fn own_defaults_and_partial_groups_deserialize_cleanly() {
+    let legacy: Own =
+        serde_json::from_str(r#"{"picks":[{"owner":"me","repos":["app"]}]}"#).unwrap();
+    assert!(legacy.groups.is_empty());
+    assert!(legacy.pinned.is_empty());
+
+    let encoded = serde_json::to_value(&legacy).unwrap();
+    assert!(encoded.get("groups").is_none());
+    assert!(encoded.get("pinned").is_none());
+
+    let folder = Folder::new("partial-groups");
+    let store = folder.home().store("me").unwrap();
+    folder.put(
+        "accounts/me/settings.json",
+        r#"{"picks":[{"owner":"me","repos":["app"]}],"groups":[{"name":"x"}]}"#,
+    );
+    let own = store.own();
+    assert_eq!(own.picks, picks("me", &["app"]));
+    assert_eq!(own.groups, vec![Group { name: "x".into(), repos: vec![] }]);
+    assert!(!folder.has("accounts/me/settings.broken.json"));
+
+    let full = Own {
+        picks: picks("me", &["app", "lib"]),
+        groups: vec![Group { name: "Core".into(), repos: vec!["me/app".into()] }],
+        pinned: vec!["me/lib".into()],
+        ..Own::default()
+    };
+    store.save_own(&full).unwrap();
+    assert_eq!(store.own(), full);
+}
+
+#[test]
+fn prune_unpicked_drops_removed_and_malformed_refs_but_keeps_empty_groups() {
+    let mut own = Own {
+        picks: vec![
+            Pick { owner: "me".into(), repos: vec!["app".into()] },
+            Pick { owner: "org".into(), repos: vec!["web".into()] },
+        ],
+        groups: vec![
+            Group {
+                name: "Keep".into(),
+                repos: vec![
+                    "  ME/app ".into(),
+                    "me/web".into(),
+                    "org/web".into(),
+                    "malformed".into(),
+                ],
+            },
+            Group { name: "BecomesEmpty".into(), repos: vec!["me/gone".into()] },
+        ],
+        pinned: vec!["ORG/web".into(), "me/web".into(), "bad".into()],
+        ..Own::default()
+    };
+    own.prune_unpicked();
+    assert_eq!(own.pinned, vec!["ORG/web"]);
+    assert_eq!(
+        own.groups,
+        vec![
+            Group { name: "Keep".into(), repos: vec!["  ME/app ".into(), "org/web".into()] },
+            Group { name: "BecomesEmpty".into(), repos: vec![] },
+        ]
+    );
+}
+
+#[test]
+fn broken_settings_recovery_ignores_all_space() {
+    let folder = Folder::new("broken-all");
+    let store = folder.home().store("me").unwrap();
+    let mut s = saved("me", &["app"]);
+    s.board.spaces.push(Space {
+        name: "org".into(),
+        owner: "org".into(),
+        repos: vec![Repo::empty("web")],
+        group: false,
+    });
+    s.board.gather();
+    assert!(s.board.spaces[0].is_all());
+    store.save(&s).unwrap();
+    folder.put("accounts/me/settings.json", r#"{"picks": 3}"#);
+
+    let recovered = store.own();
+    assert!(recovered.picks.iter().all(|p| !p.owner.is_empty()));
+    assert_eq!(
+        recovered.picks,
+        vec![
+            Pick { owner: "me".into(), repos: vec!["app".into()] },
+            Pick { owner: "org".into(), repos: vec!["web".into()] },
+        ]
+    );
+    assert!(folder.has("accounts/me/settings.broken.json"));
+}
+
+#[test]
+fn arrange_ignores_all_and_group_spaces() {
+    let mut snap = board(&["app"]);
+    snap.spaces.push(Space {
+        name: "org".into(),
+        owner: "org".into(),
+        repos: vec![Repo::empty("web")],
+        group: false,
+    });
+    snap.gather();
+    snap.gather_groups(&[Group { name: "Focus".into(), repos: vec!["me/app".into()] }]);
+    snap.spaces.push(Space {
+        name: "Manual".into(),
+        owner: String::new(),
+        repos: vec![
+            Repo { from: Some("me".into()), ..Repo::empty("app") },
+            Repo { owner: Some("team".into()), ..Repo::empty("web") },
+        ],
+        group: true,
+    });
+
+    let chosen = vec![
+        Pick { owner: "me".into(), repos: vec!["app".into()] },
+        Pick { owner: "org".into(), repos: vec!["web".into()] },
+    ];
+    let changed = arrange(&mut snap, "me", &chosen);
+    assert!(!changed);
+    assert_eq!(snap.spaces.len(), 2);
+    assert!(snap.spaces.iter().all(|s| !s.is_virtual() && !s.owner.is_empty()));
+    assert_eq!(snap.spaces[0].own().len(), 1);
+    let elsewhere: Vec<_> = snap.spaces[0].repos.iter().filter(|r| r.owner.is_some()).collect();
+    assert_eq!(elsewhere.len(), 1);
 }
