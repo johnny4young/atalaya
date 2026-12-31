@@ -79,14 +79,89 @@ echo 'Open this URL to continue in your web browser: https://github.com/login/de
 }
 
 #[test]
-fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
+fn older_gh_versions_work_without_no_refresh() {
+    for version in ["2.17.0", "2.48.0", "2.102.0", "DEV"] {
+        let name = format!("older-{version}");
+        let gh = gh(
+            &name,
+            &format!(
+                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
+[ "$*" = "auth token --hostname=github.com" ]"#
+            ),
+        );
+        assert_eq!(access(&gh), Ok(()), "{version}");
+    }
+}
+
+#[test]
+fn gh_with_no_refresh_support_is_called_with_no_refresh() {
+    for version in ["2.103.0", "2.108.0"] {
+        let name = format!("no-refresh-{version}");
+        let gh = gh(
+            &name,
+            &format!(
+                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
+[ "$*" = "auth token --hostname=github.com --no-refresh" ] || exit 9
+line="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+chunk="$line$line$line$line"
+chunk="$chunk$chunk$chunk$chunk"
+i=0
+while [ "$i" -lt 200 ]; do
+    printf '%s\n' "$chunk"
+    printf '%s\n' "$chunk" >&2
+    i=$((i + 1))
+done
+exit 0"#
+            ),
+        );
+        assert_eq!(access(&gh), Ok(()), "{version}");
+    }
+}
+
+#[test]
+fn gh_version_is_cached_across_access_and_blame() {
     let gh = gh(
-        "old-session",
-        r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
-[ "$*" = "auth token --hostname=github.com" ]"#,
+        "version-cached",
+        r#"[ "$1" = --version ] && { echo x >> "$0.count"; echo 'gh version 2.47.0'; exit 0; }
+echo 'no oauth token found for github.com' >&2; exit 1"#,
     );
-    assert_eq!(access(&gh), Ok(()));
-    assert!(!at("old-session").with_extension("asked").exists());
+    assert_eq!(access(&gh), Err(Fault::Outdated(at("version-cached"))));
+    let count = std::fs::read_to_string(at("version-cached").with_extension("count")).unwrap();
+    assert_eq!(count.lines().count(), 1);
+}
+
+#[test]
+fn access_classifies_stderr_errors() {
+    for (name, version, stderr, expected) in [
+        ("err-no-oauth", "2.108.0", "no oauth token found for github.com", Fault::LoggedOut),
+        (
+            "err-expired",
+            "2.108.0",
+            "the token for github.com has expired; please run 'gh auth login' to re-authenticate",
+            Fault::LoggedOut,
+        ),
+        (
+            "err-connect",
+            "2.108.0",
+            "error connecting to api.github.com",
+            Fault::Other("error connecting to api.github.com".into()),
+        ),
+        (
+            "err-outdated",
+            "2.47.0",
+            "no oauth token found for github.com",
+            Fault::Outdated(at("err-outdated")),
+        ),
+    ] {
+        let gh = gh(
+            name,
+            &format!(
+                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
+printf '%s\n' "{stderr}" >&2; exit 1"#
+            ),
+        );
+        assert_eq!(access(&gh), Err(expected), "{name}");
+    }
 }
 
 #[test]

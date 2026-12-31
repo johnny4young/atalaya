@@ -5,12 +5,18 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 const AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(90);
+/// Covers `gh`'s 2-minute `refreshExchangeTimeout` plus a persist margin.
+const GRACE: Duration = Duration::from_secs(130);
+const PROBE_PATIENCE: Duration = Duration::from_secs(5);
+const PROBE_GRACE: Duration = Duration::from_secs(2);
+/// First `gh` release with `auth token --no-refresh`.
+const NO_REFRESH: (u32, u32) = (2, 103);
 const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
@@ -66,6 +72,7 @@ pub trait Source: Send + Sync {
 #[derive(Debug)]
 pub struct Gh {
     program: PathBuf,
+    version: OnceLock<Option<(u32, u32)>>,
 }
 
 /// An app opened from the Finder or the Start menu does not get the PATH of the terminal.
@@ -104,18 +111,26 @@ impl Gh {
     }
 
     pub fn at(program: PathBuf) -> Self {
-        Self { program }
+        Self { program, version: OnceLock::new() }
+    }
+
+    fn version(&self) -> Result<Option<(u32, u32)>, Fault> {
+        if let Some(&cached) = self.version.get() {
+            return Ok(cached);
+        }
+        let (done, out, _) = self.run_with(&["--version"], None, PROBE_PATIENCE, PROBE_GRACE)?;
+        let found = done.then(|| version(&String::from_utf8_lossy(&out))).flatten();
+        let _ = self.version.set(found);
+        Ok(found)
     }
 
     fn check_age(&self) -> Result<(), Fault> {
-        let said = self.run(&["--version"], None);
-        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
-        let old = version.is_some_and(|version| version < NEEDED);
+        let old = self.version().ok().flatten().is_some_and(|version| version < NEEDED);
         if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
     }
 
-    /// An old `gh` fails without saying that its age is why. Only asked then, so what works
-    /// costs nothing more.
+    /// An old `gh` fails without saying that its age is why. The version is read once per `Gh`
+    /// and reused here.
     fn blame(&self, fault: Fault) -> Fault {
         self.check_age().err().unwrap_or(fault)
     }
@@ -150,6 +165,16 @@ impl Gh {
     }
 
     fn run(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
+        self.run_with(args, input, PATIENCE, GRACE)
+    }
+
+    fn run_with(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        patience: Duration,
+        grace: Duration,
+    ) -> Result<(bool, Vec<u8>, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
         let mut command = self.command(args);
         if input.is_some() {
@@ -171,26 +196,62 @@ impl Gh {
                 err.read_to_string(&mut all).ok();
                 all
             });
-            let done = wait(&mut child).map_err(broken)?;
+            let done = wait_with(&mut child, patience, grace).map_err(broken)?;
             let out = out.join().unwrap().map_err(broken)?;
             Ok((done, out, err.join().unwrap()))
         })
     }
 }
 
+#[cfg(unix)]
+fn send_term(child: &Child) {
+    let Some(pid) = i32::try_from(child.id()).ok().filter(|&p| p > 0) else {
+        return;
+    };
+    // Child has not been reaped yet, so pid still names it.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+}
+
 fn wait(child: &mut Child) -> std::io::Result<bool> {
+    wait_with(child, PATIENCE, GRACE)
+}
+
+fn wait_with(child: &mut Child, patience: Duration, grace: Duration) -> std::io::Result<bool> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
         }
-        if start.elapsed() > PATIENCE {
-            child.kill()?;
-            child.wait()?;
-            return Err(std::io::ErrorKind::TimedOut.into());
+        if start.elapsed() > patience {
+            break;
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    #[cfg(unix)]
+    {
+        send_term(child);
+        let term_start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.code().is_some() {
+                    Ok(status.success())
+                } else {
+                    Err(std::io::ErrorKind::TimedOut.into())
+                };
+            }
+            if term_start.elapsed() > grace {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    child.kill()?;
+    child.wait()?;
+    Err(std::io::ErrorKind::TimedOut.into())
 }
 
 /// `None` for a development build, which names no version or a commit after a dash.
@@ -205,7 +266,7 @@ fn fault(said: &str) -> Fault {
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     // GitHub was reached, and it is the one that ran out of time.
     let gave_up = has(&["http 504", "while executing your query"]);
-    if has(&["http 401", "bad credentials", "gh auth login", "not logged"]) {
+    if has(&["http 401", "bad credentials", "gh auth login", "not logged", "no oauth token"]) {
         Fault::LoggedOut
     } else if has(&["rate limit", "http 429", "abuse detection"]) {
         Fault::Limited
@@ -309,7 +370,10 @@ impl Door for GhDoor {
     }
 
     fn updated(&self) -> Result<(), Fault> {
-        first(Gh::all(), |gh| gh.check_age())
+        first(Gh::all(), |gh| {
+            gh.version()?;
+            gh.check_age()
+        })
     }
 }
 
@@ -329,15 +393,39 @@ pub fn first<T>(
     Err(old.unwrap_or(Fault::NoGh))
 }
 
-/// Whether `gh` has a session. It asks nothing to GitHub.
+/// Whether `gh` has a session. On `gh >= 2.103`, `--no-refresh` keeps the check local so it
+/// never rotates an expiring token.
 pub fn access(gh: &Gh) -> Result<(), Fault> {
+    let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
+    let args: &[&str] = if gh.version()?.is_some_and(|v| v >= NO_REFRESH) {
+        &["auth", "token", HOST, "--no-refresh"]
+    } else {
+        &["auth", "token", HOST]
+    };
     // The token goes nowhere: only whether there is one matters.
-    let mut asks = gh.command(&["auth", "token", HOST]);
-    let status = asks.stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err(gh.blame(Fault::LoggedOut)),
-        Err(e) => Err(Fault::Other(format!("gh: {e}"))),
+    let mut command = gh.command(args);
+    let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
+    let mut err = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        err.read_to_string(&mut all).ok();
+        all
+    });
+    match wait(&mut child) {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            let err = reader.join().unwrap_or_default();
+            let reason = if err.trim().is_empty() {
+                Fault::LoggedOut
+            } else {
+                match fault(&err) {
+                    Fault::LoggedOut => Fault::LoggedOut,
+                    _ => Fault::Other(err.trim().lines().next().unwrap_or("gh failed").to_string()),
+                }
+            };
+            Err(gh.blame(reason))
+        }
+        Err(e) => Err(broken(e)),
     }
 }
 
@@ -413,6 +501,7 @@ mod tests {
     #[test]
     fn faults_say_what_to_do_next() {
         assert_eq!(fault("gh: Bad credentials (HTTP 401)"), Fault::LoggedOut);
+        assert_eq!(fault("no oauth token found for github.com"), Fault::LoggedOut);
         assert_eq!(fault("error connecting to api.github.com"), Fault::Offline);
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
         assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
@@ -435,5 +524,91 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
+    }
+
+    #[cfg(unix)]
+    struct Remove(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_ready(child: &mut Child) {
+        let mut ready = [0u8; 5];
+        child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_sends_sigterm_before_killing() {
+        let marker = std::env::temp_dir().join(format!(
+            "atalaya-term-marker-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let _guard = Remove(marker.clone());
+        let script = r#"sleep 5 >/dev/null & p=$!
+trap 'kill "$p" 2>/dev/null; printf done > "$MARKER"; exit 0' TERM
+printf ready
+wait "$p""#;
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .env("MARKER", &marker)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_ready(&mut child);
+        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        assert!(matches!(done, Ok(true)), "got {done:?}");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_preserves_nonzero_exit_during_grace() {
+        let script = r#"sleep 5 >/dev/null & p=$!
+trap 'kill "$p" 2>/dev/null; exit 1' TERM
+printf ready
+wait "$p""#;
+        let mut child =
+            Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        wait_ready(&mut child);
+        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        assert!(matches!(done, Ok(false)), "got {done:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_escalates_to_sigkill_after_grace() {
+        let script = r#"trap '' TERM; printf ready; exec sleep 10"#;
+        let mut child =
+            Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        wait_ready(&mut child);
+        let start = Instant::now();
+        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_millis(200));
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "got {done:?}"
+        );
+        assert!(elapsed >= Duration::from_millis(280), "elapsed {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "elapsed {elapsed:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_times_out_when_killed_by_sigterm() {
+        let mut child = Command::new("sleep").arg("10").spawn().unwrap();
+        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        assert!(
+            matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "got {done:?}"
+        );
     }
 }
