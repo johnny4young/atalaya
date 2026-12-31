@@ -670,3 +670,193 @@ fn the_list_has_every_owner_and_page() {
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
+
+fn path_nodes(prefix: &str, count: usize) -> Vec<Value> {
+    (0..count).map(|i| json!({"path": format!("{prefix}{i}.rs")})).collect()
+}
+
+fn rest_files(prefix: &str, count: usize) -> Value {
+    json!(
+        (0..count)
+            .map(|i| json!({"filename": format!("{prefix}{i}.rs"), "additions": 1, "deletions": 0, "patch": "+a"}))
+            .collect::<Vec<_>>()
+    )
+}
+
+fn pr_with_files(number: usize, updated: i64, closed: Option<i64>, files: Value) -> Value {
+    json!({
+        "number": number, "title": format!("PR {number}"), "body": "",
+        "createdAt": iso(NOW - 90_000), "updatedAt": iso(updated), "closedAt": closed.map(iso),
+        "mergedAt": closed.map(iso), "additions": 100, "deletions": 0, "author": {"login": "you", "__typename": "User"},
+        "files": files, "labels": {"nodes": []},
+    })
+}
+
+fn files_page(nodes: Vec<Value>, has_next: bool, cursor: &str) -> Value {
+    json!({"repository": {"pullRequest": {"files": {
+        "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
+        "nodes": nodes,
+    }}}})
+}
+
+#[test]
+fn refresh_paginates_open_pr_files_for_clashes_and_caps_at_500() {
+    let pr1 = pr_with_files(
+        1,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "p2"}, "nodes": path_nodes("a", 100)}),
+    );
+    let pr2 = pr_with_files(
+        2,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": [{"path": "late.rs"}]}),
+    );
+    let pr3_closed = pr_with_files(
+        3,
+        NOW - 100,
+        Some(NOW - 100),
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "c2"}, "nodes": path_nodes("c", 100)}),
+    );
+    let pr4_huge = pr_with_files(
+        4,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "h2"}, "nodes": path_nodes("h1_", 100)}),
+    );
+    let open = vec![pr1, pr2, pr4_huge.clone()];
+    let moved = vec![open[0].clone(), open[1].clone(), pr3_closed, pr4_huge];
+    let history = json!({"repository": {"defaultBranchRef": {"target": {"history": {
+        "pageInfo": {"hasNextPage": false}, "nodes": [],
+    }}}}});
+
+    let fake = Fake::default()
+        .says(
+            "pullRequest(number:1){files(first:100,after:\"p2\")",
+            files_page(vec![json!({"path": "late.rs"})], false, ""),
+        )
+        .says(
+            "pullRequest(number:4){files(first:100,after:\"h2\")",
+            files_page(path_nodes("h2_", 100), true, "h3"),
+        )
+        .says(
+            "pullRequest(number:4){files(first:100,after:\"h3\")",
+            files_page(path_nodes("h3_", 100), true, "h4"),
+        )
+        .says(
+            "pullRequest(number:4){files(first:100,after:\"h4\")",
+            files_page(path_nodes("h4_", 100), true, "h5"),
+        )
+        .says(
+            "pullRequest(number:4){files(first:100,after:\"h5\")",
+            files_page(path_nodes("h5_", 100), true, "h6"),
+        )
+        .says(
+            "rateLimit",
+            pulse(
+                "aaaaaaa1",
+                NOW - 100,
+                vec![
+                    checks(1, "SUCCESS", "SUCCESS"),
+                    checks(2, "SUCCESS", "SUCCESS"),
+                    checks(4, "SUCCESS", "SUCCESS"),
+                ],
+            ),
+        )
+        .says("pullRequests(states:OPEN", page("pullRequests", open))
+        .says("pullRequests(first:40", page("pullRequests", moved))
+        .says("issues(", page("issues", vec![]))
+        .says("history(", history)
+        .says("releases(", page("releases", vec![]))
+        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+
+    let repo = &saved.board.spaces[0].repos[0];
+    let asked = fake.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|q| q.contains("files(first:100){pageInfo{hasNextPage endCursor} nodes{path}}"))
+    );
+    assert!(
+        !asked.iter().any(|q| q.contains("pullRequest(number:3)")),
+        "closed PR must not paginate files"
+    );
+    assert!(!asked.iter().any(|q| q.contains("after:\"h6\"")), "pagination must stop at 500 files");
+
+    let item1 = find(&saved, Kind::Pr, "1");
+    assert_eq!(item1.files.len(), 101);
+    assert!(item1.files.iter().any(|f| f == "late.rs"));
+
+    let item4 = find(&saved, Kind::Pr, "4");
+    assert_eq!(item4.files.len(), 500);
+
+    let clashes = repo.clashes();
+    assert_eq!(clashes.len(), 1, "overlap past file 100 must be detected");
+    let order = repo.merge_order();
+    assert_eq!(order.len(), 2);
+}
+
+#[test]
+fn fetch_paginates_pr_files_records_total_and_caps_at_500() {
+    let (_, saved) = first();
+    let pr = find(&saved, Kind::Pr, "1");
+    let pr_answer = |changed: Option<usize>| {
+        let mut it = json!({
+            "author": {"login": "me"}, "body": "Text", "bodyHTML": "", "updatedAt": iso(NOW), "additions": 1, "deletions": 0,
+            "comments": {"nodes": []}, "reviews": {"nodes": []},
+            "reviewThreads": {"nodes": []}, "statusCheckRollup": {"contexts": {"nodes": []}},
+        });
+        if let Some(n) = changed {
+            it["changedFiles"] = json!(n);
+        }
+        json!({"repository": {"it": it}})
+    };
+
+    // 180 files across 2 pages.
+    let fake = Fake::default()
+        .says("it:pullRequest", pr_answer(Some(180)))
+        .says("page=2", rest_files("b", 80))
+        .says("/pulls/1/files?per_page=100", rest_files("a", 100));
+    let (detail, _) = fetch(&fake, "me", "app", pr, NOW + 9).unwrap();
+    assert_eq!(detail.files.len(), 180);
+    assert_eq!(detail.total_files, Some(180));
+    assert!(fake.asked()[0].contains("changedFiles"));
+
+    // 650 files capped at 500 (no page=6).
+    let fake = Fake::default()
+        .says("it:pullRequest", pr_answer(Some(650)))
+        .says("page=2", rest_files("p2_", 100))
+        .says("page=3", rest_files("p3_", 100))
+        .says("page=4", rest_files("p4_", 100))
+        .says("page=5", rest_files("p5_", 100))
+        .says("/pulls/1/files?per_page=100", rest_files("p1_", 100));
+    let (detail, _) = fetch(&fake, "me", "app", pr, NOW + 9).unwrap();
+    assert_eq!(detail.files.len(), 500);
+    assert_eq!(detail.total_files, Some(650));
+    assert!(!fake.asked().iter().any(|q| q.contains("page=6")));
+
+    // Exactly 100 files stops after page 1 (no page=2).
+    let fake = Fake::default()
+        .says("it:pullRequest", pr_answer(Some(100)))
+        .says("/pulls/1/files?per_page=100", rest_files("a", 100));
+    let (detail, _) = fetch(&fake, "me", "app", pr, NOW + 9).unwrap();
+    assert_eq!(detail.files.len(), 100);
+    assert_eq!(detail.total_files, Some(100));
+    assert!(!fake.asked().iter().any(|q| q.contains("page=2")));
+
+    // Missing changedFiles yields None and stops on empty page 2.
+    let fake = Fake::default()
+        .says("it:pullRequest", pr_answer(None))
+        .says("page=2", json!([]))
+        .says("/pulls/1/files?per_page=100", rest_files("a", 100));
+    let (detail, _) = fetch(&fake, "me", "app", pr, NOW + 9).unwrap();
+    assert_eq!(detail.files.len(), 100);
+    assert_eq!(detail.total_files, None);
+    assert!(fake.asked().iter().any(|q| q.contains("page=2")));
+}

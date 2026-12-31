@@ -1,10 +1,11 @@
-use crate::{Fault, Source, login, nodes, number, part, text, when};
+use crate::{Fault, Source, login, nodes, number, part, sync::MOST_PR_FILES, text, when};
 use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// Failed checks whose log is read. More than these fail for the same reason.
 const LOGS: usize = 3;
+const PR_FILES_PAGE: usize = 100;
 
 /// The full text of an item, and where each of its pictures can be read right now.
 pub fn fetch(
@@ -48,7 +49,7 @@ pub fn fetch(
                 Kind::Pr => (
                     "pullRequest",
                     format!(
-                        "additions deletions reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
+                        "additions deletions changedFiles reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
                     ),
                 ),
                 _ => ("issue", String::new()),
@@ -85,8 +86,11 @@ pub fn fetch(
             }
             detail.comments.sort_by_key(|c| c.at);
             if item.kind == Kind::Pr {
-                let path = format!("{place}/pulls/{}/files?per_page=100", item.id);
-                detail.files = files(&json(source.rest(&path)?));
+                detail.total_files = it
+                    .get("changedFiles")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok());
+                detail.files = pr_files(source, &place, &item.id, detail.total_files)?;
                 if item.closed.is_none() {
                     detail.failures = failures(source, &place, it);
                 }
@@ -98,6 +102,35 @@ pub fn fetch(
 
 fn json(text: String) -> Value {
     serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn pr_files(
+    source: &dyn Source,
+    place: &str,
+    id: &str,
+    total: Option<usize>,
+) -> Result<Vec<File>, Fault> {
+    let mut out = vec![];
+    for page in 1.. {
+        let path = if page == 1 {
+            format!("{place}/pulls/{id}/files?per_page={PR_FILES_PAGE}")
+        } else {
+            format!("{place}/pulls/{id}/files?per_page={PR_FILES_PAGE}&page={page}")
+        };
+        let batch = files(&json(source.rest(&path)?));
+        let got = batch.len();
+        if got == 0 {
+            break;
+        }
+        out.extend(batch.into_iter().take(MOST_PR_FILES - out.len()));
+        if got < PR_FILES_PAGE
+            || out.len() >= MOST_PR_FILES
+            || total.is_some_and(|t| out.len() >= t)
+        {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 fn files(list: &Value) -> Vec<File> {

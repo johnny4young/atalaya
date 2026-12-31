@@ -16,6 +16,8 @@ const AT_ONCE: usize = 5;
 const MINE_EVERY: i64 = 10 * 60;
 /// Commits read at once, unless the board shows more.
 const MOST_COMMITS: usize = 1000;
+/// Changed file paths read per PR for clash detection and the reader.
+pub(crate) const MOST_PR_FILES: usize = 500;
 /// The usual time between releases needs more of them than the board shows.
 const EARLIER_RELEASES: i64 = 60 * DAY;
 /// Open PRs whose checks come with the question about a repo: the ones it had, up to a page.
@@ -157,7 +159,7 @@ const ACTOR: &str = "author{__typename login}";
 fn listing(kind: Kind) -> String {
     let own = match kind {
         Kind::Pr => {
-            "mergedAt additions deletions isDraft files(first:100){nodes{path}} labels(first:10){nodes{name}}"
+            "mergedAt additions deletions isDraft files(first:100){pageInfo{hasNextPage endCursor} nodes{path}} labels(first:10){nodes{name}}"
         }
         _ => "labels(first:10){nodes{name}}",
     };
@@ -448,9 +450,24 @@ impl Reader<'_> {
         repo: &str,
         field: &str,
         fields: &str,
+        each: impl FnMut(&Value) -> bool,
+    ) -> Result<(), Fault> {
+        self.pages_from(repo, field, fields, "", each)
+    }
+
+    fn pages_from(
+        &self,
+        repo: &str,
+        field: &str,
+        fields: &str,
+        start: &str,
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
-        let mut after = String::new();
+        let mut after = if start.is_empty() {
+            String::new()
+        } else {
+            format!(",after:{}", Value::String(start.into()))
+        };
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
@@ -465,11 +482,35 @@ impl Reader<'_> {
                 page = inner.ok_or_else(incomplete)?;
             }
             let more = nodes(page, "/nodes").all(&mut each);
-            if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+            let cursor = text(page, "/pageInfo/endCursor");
+            if !more
+                || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true))
+                || cursor.is_empty()
+            {
                 return Ok(());
             }
-            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
+            after = format!(",after:{}", Value::String(cursor.into()));
         }
+    }
+
+    fn more_files(&self, repo: &mut Repo, pending: Vec<(String, String)>) -> Result<(), Fault> {
+        let name = repo.name.clone();
+        for (id, cursor) in pending {
+            let Some(item) = repo.items.iter_mut().find(|i| i.is_open(Kind::Pr) && i.id == id)
+            else {
+                continue;
+            };
+            if item.files.len() >= MOST_PR_FILES {
+                continue;
+            }
+            let field = format!("pullRequest(number:{id}){{files(first:100AFTER)");
+            let fields = "pageInfo{hasNextPage endCursor} nodes{path}";
+            self.pages_from(&name, &field, fields, &cursor, |f| {
+                item.files.push(text(f, "/path").into());
+                item.files.len() < MOST_PR_FILES
+            })?;
+        }
+        Ok(())
     }
 
     /// PRs or issues that changed after `known`, or since the oldest day shown.
@@ -480,19 +521,24 @@ impl Reader<'_> {
         let (field, size) = if kind == Kind::Pr { ("pullRequests", 40) } else { ("issues", 100) };
         let field =
             format!("{field}(first:{size}AFTER,orderBy:{{field:UPDATED_AT,direction:DESC}})");
+        let mut pending = Vec::new();
         self.pages(&name, &field, &listing(kind), |node| {
             // The same second is read again: another change may share it.
             let new = text(node, "/updatedAt") >= known;
             if new {
-                put(repo, item(node, kind, self.me));
+                let item = item(node, kind, self.me);
+                record_pending_files(&mut pending, &item, node);
+                put(repo, item);
             }
             new
-        })
+        })?;
+        self.more_files(repo, pending)
     }
 
     fn open(&self, repo: &mut Repo, kind: Kind) -> Result<(), Fault> {
         let name = repo.name.clone();
         let mut open = HashSet::new();
+        let mut pending = Vec::new();
         let (field, size) = if kind == Kind::Pr { ("pullRequests", 40) } else { ("issues", 100) };
         self.pages(
             &name,
@@ -501,12 +547,13 @@ impl Reader<'_> {
             |n| {
                 let item = item(n, kind, self.me);
                 open.insert(item.id.clone());
+                record_pending_files(&mut pending, &item, n);
                 put(repo, item);
                 true
             },
         )?;
         repo.items.retain(|i| !i.is_open(kind) || open.contains(&i.id));
-        Ok(())
+        self.more_files(repo, pending)
     }
 
     /// Adds the commits between the known head and the new one. A merge brings old dates, so
@@ -755,6 +802,25 @@ fn commit(oid: &str, title: &str, at: i64, by: &str, me: &str) -> Item {
     let mut commit = blank(Kind::Commit, oid.get(..7).unwrap_or(oid), title, at);
     commit.by = other(by.into(), me);
     commit
+}
+
+fn next_files_cursor(node: &Value) -> Option<String> {
+    if node.pointer("/files/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let cursor = text(node, "/files/pageInfo/endCursor");
+    (!cursor.is_empty()).then(|| cursor.into())
+}
+
+fn record_pending_files(pending: &mut Vec<(String, String)>, item: &Item, node: &Value) {
+    if !item.is_open(Kind::Pr) || item.files.len() >= MOST_PR_FILES {
+        return;
+    }
+    if let Some(cursor) = next_files_cursor(node) {
+        // Keep only the latest entry if a PR reappears across listing pages.
+        pending.retain(|(seen, _)| seen != &item.id);
+        pending.push((item.id.clone(), cursor));
+    }
 }
 
 fn item(node: &Value, kind: Kind, me: &str) -> Item {

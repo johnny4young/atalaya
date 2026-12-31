@@ -1,4 +1,4 @@
-use atalaya_core::{Detail, Space, issue_in};
+use atalaya_core::{Detail, Lang, Space, issue_in};
 use serde_json::json;
 
 #[test]
@@ -35,4 +35,22 @@ fn a_fix_names_the_whole_package() {
         serde_json::from_value(json!({"name": "me", "owner": "me", "repos": [repo]})).unwrap();
     assert_eq!(space.solved("yaml", None), Some((0, 0)));
     assert_eq!(space.solved("yaml", Some((0, 0))), None);
+}
+
+#[test]
+fn detail_without_total_files_deserializes_to_none_and_omits_it() {
+    let old: Detail = serde_json::from_value(json!({"body": "hi"})).unwrap();
+    assert_eq!(old.total_files, None);
+    let serialized = serde_json::to_value(&old).unwrap();
+    assert!(serialized.get("total_files").is_none());
+
+    let full: Detail = serde_json::from_value(json!({"body": "hi", "total_files": 180})).unwrap();
+    assert_eq!(full.total_files, Some(180));
+    assert_eq!(serde_json::to_value(&full).unwrap()["total_files"], 180);
+}
+
+#[test]
+fn changed_files_of_formats_en_and_es() {
+    assert_eq!(Lang::En.changed_files_of(100, 180), "100 of 180 files");
+    assert_eq!(Lang::Es.changed_files_of(100, 180), "100 de 180 archivos");
 }
