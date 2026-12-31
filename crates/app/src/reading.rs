@@ -325,6 +325,9 @@ impl Dashboard {
                         cx.notify();
                     }
                     None if fault == Fault::Offline => this.show(only(lang.offline()), cx),
+                    None if fault == Fault::Sso => {
+                        this.show(only(&format!("{}. {}", lang.sso(), lang.sso_help())), cx)
+                    }
                     None => this.show(only(&format!("{}. {fault}", lang.trouble())), cx),
                 }
             })

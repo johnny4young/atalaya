@@ -347,6 +347,37 @@ fn a_repo_that_is_gone_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_saml_blocked_repo_fails_with_sso_without_blocking_the_rest() {
+    let (fake, mut saved) = first();
+    let mut chosen = picks();
+    chosen.push(Pick { owner: "acme".into(), repos: vec!["api".into(), "docs".into()] });
+    saved.arrange(&chosen);
+    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    answer["r1"] = json!(
+        "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."
+    );
+    answer["r2"] = json!("timeout");
+    let fake = fake.says("rateLimit", answer);
+    let report = refresh(&fake, &mut saved, NOW + 3600, &mut |_, _| {}).unwrap();
+    assert!(report.failed.contains(&("acme/api".to_string(), Fault::Sso)));
+    assert!(report.failed.contains(&("acme/docs".to_string(), Fault::Other("timeout".into()))));
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Success));
+    let search = question(&fake, "search(");
+    assert!(search.contains("-repo:acme/api") && !search.contains("-user:acme"));
+}
+
+#[test]
+fn a_compare_blocked_by_sso_stops_without_fetching_history() {
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
+        .fails("compare/aaaaaaa1", Fault::Sso);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed, [("me/app".to_string(), Fault::Sso)]);
+    assert!(!fake.asked().iter().any(|q| q.contains("history(")));
+}
+
+#[test]
 fn an_old_release_still_brings_all_that_waits_and_the_usual_time() {
     let (fake, _) = first();
     let day = 86_400;

@@ -244,8 +244,10 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers =
-        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
+    let answers = report
+        .failed
+        .iter()
+        .all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Sso | Fault::Other(_)));
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {

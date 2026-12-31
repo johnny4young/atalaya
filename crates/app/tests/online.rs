@@ -448,6 +448,28 @@ fn main() {
     s.capture("29-offline");
     assert!(s.shows("faro: 1 PR fallando"));
 
+    // SAML SSO shows localized remediation without closing the session or blocking refreshes.
+    world.lock().unwrap().down = Some(Fault::Sso);
+    s.click("Actualizar");
+    s.load();
+    let chip = |s: &mut Screen| {
+        s.with(|window, _| {
+            use gpui_kit::test::TestQueryExt;
+            window.find_by_label("Actualizar").description().map(str::to_string)
+        })
+    };
+    assert_eq!(chip(&mut s).as_deref(), Some("Requiere SSO"));
+    assert!(!s.shows("Conectar GitHub"));
+    s.point("Hoy");
+    s.point("Actualizar");
+    s.capture("after-sso");
+    world.lock().unwrap().down = None;
+    world.lock().unwrap().asked.clear();
+    s.click("Actualizar");
+    s.load();
+    assert!(asked("rateLimit"));
+    assert_ne!(chip(&mut s).as_deref(), Some("Requiere SSO"));
+
     // A session GitHub turns down is asked for again over the board, without insisting.
     world.lock().unwrap().down = Some(Fault::LoggedOut);
     s.click("Actualizar");
