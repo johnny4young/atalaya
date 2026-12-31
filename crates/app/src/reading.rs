@@ -906,12 +906,14 @@ impl Dashboard {
                 first.to_string()
             };
             let jump = self
-                .jump(format!("clash/{n}"), (reading.at.0, at), text, cx)
+                .jump(format!("clash/{n}"), (reading.at.0, at), text.clone(), cx)
+                .aria_label(format!("{text}, {note}, {}", clash.files.join(", ")))
                 .child(div().flex_none().text_color(p.mid).child(note))
                 .tooltip(ui::tip_files(p, lang, &clash.files))
                 .test_support();
             let extra = clash.files.len().saturating_sub(SHOWN_SHARED);
             let chips = div()
+                .id(("clash-files", n))
                 .pl(px(30.))
                 .pt(px(2.))
                 .pb(px(4.))
@@ -919,24 +921,26 @@ impl Dashboard {
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.))
-                .children(clash.files.iter().take(SHOWN_SHARED).map(|path| {
-                    div()
-                        .max_w(px(260.))
-                        .truncate()
-                        .px(px(6.))
-                        .rounded(px(radius::SM))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.line)
-                        .font_family(mono.clone())
-                        .text_size(px(text::XS))
-                        .line_height(px(18.))
-                        .text_color(p.mid)
-                        .child((*path).to_string())
-                }))
+                .children(
+                    clash
+                        .files
+                        .iter()
+                        .take(SHOWN_SHARED)
+                        .map(|path| ui::file_chip(p, mono.clone(), *path, 0)),
+                )
                 .when(extra > 0, |d| {
-                    d.child(div().text_size(px(text::XS)).text_color(p.mid).child(lang.more(extra)))
-                });
+                    let more = lang.more(extra);
+                    d.child(
+                        div()
+                            .id(("clash-more", n))
+                            .aria_label(more.clone())
+                            .text_size(px(text::XS))
+                            .text_color(p.mid)
+                            .child(more)
+                            .test_support(),
+                    )
+                })
+                .tooltip(ui::tip_files(p, lang, &clash.files));
             Some(div().flex().flex_col().child(jump).child(chips))
         });
         let clashes: Vec<_> = clashes.collect();

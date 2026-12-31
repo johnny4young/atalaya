@@ -142,3 +142,18 @@ fn status_overlap_lines_keep_shared_files_and_markdown_lists_them() {
     let md = list_markdown(&shown, space);
     assert!(md.contains("(`src/stock.rs`)"), "{md}");
 }
+
+#[test]
+fn list_markdown_escapes_backticks_and_edge_spaces_in_shared_files() {
+    let (board, _) = board();
+    let space = &board.spaces[0];
+    let line = Line::Item {
+        repo: 0,
+        item: 0,
+        rank: Some(1),
+        note: String::new(),
+        files: vec!["src/`foo`.rs".into(), " weird ".into(), "`edge`".into()],
+    };
+    let md = list_markdown(&[line], space);
+    assert!(md.contains("(``src/`foo`.rs``, `  weird  `, `` `edge` ``)"), "{md}");
+}

@@ -3,7 +3,7 @@ use crate::{
     frame::{Row, slot},
     icons::Icon,
     keys,
-    theme::{control, ease, icon, motion, radius, text},
+    theme::{control, ease, icon, motion, text},
     ui::{self, On, Pressable},
 };
 use atalaya_core::{Column, Item, Kind, Line, View};
@@ -172,11 +172,15 @@ impl Dashboard {
                 let at = (*repo, *item);
                 let repo = &self.snapshot.spaces[self.space].repos[at.0];
                 let item = &repo.items[at.1];
-                let mono = cx.theme().mono_font_family.clone();
+                let mono = (!files.is_empty()).then(|| cx.theme().mono_font_family.clone());
                 let row = self.item(base, &repo.name, item, *rank, note, files, mono);
+                let label = if files.is_empty() {
+                    format!("{} {}", item.reference(), item.title)
+                } else {
+                    format!("{} {}, {}, {note}", item.reference(), item.title, files.join(", "))
+                };
                 let tip = (!files.is_empty()).then(|| ui::tip_files(p, self.clock.lang, files));
-                let el =
-                    self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx);
+                let el = self.opens(row, index, label, at, cx);
                 el.when_some(tip, |d, tip| d.tooltip(tip)).test_support().into_any_element()
             }
             Line::Link { repo, item, text } => {
@@ -238,7 +242,7 @@ impl Dashboard {
         rank: Option<usize>,
         note: &str,
         files: &[String],
-        mono: SharedString,
+        mono: Option<SharedString>,
     ) -> Div {
         let p = self.palette;
         let (mark, tone) = Icon::of(item);
@@ -275,36 +279,19 @@ impl Dashboard {
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
         .when(bug, |d| d.child(ui::badge(p, "bug", None)))
-        .when(!files.is_empty(), |d| {
-            let more = files.len().saturating_sub(1);
-            // Keep "+N" outside the truncated path so a long path never hides the count.
-            d.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .px(px(7.))
-                    .rounded(px(radius::SM))
-                    .bg(p.soft)
-                    .text_color(p.mid)
-                    .text_size(px(text::XS))
-                    .line_height(px(18.))
-                    .child(
-                        div().max_w(px(220.)).truncate().font_family(mono).child(files[0].clone()),
-                    )
-                    .when(more > 0, |d| d.child(div().flex_none().child(format!("+{more}")))),
-            )
+        .when_some(mono.filter(|_| !files.is_empty()), |d, mono| {
+            d.child(ui::file_chip(p, mono, files[0].clone(), files.len().saturating_sub(1)))
         })
         .child(
             div()
                 .flex_none()
                 .min_w(px(52.))
+                .max_w(px(180.))
                 .flex()
                 .justify_end()
                 .text_size(px(text::SM))
                 .text_color(p.mid)
-                .child(note.to_string()),
+                .child(div().truncate().child(note.to_string())),
         )
     }
 }

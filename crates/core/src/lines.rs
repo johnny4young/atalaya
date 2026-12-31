@@ -458,7 +458,7 @@ pub fn list_markdown(lines: &[Line], space: &Space) -> String {
             Line::Section { title, .. } => format!("\n## {title}\n\n"),
             Line::Group { title, .. } => format!("\n### {title}\n\n"),
             Line::Item { repo, item: i, files, .. } if !files.is_empty() => {
-                let shared = files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
+                let shared = files.iter().map(|f| inline_code(f)).collect::<Vec<_>>().join(", ");
                 format!("- {} ({shared})\n", item(*repo, *i))
             }
             Line::Item { repo, item: i, .. } => format!("- {}\n", item(*repo, *i)),
@@ -472,4 +472,27 @@ pub fn list_markdown(lines: &[Line], space: &Space) -> String {
         };
     }
     out.trim_start().to_string()
+}
+
+/// Wraps text as CommonMark inline code even when it holds backticks or outer spaces.
+fn inline_code(text: &str) -> String {
+    let (mut run, mut max) = (0usize, 0usize);
+    for b in text.bytes() {
+        if b == b'`' {
+            run += 1;
+            max = max.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max + 1);
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' ') && text.bytes().any(|b| b != b' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
