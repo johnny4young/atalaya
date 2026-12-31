@@ -860,3 +860,189 @@ fn fetch_paginates_pr_files_records_total_and_caps_at_500() {
     assert_eq!(detail.total_files, None);
     assert!(fake.asked().iter().any(|q| q.contains("page=2")));
 }
+
+struct BoundedFake {
+    inner: Fake,
+    limit: usize,
+}
+
+impl Source for BoundedFake {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        let count = self.inner.asked.lock().unwrap().iter().filter(|q| q.as_str() == query).count();
+        assert!(count < self.limit, "pagination did not terminate for query: {query}");
+        self.inner.graphql(query)
+    }
+
+    fn rest(&self, path: &str) -> Result<String, Fault> {
+        self.inner.rest(path)
+    }
+
+    fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
+        self.inner.picture(url)
+    }
+}
+
+#[test]
+fn refresh_stops_pagination_on_repeated_cursor_or_empty_page() {
+    let pr1 = pr_with_files(
+        1,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "dup"}, "nodes": path_nodes("a", 1)}),
+    );
+    let pr2 = pr_with_files(
+        2,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "empty"}, "nodes": path_nodes("b", 1)}),
+    );
+    let paged = |field: &str, nodes: Vec<Value>, has_next: bool, cursor: &str| {
+        json!({"repository": {field: {
+            "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
+            "nodes": nodes,
+        }}})
+    };
+    let history = json!({"repository": {"defaultBranchRef": {"target": {"history": {
+        "pageInfo": {"hasNextPage": false}, "nodes": [],
+    }}}}});
+
+    let inner = Fake::default()
+        .says(
+            "rateLimit",
+            pulse(
+                "aaaaaaa1",
+                NOW - 100,
+                vec![checks(1, "SUCCESS", "SUCCESS"), checks(2, "SUCCESS", "SUCCESS")],
+            ),
+        )
+        .says(
+            "pullRequests(states:OPEN,first:40,after:\"c1\"",
+            paged("pullRequests", vec![pr2], true, "c1"),
+        )
+        .says("pullRequests(states:OPEN", paged("pullRequests", vec![pr1], true, "c1"))
+        .says("pullRequests(first:40", page("pullRequests", vec![]))
+        .says(
+            "pullRequest(number:1){files(first:100,after:\"dup\")",
+            files_page(vec![json!({"path": "extra.rs"})], true, "dup"),
+        )
+        .says(
+            "pullRequest(number:2){files(first:100,after:\"empty\")",
+            files_page(vec![], true, "empty2"),
+        )
+        .says("after:\"empty2\"", files_page(vec![], false, ""))
+        .says("issues(", paged("issues", vec![], true, "e1"))
+        .says("after:\"e1\"", page("issues", vec![]))
+        .says("history(", history)
+        .says("releases(", page("releases", vec![]))
+        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+
+    let fake = BoundedFake { inner, limit: 2 };
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+
+    let asked = fake.inner.asked();
+    assert_eq!(asked.iter().filter(|q| q.contains("after:\"c1\"")).count(), 1);
+    assert_eq!(asked.iter().filter(|q| q.contains("after:\"dup\"")).count(), 1);
+    assert!(!asked.iter().any(|q| q.contains("after:\"empty2\"")));
+    assert!(!asked.iter().any(|q| q.contains("after:\"e1\"")));
+}
+
+#[test]
+fn refresh_clears_stale_file_cursor_when_pr_reappears_without_more_files() {
+    let pr1_page1 = pr_with_files(
+        1,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "f1"}, "nodes": path_nodes("a", 1)}),
+    );
+    let pr1_page2 = pr_with_files(
+        1,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": path_nodes("a", 2)}),
+    );
+    let pr2_page1 = pr_with_files(
+        2,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "f2"}, "nodes": path_nodes("b", 1)}),
+    );
+    let pr2_page2 = pr_with_files(
+        2,
+        NOW - 100,
+        Some(NOW - 100),
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "f2b"}, "nodes": path_nodes("b", 1)}),
+    );
+    let pr3_page1 = pr_with_files(
+        3,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "f3"}, "nodes": path_nodes("c", 1)}),
+    );
+    let pr3_page2 = pr_with_files(
+        3,
+        NOW - 100,
+        None,
+        json!({"pageInfo": {"hasNextPage": true, "endCursor": "f3b"}, "nodes": path_nodes("c", 500)}),
+    );
+    let paged = |field: &str, nodes: Vec<Value>, has_next: bool, cursor: &str| {
+        json!({"repository": {field: {
+            "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
+            "nodes": nodes,
+        }}})
+    };
+    let history = json!({"repository": {"defaultBranchRef": {"target": {"history": {
+        "pageInfo": {"hasNextPage": false}, "nodes": [],
+    }}}}});
+
+    let fake = Fake::default()
+        .says(
+            "rateLimit",
+            pulse(
+                "aaaaaaa1",
+                NOW - 100,
+                vec![
+                    checks(1, "SUCCESS", "SUCCESS"),
+                    checks(2, "SUCCESS", "SUCCESS"),
+                    checks(3, "SUCCESS", "SUCCESS"),
+                ],
+            ),
+        )
+        .says(
+            "pullRequests(states:OPEN,first:40,after:\"p2\"",
+            paged("pullRequests", vec![pr1_page2, pr2_page2, pr3_page2], false, ""),
+        )
+        .says(
+            "pullRequests(states:OPEN",
+            paged("pullRequests", vec![pr1_page1, pr2_page1, pr3_page1], true, "p2"),
+        )
+        .says("pullRequests(first:40", page("pullRequests", vec![]))
+        .says("pullRequest(number:1)", files_page(vec![], false, ""))
+        .says("pullRequest(number:2)", files_page(vec![], false, ""))
+        .says("pullRequest(number:3)", files_page(vec![], false, ""))
+        .says("issues(", page("issues", vec![]))
+        .says("history(", history)
+        .says("releases(", page("releases", vec![]))
+        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
+        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
+
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+
+    let asked = fake.asked();
+    assert!(
+        !asked.iter().any(|q| q.contains("pullRequest(number:1)")),
+        "stale cursor must be cleared when PR reappears with hasNextPage: false"
+    );
+    assert!(
+        !asked.iter().any(|q| q.contains("pullRequest(number:2)")),
+        "stale cursor must be cleared when PR reappears closed"
+    );
+    assert!(
+        !asked.iter().any(|q| q.contains("pullRequest(number:3)")),
+        "stale cursor must be cleared when PR reappears with >= 500 files"
+    );
+}

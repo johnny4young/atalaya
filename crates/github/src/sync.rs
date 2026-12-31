@@ -463,9 +463,11 @@ impl Reader<'_> {
         start: &str,
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
+        let mut seen = HashSet::new();
         let mut after = if start.is_empty() {
             String::new()
         } else {
+            seen.insert(start.to_owned());
             format!(",after:{}", Value::String(start.into()))
         };
         loop {
@@ -481,11 +483,17 @@ impl Reader<'_> {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
             }
-            let more = nodes(page, "/nodes").all(&mut each);
+            let mut count = 0;
+            let more = nodes(page, "/nodes").all(|node| {
+                count += 1;
+                each(node)
+            });
             let cursor = text(page, "/pageInfo/endCursor");
             if !more
+                || count == 0
                 || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true))
                 || cursor.is_empty()
+                || !seen.insert(cursor.to_owned())
             {
                 return Ok(());
             }
@@ -813,12 +821,12 @@ fn next_files_cursor(node: &Value) -> Option<String> {
 }
 
 fn record_pending_files(pending: &mut Vec<(String, String)>, item: &Item, node: &Value) {
+    // Drop any older cursor first so a later page without more files clears it.
+    pending.retain(|(seen, _)| seen != &item.id);
     if !item.is_open(Kind::Pr) || item.files.len() >= MOST_PR_FILES {
         return;
     }
     if let Some(cursor) = next_files_cursor(node) {
-        // Keep only the latest entry if a PR reappears across listing pages.
-        pending.retain(|(seen, _)| seen != &item.id);
         pending.push((item.id.clone(), cursor));
     }
 }
