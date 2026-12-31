@@ -21,6 +21,7 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
+const MAX_ERROR: usize = 64 * 1024;
 /// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
 pub const NEEDED: (u32, u32) = (2, 48);
 
@@ -118,8 +119,11 @@ impl Gh {
         if let Some(&cached) = self.version.get() {
             return Ok(cached);
         }
-        let (done, out, _) = self.run_with(&["--version"], None, PROBE_PATIENCE, PROBE_GRACE)?;
-        let found = done.then(|| version(&String::from_utf8_lossy(&out))).flatten();
+        let (done, out, err) = self.run_with(&["--version"], None, PROBE_PATIENCE, PROBE_GRACE)?;
+        if !done {
+            return Err(fault(&err));
+        }
+        let found = version(&String::from_utf8_lossy(&out));
         let _ = self.version.set(found);
         Ok(found)
     }
@@ -393,6 +397,14 @@ pub fn first<T>(
     Err(old.unwrap_or(Fault::NoGh))
 }
 
+/// Reads up to `MAX_ERROR` bytes lossily and sinks the rest so the child never blocks on a full pipe.
+fn read_error(mut err: impl Read) -> String {
+    let mut head = Vec::new();
+    let _ = err.by_ref().take(MAX_ERROR as u64).read_to_end(&mut head);
+    let _ = std::io::copy(&mut err, &mut std::io::sink());
+    String::from_utf8_lossy(&head).into_owned()
+}
+
 /// Whether `gh` has a session. On `gh >= 2.103`, `--no-refresh` keeps the check local so it
 /// never rotates an expiring token.
 pub fn access(gh: &Gh) -> Result<(), Fault> {
@@ -405,12 +417,8 @@ pub fn access(gh: &Gh) -> Result<(), Fault> {
     // The token goes nowhere: only whether there is one matters.
     let mut command = gh.command(args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
-    let mut err = child.stderr.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut all = String::new();
-        err.read_to_string(&mut all).ok();
-        all
-    });
+    let err = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || read_error(err));
     match wait(&mut child) {
         Ok(true) => Ok(()),
         Ok(false) => {
@@ -610,5 +618,45 @@ wait "$p""#;
             matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
             "got {done:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_version_failure_is_not_cached() {
+        let dir = std::env::temp_dir().join(format!(
+            "atalaya-ver-retry-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        struct RemoveDir(PathBuf);
+        impl Drop for RemoveDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = RemoveDir(dir.clone());
+        let file = dir.join("gh");
+        let script = r#"[ -f "$0.once" ] && { echo 'gh version 2.108.0'; exit 0; }
+touch "$0.once"
+echo 'wrapper error' >&2
+exit 1"#;
+        let write = r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#;
+        let wrote = Command::new("sh").args(["-c", write, "sh"]).arg(&file).arg(script).status();
+        assert!(wrote.unwrap().success());
+        let gh = Gh::at(file);
+        assert!(gh.version().is_err(), "expected failed probe to return Err");
+        assert_eq!(gh.version(), Ok(Some((2, 108))));
+    }
+
+    #[test]
+    fn read_error_caps_memory_and_decodes_lossily() {
+        assert_eq!(read_error(&b"bad \xff err\n"[..]), "bad \u{FFFD} err\n");
+        let big = vec![b'a'; MAX_ERROR * 3];
+        let mut rest = &big[..];
+        let got = read_error(&mut rest);
+        assert_eq!(got.len(), MAX_ERROR);
+        assert!(rest.is_empty(), "stderr should be drained to EOF");
     }
 }

@@ -165,6 +165,36 @@ printf '%s\n' "{stderr}" >&2; exit 1"#
 }
 
 #[test]
+fn access_preserves_non_utf8_stderr_errors() {
+    let gh = gh(
+        "err-non-utf8",
+        r#"[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
+printf 'bad \377 err\n' >&2; exit 1"#,
+    );
+    let err = access(&gh);
+    assert!(matches!(err, Err(Fault::Other(ref s)) if s.contains("bad")), "got {err:?}");
+}
+
+#[test]
+fn access_handles_oversized_stderr_without_deadlock() {
+    let gh = gh(
+        "err-oversized",
+        r#"[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
+printf '%s\n' 'error connecting to api.github.com' >&2
+line="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+chunk="$line$line$line$line"
+chunk="$chunk$chunk$chunk$chunk"
+i=0
+while [ "$i" -lt 200 ]; do
+    printf '%s\n' "$chunk" >&2
+    i=$((i + 1))
+done
+exit 1"#,
+    );
+    assert_eq!(access(&gh), Err(Fault::Other("error connecting to api.github.com".into())));
+}
+
+#[test]
 fn without_a_session_only_a_gh_known_to_be_old_has_to_be_updated() {
     for (version, old) in [
         ("2.4.0+dfsg1 (2022-03-23 Ubuntu 2.4.0+dfsg1-2)", true),
