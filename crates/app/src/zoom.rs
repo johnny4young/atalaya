@@ -4,8 +4,12 @@ use crate::{
     library::{DECODING, Picture, Pictures, decode},
     theme::{ease, icon, motion, radius},
 };
+use async_lock::Semaphore;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const BAR: f32 = 56.;
 const EDGE: f32 = 24.;
@@ -76,6 +80,32 @@ impl Lens {
     }
 }
 
+struct CancelOnDrop {
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+async fn decode_if_live<T>(
+    gate: &Semaphore,
+    cancel: &AtomicBool,
+    run: impl FnOnce() -> T,
+) -> Option<T> {
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let _turn = gate.acquire().await;
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(run())
+}
+
 pub(crate) struct Zoom {
     /// Pictures of the text, by address, in reading order.
     urls: Vec<String>,
@@ -87,7 +117,7 @@ pub(crate) struct Zoom {
     from: Option<Lens>,
     step: u64,
     drag: Option<(Point<Pixels>, bool)>,
-    _load: Task<()>,
+    _load: CancelOnDrop,
 }
 
 fn stage(window: &Window) -> (f32, f32) {
@@ -120,20 +150,29 @@ impl Dashboard {
         let Picture::Ready { size, .. } = page.pictures.get(&urls[index]) else { return };
         let Some(file) = page.detail.images.get(&urls[index]).cloned() else { return };
         let library = self.library.clone();
-        let load = cx.background_spawn(async move {
-            let _turn = DECODING.acquire().await;
-            decode(&library, &file, true)
-        });
-        let load = cx.spawn(async move |this, cx| {
-            let Ok(Picture::Ready { image, .. }) = load.await else { return };
-            this.update(cx, |this, cx| {
-                if let Some(zoom) = &mut this.zoom {
-                    zoom.full = Some(image);
-                    cx.notify();
-                }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let load = {
+            let cancel = cancel.clone();
+            cx.background_spawn(async move {
+                decode_if_live(&DECODING, &cancel, || decode(&library, &file, true)).await
             })
-            .ok();
-        });
+        };
+        let load = {
+            let cancel = cancel.clone();
+            cx.spawn(async move |this, cx| {
+                let Some(Ok(Picture::Ready { image, .. })) = load.await else { return };
+                this.update(cx, |this, cx| {
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(zoom) = &mut this.zoom {
+                        zoom.full = Some(image);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        };
         self.zoom = Some(Zoom {
             urls,
             index,
@@ -143,7 +182,7 @@ impl Dashboard {
             from: None,
             step: 0,
             drag: None,
-            _load: load,
+            _load: CancelOnDrop { cancel, _task: load },
         });
         cx.notify();
     }
@@ -378,7 +417,18 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::Lens;
+    use super::{CancelOnDrop, Lens, decode_if_live};
+    use async_lock::Semaphore;
+    use gpui_kit::Task;
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        task::{Context, Poll, Waker},
+    };
 
     #[test]
     fn a_large_picture_starts_whole_and_centered() {
@@ -403,5 +453,55 @@ mod tests {
         lens.zoom(2., (0., 0.));
         lens.pan((900., -9000.));
         assert_eq!(lens.at, (0., -500.));
+    }
+
+    #[test]
+    fn decode_if_live_skips_work_when_cancelled_before_acquire() {
+        let gate = Semaphore::new(1);
+        let cancel = AtomicBool::new(true);
+        let ran = AtomicBool::new(false);
+        let mut future = pin!(decode_if_live(&gate, &cancel, || {
+            ran.store(true, Ordering::SeqCst);
+            7
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(None));
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn decode_if_live_skips_work_when_cancelled_while_waiting() {
+        let gate = Semaphore::new(1);
+        let held = gate.try_acquire().unwrap();
+        let cancel = AtomicBool::new(false);
+        let ran = AtomicBool::new(false);
+        let mut future = pin!(decode_if_live(&gate, &cancel, || {
+            ran.store(true, Ordering::SeqCst);
+            7
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(future.as_mut().poll(&mut cx), Poll::Pending);
+        cancel.store(true, Ordering::Release);
+        drop(held);
+        assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(None));
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn decode_if_live_runs_when_live() {
+        let gate = Semaphore::new(1);
+        let cancel = AtomicBool::new(false);
+        let mut future = pin!(decode_if_live(&gate, &cancel, || 42));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(Some(42)));
+    }
+
+    #[test]
+    fn cancel_on_drop_sets_flag() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let guard = CancelOnDrop { cancel: cancel.clone(), _task: Task::ready(()) };
+        assert!(!cancel.load(Ordering::Acquire));
+        drop(guard);
+        assert!(cancel.load(Ordering::Acquire));
     }
 }

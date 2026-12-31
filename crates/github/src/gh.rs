@@ -15,6 +15,8 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
+const MAX_LINE: usize = 64 * 1024;
+const MAX_ERROR: usize = 64 * 1024;
 /// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
 pub const NEEDED: (u32, u32) = (2, 48);
 
@@ -258,7 +260,7 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None)?;
+        let (done, out, err) = self.ask(&["api", HOST, "--", path], None)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
@@ -368,6 +370,77 @@ fn code(line: &str) -> Option<&str> {
     })
 }
 
+/// Reads one line into `buf`, keeping at most `limit` bytes and draining any remainder to `\n`.
+fn read_bounded_line(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<bool> {
+    buf.clear();
+    let mut eof = false;
+    let mut done = false;
+    while !done {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            eof = true;
+            break;
+        }
+        let (take, found) = match available.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (available.len(), false),
+        };
+        let keep = take.min(limit.saturating_sub(buf.len()));
+        buf.extend_from_slice(&available[..keep]);
+        reader.consume(take);
+        done = found;
+    }
+    if eof && buf.is_empty() {
+        return Ok(false);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(true)
+}
+
+fn push_bounded(out: &mut String, line: &str, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    let slice = if line.len() <= limit {
+        line
+    } else {
+        let mut start = line.len() - limit;
+        while !line.is_char_boundary(start) {
+            start += 1;
+        }
+        &line[start..]
+    };
+    if !out.is_empty() && slice.len() < limit {
+        out.push('\n');
+    }
+    let excess = (out.len() + slice.len()).saturating_sub(limit);
+    if excess > 0 {
+        if excess >= out.len() {
+            out.clear();
+        } else {
+            let mut drop = excess;
+            while !out.is_char_boundary(drop) {
+                drop += 1;
+            }
+            out.drain(..drop);
+        }
+    }
+    out.push_str(slice);
+}
+
 /// Starts `gh`'s own login and waits until the user finishes it. `say` gets the code to type.
 pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
@@ -378,13 +451,15 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let args = ["auth", "login", HOST, "--git-protocol", protocol, "--web", "--skip-ssh-key"];
     let mut command = gh.command(&args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut raw = Vec::new();
     let mut said = String::new();
-    for line in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
+    while matches!(read_bounded_line(&mut stderr, &mut raw, MAX_LINE), Ok(true)) {
+        let line = String::from_utf8_lossy(&raw);
         if let Some(code) = code(&line) {
             say(code.to_string());
         }
-        said += &line;
-        said.push('\n');
+        push_bounded(&mut said, &line, MAX_ERROR);
     }
     if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(gh.blame(fault(&said))) }
 }
@@ -435,5 +510,30 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
+    }
+
+    #[test]
+    fn bounded_line_reader_drains_oversized_lines_and_keeps_the_next() {
+        let mut input = std::io::Cursor::new(b"abcdefghij\r\nnext\nlast".as_slice());
+        let mut buf = Vec::new();
+        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
+        assert_eq!(buf, b"abcd");
+        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
+        assert_eq!(buf, b"next");
+        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
+        assert_eq!(buf, b"last");
+        assert!(!read_bounded_line(&mut input, &mut buf, 4).unwrap());
+    }
+
+    #[test]
+    fn error_buffer_keeps_a_bounded_tail_on_char_boundaries() {
+        let mut out = String::new();
+        push_bounded(&mut out, "a\u{00e9}b", 2);
+        assert_eq!(out, "b");
+        push_bounded(&mut out, "next", 4);
+        assert_eq!(out, "next");
+        push_bounded(&mut out, "xy", 4);
+        assert_eq!(out, "t\nxy");
+        assert!(out.len() <= 4);
     }
 }

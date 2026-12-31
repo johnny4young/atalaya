@@ -54,6 +54,32 @@ fn a_lost_session_is_told_apart() {
 }
 
 #[test]
+fn rest_separates_the_path_from_gh_flags() {
+    let gh = gh(
+        "rest-dash",
+        "[ \"$*\" = 'api --hostname=github.com -- --flag-like' ] || exit 9; echo ok",
+    );
+    assert_eq!(gh.rest("--flag-like"), Ok("ok\n".into()));
+}
+
+#[test]
+fn logging_in_survives_oversized_and_non_utf8_stderr_lines() {
+    let gh = gh(
+        "login-huge",
+        r#"[ "$1" = config ] && { echo https; exit 0; }
+[ "$1 $2" = "auth login" ] || exit 9
+awk 'BEGIN { printf "\377\376"; for (i = 0; i < 80000; i++) printf "x"; printf "\n" }' >&2
+echo '! First copy your one-time code: 9Z8Y-7X6W' >&2
+echo 'gh: Bad credentials (HTTP 401)' >&2
+exit 1"#,
+    );
+    let said = Mutex::new(vec![]);
+    let got = log_in(&gh, |code| said.lock().unwrap().push(code));
+    assert_eq!(got, Err(Fault::LoggedOut));
+    assert_eq!(*said.lock().unwrap(), ["9Z8Y-7X6W"]);
+}
+
+#[test]
 fn a_stumble_of_github_is_asked_again() {
     let gh = gh(
         "stumble",
