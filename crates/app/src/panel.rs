@@ -172,8 +172,17 @@ impl Dashboard {
                 let at = (*repo, *item);
                 let repo = &self.snapshot.spaces[self.space].repos[at.0];
                 let item = &repo.items[at.1];
-                let row = self.item(base, index, &repo.name, item, *rank, note);
-                self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
+                let stack = item
+                    .is_open(Kind::Pr)
+                    .then_some(item.stack)
+                    .flatten()
+                    .map(|s| (s, self.clock.lang.stack_position(s.position, s.size)));
+                let label = match &stack {
+                    Some((_, tip)) => format!("{} {}, {tip}", item.reference(), item.title),
+                    None => format!("{} {}", item.reference(), item.title),
+                };
+                let row = self.item(base, index, &repo.name, item, *rank, note, stack);
+                self.opens(row, index, label, at, cx)
             }
             Line::Link { repo, item, text } => {
                 let row = base.pl(px(38.)).child(Icon::Ok.draw(icon::LG, p.ok)).child(text.clone());
@@ -225,6 +234,7 @@ impl Dashboard {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn item(
         &self,
         base: Div,
@@ -233,6 +243,7 @@ impl Dashboard {
         item: &Item,
         rank: Option<usize>,
         note: &str,
+        stack: Option<(atalaya_core::StackRef, String)>,
     ) -> Div {
         let p = self.palette;
         let (mark, tone) = Icon::of(item);
@@ -255,7 +266,6 @@ impl Dashboard {
                 .child(n.to_string())
         };
         let bug = item.is_bug() && self.selected.view != View::Column(Column::Bugs);
-        let stack = item.is_open(Kind::Pr).then_some(item.stack).flatten();
         base.children(rank.map(|n| {
             div()
                 .flex_none()
@@ -269,13 +279,12 @@ impl Dashboard {
         .child(div().flex_1().min_w_0().truncate().text_size(px(text::MD)).child(title))
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
-        .when_some(stack, |d, stack| {
-            let tip = self.clock.lang.stack_position(stack.position, stack.size);
+        .when_some(stack, |d, (stack, tip)| {
             d.child(
                 div()
                     .id(("stack", index))
                     .role(Role::Image)
-                    .aria_label(format!("{}: {tip}", item.reference()))
+                    .aria_label(tip.clone())
                     .flex_none()
                     .tooltip(ui::tip(p, tip))
                     .child(ui::badge(p, format!("{}/{}", stack.position, stack.size), None))

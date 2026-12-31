@@ -1,4 +1,5 @@
 use crate::{Ci, Clock, Item, Kind, Repo, Severity};
+use std::collections::HashMap;
 
 const OLD_ISSUE_DAYS: i64 = 30;
 const ASLEEP_DAYS: i64 = 14;
@@ -47,46 +48,131 @@ pub(crate) fn merge_rank(pr: &Item) -> (bool, u8, usize) {
     (pr.conflict, ci, pr.size)
 }
 
-fn direct_dep(parent: &Item, child: &Item, default_branch: Option<&str>) -> bool {
-    if let (Some(p), Some(c)) = (parent.stack, child.stack)
-        && p.number == c.number
-        && p.position < c.position
-    {
-        return true;
-    }
-    if let Some(base) = child.base_ref.as_deref().filter(|s| !s.is_empty())
-        && default_branch != Some(base)
-        && parent.head_ref.as_deref() == Some(base)
-        && parent.base_ref.as_deref() != Some(base)
-    {
-        return true;
-    }
-    false
-}
-
-fn reachability(all: &[&Item], default_branch: Option<&str>) -> Vec<Vec<bool>> {
+fn build_deps(all: &[&Item], default_branch: Option<&str>) -> Vec<Vec<usize>> {
     let n = all.len();
-    let mut reach = vec![vec![false; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            if i != j && direct_dep(all[i], all[j], default_branch) {
-                reach[i][j] = true;
-            }
+    let mut adj = vec![Vec::new(); n];
+    let mut by_stack: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    let mut by_head: HashMap<&str, Vec<usize>> = HashMap::new();
+
+    for (i, pr) in all.iter().enumerate() {
+        if let Some(s) = pr.stack {
+            by_stack.entry(s.number).or_default().push((s.position, i));
+        }
+        if let Some(head) = pr.head_ref.as_deref().filter(|s| !s.is_empty())
+            && default_branch != Some(head)
+            && pr.base_ref.as_deref() != Some(head)
+        {
+            by_head.entry(head).or_default().push(i);
         }
     }
-    for k in 0..n {
-        for i in 0..n {
-            if !reach[i][k] {
-                continue;
+
+    for members in by_stack.values_mut() {
+        if members.len() < 2 {
+            continue;
+        }
+        members.sort_unstable_by_key(|&(pos, _)| pos);
+        let mut start = 0;
+        let mut prev_group: Option<std::ops::Range<usize>> = None;
+        while start < members.len() {
+            let pos = members[start].0;
+            let mut end = start + 1;
+            while end < members.len() && members[end].0 == pos {
+                end += 1;
             }
-            for j in 0..n {
-                if i != j && reach[k][j] {
-                    reach[i][j] = true;
+            if let Some(prev) = prev_group {
+                if prev.len() == 1 || end - start == 1 {
+                    for &(_, u) in &members[prev] {
+                        for &(_, v) in &members[start..end] {
+                            adj[u].push(v);
+                        }
+                    }
+                } else {
+                    // Virtual hub keeps edge count linear when adjacent stack positions tie.
+                    let hub = adj.len();
+                    adj.push(members[start..end].iter().map(|&(_, v)| v).collect());
+                    for &(_, u) in &members[prev] {
+                        adj[u].push(hub);
+                    }
+                }
+            }
+            prev_group = Some(start..end);
+            start = end;
+        }
+    }
+
+    for (child, pr) in all.iter().enumerate() {
+        if let Some(base) = pr.base_ref.as_deref().filter(|s| !s.is_empty())
+            && default_branch != Some(base)
+            && let Some(parents) = by_head.get(base)
+        {
+            for &p in parents {
+                if p != child {
+                    adj[p].push(child);
                 }
             }
         }
     }
-    reach
+
+    adj
+}
+
+fn tarjan_scc(adj: &[Vec<usize>]) -> (usize, Vec<usize>) {
+    let n = adj.len();
+    let mut index = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut scc = vec![usize::MAX; n];
+    let mut next_index = 0usize;
+    let mut scc_count = 0usize;
+
+    for start in 0..n {
+        if index[start] != usize::MAX {
+            continue;
+        }
+        index[start] = next_index;
+        low[start] = next_index;
+        next_index += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((v, edge_i)) = call_stack.last_mut() {
+            let v = *v;
+            if *edge_i < adj[v].len() {
+                let w = adj[v][*edge_i];
+                *edge_i += 1;
+                if index[w] == usize::MAX {
+                    index[w] = next_index;
+                    low[w] = next_index;
+                    next_index += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    low[parent] = low[parent].min(low[v]);
+                }
+                if low[v] == index[v] {
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        scc[w] = scc_count;
+                        if w == v {
+                            break;
+                        }
+                    }
+                    scc_count += 1;
+                }
+            }
+        }
+    }
+
+    (scc_count, scc)
 }
 
 fn order_prs<'a>(
@@ -98,22 +184,74 @@ fn order_prs<'a>(
     if n <= 1 {
         return subset.to_vec();
     }
-    let reach = reachability(all, default_branch);
-    let idx: Vec<usize> = subset
-        .iter()
-        .map(|pr| all.iter().position(|a| std::ptr::eq(*a, *pr)).expect("own pr"))
-        .collect();
-    let mut edges = vec![vec![]; n];
-    let mut in_deg = vec![0usize; n];
-    for u in 0..n {
-        for v in 0..n {
-            // Strict precedence from reachability collapses cycles so dependents stay after them.
-            if u != v && reach[idx[u]][idx[v]] && !reach[idx[v]][idx[u]] {
-                edges[u].push(v);
-                in_deg[v] += 1;
+    let adj = build_deps(all, default_branch);
+    if adj.iter().all(Vec::is_empty) {
+        let mut out = subset.to_vec();
+        out.sort_by_key(|pr| merge_rank(pr));
+        return out;
+    }
+
+    let pos_in_all: HashMap<*const Item, usize> =
+        all.iter().enumerate().map(|(i, &p)| (std::ptr::from_ref(p), i)).collect();
+    let (scc_count, scc) = tarjan_scc(&adj);
+
+    let mut dag = vec![Vec::new(); scc_count];
+    for (u, neighbors) in adj.iter().enumerate() {
+        let su = scc[u];
+        for &w in neighbors {
+            let sw = scc[w];
+            if su != sw {
+                dag[su].push(sw);
             }
         }
     }
+    for neighbors in &mut dag {
+        if neighbors.len() > 1 {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
+    }
+
+    let mut in_subset = vec![Vec::new(); scc_count];
+    let mut active_sccs = Vec::new();
+    for (u, &pr) in subset.iter().enumerate() {
+        let s = scc[pos_in_all[&std::ptr::from_ref(pr)]];
+        if in_subset[s].is_empty() {
+            active_sccs.push(s);
+        }
+        in_subset[s].push(u);
+    }
+
+    // Strict SCC reachability collapses cycles so dependents stay after them.
+    let mut edges = vec![vec![]; n];
+    let mut in_deg = vec![0usize; n];
+    let mut seen = vec![0usize; scc_count];
+    let mut stack = Vec::new();
+    let mut stamp = 0usize;
+    for s in active_sccs {
+        if dag[s].is_empty() {
+            continue;
+        }
+        stamp += 1;
+        seen[s] = stamp;
+        stack.extend(dag[s].iter().copied());
+        while let Some(t) = stack.pop() {
+            if seen[t] == stamp {
+                continue;
+            }
+            seen[t] = stamp;
+            if !in_subset[t].is_empty() {
+                for &u in &in_subset[s] {
+                    for &v in &in_subset[t] {
+                        edges[u].push(v);
+                        in_deg[v] += 1;
+                    }
+                }
+            }
+            stack.extend(dag[t].iter().copied());
+        }
+    }
+
     let mut done = vec![false; n];
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {

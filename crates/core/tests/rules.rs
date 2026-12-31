@@ -372,3 +372,87 @@ fn lines_ready_excludes_upper_stacked_and_non_default_pr() {
     merged_bottom.ready = vec!["2".into()];
     assert_eq!(ready_ids(merged_bottom), ["2"]);
 }
+
+#[test]
+fn merge_order_handles_many_open_prs_with_branch_chain_quickly() {
+    let mut items = Vec::with_capacity(420);
+    // 10-PR branch chain where only the bottom and top clash (worse CI/size on bottom).
+    for i in 0..10 {
+        let id = format!("chain-{i}");
+        let base = if i == 0 { "main".to_string() } else { format!("feat/chain-{}", i - 1) };
+        let head = format!("feat/chain-{i}");
+        let (ci, size, file) = match i {
+            0 => ("failure", 90, "shared.rs"),
+            9 => ("success", 5, "shared.rs"),
+            _ => ("pending", 20, "middle.rs"),
+        };
+        items.push(stacked_pr(&id, ci, size, &[file], Some(&base), Some(&head), None));
+    }
+    // 410 unrelated open PRs so an O(M^3) matrix pass would be tens of millions of steps.
+    for i in 0..410 {
+        let id = format!("other-{i}");
+        let head = format!("feat/other-{i}");
+        let file = if i % 2 == 0 { format!("solo-{i}.rs") } else { "pair.rs".to_string() };
+        let files: [&str; 1] = [file.as_str()];
+        items.push(stacked_pr(&id, "success", 10 + i, &files, Some("main"), Some(&head), None));
+    }
+    // Native stack with tied positions to cover hub-node transitive ordering.
+    items.push(stacked_pr(
+        "tie-1a",
+        "failure",
+        50,
+        &["tie.rs"],
+        Some("main"),
+        Some("feat/t1a"),
+        Some((7, 1, 5)),
+    ));
+    items.push(stacked_pr(
+        "tie-1b",
+        "pending",
+        40,
+        &["tie.rs"],
+        Some("main"),
+        Some("feat/t1b"),
+        Some((7, 1, 5)),
+    ));
+    items.push(stacked_pr(
+        "tie-2a",
+        "success",
+        10,
+        &["tie.rs"],
+        Some("main"),
+        Some("feat/t2a"),
+        Some((7, 2, 5)),
+    ));
+    items.push(stacked_pr(
+        "tie-2b",
+        "success",
+        5,
+        &["tie.rs"],
+        Some("main"),
+        Some("feat/t2b"),
+        Some((7, 2, 5)),
+    ));
+    items.push(stacked_pr(
+        "tie-3",
+        "success",
+        1,
+        &["tie.rs"],
+        Some("main"),
+        Some("feat/t3"),
+        Some((7, 3, 5)),
+    ));
+
+    let mut r = repo("big", json!(items));
+    r.default_branch = Some("main".into());
+    let start = std::time::Instant::now();
+    let order = order_ids(&r);
+    let elapsed = start.elapsed();
+
+    let pos = |id: &str| order.iter().position(|&x| x == id).expect(id);
+    assert!(pos("chain-0") < pos("chain-9"), "chain bottom must precede top");
+    assert!(pos("tie-1a") < pos("tie-2a") && pos("tie-1b") < pos("tie-2b"));
+    assert!(pos("tie-2a") < pos("tie-3") && pos("tie-2b") < pos("tie-3"));
+    clashes_agree(&r);
+    assert!(elapsed.as_secs() < 5, "merge_order took too long: {elapsed:?}");
+}

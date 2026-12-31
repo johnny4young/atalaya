@@ -278,10 +278,12 @@ fn stacked() {
     });
     s.click("almacen: 3 PRs");
     s.settle();
-    let badge = "#320: Stack 1 de 3";
+    let row = "#320 Simplify the summary, Stack 1 de 3";
+    let badge = "Stack 1 de 3";
+    assert!(s.shows(row), "stacked PR row includes its stack position");
     assert!(s.shows(badge), "stacked PR row shows its badge label");
-    assert!(s.shows("#322: Stack 2 de 3"));
-    s.point("#320 Simplify the summary");
+    assert!(s.shows("Stack 2 de 3"));
+    s.point(row);
     let bare = s.drawn(None);
     s.point(badge);
     if let Some(bare) = bare {
