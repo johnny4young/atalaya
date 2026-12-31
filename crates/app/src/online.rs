@@ -748,7 +748,7 @@ impl Dashboard {
         let details = freshness_details(lang, hour.as_deref(), online.fault.as_ref(), &online.gone);
         let label = if closed { lang.connect() } else { lang.refresh() };
         let chip = ui::button(p, "refresh", label, On::Ground)
-            .aria_description(text.clone())
+            .when(!closed, |b| b.aria_description(text.clone()))
             .px(px(control::PAD))
             .text_color(tone)
             .when(online.busy.is_some(), |d| d.opacity(0.6))
