@@ -700,7 +700,7 @@ fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
             json!("CHANGES_REQUESTED"),
             json!([
                 {"requestedReviewer": {}},
-                {"requestedReviewer": {"login": "me"}}
+                {"requestedReviewer": {"login": "Me"}}
             ]),
             Some(Review::ChangesRequested),
             true,

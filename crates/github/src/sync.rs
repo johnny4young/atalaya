@@ -842,5 +842,6 @@ fn review(decision: &str) -> Option<Review> {
 
 fn review_requested(pr: &Value, me: &str) -> bool {
     !me.is_empty()
-        && nodes(pr, "/reviewRequests/nodes").any(|n| text(n, "/requestedReviewer/login") == me)
+        && nodes(pr, "/reviewRequests/nodes")
+            .any(|n| text(n, "/requestedReviewer/login").eq_ignore_ascii_case(me))
 }
