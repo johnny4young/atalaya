@@ -698,9 +698,12 @@ impl Dashboard {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap_x(px(8.))
+                                    .gap_y(px(4.))
                                     .children(
                                         comment.path.as_ref().map(|path| {
                                             div().min_w_0().truncate().child(path.clone())
