@@ -498,10 +498,31 @@ fn main() {
     s.click("Cambiar tema");
     s.drag_out("Cambiar el alto del tablero", 40.);
     assert!(home.settings().split.is_some(), "a border released outside stays there");
+    let prs_dx = s.left("Ordenar por Bugs") - s.center_x("Ordenar por PRs");
+    s.drag_x("Ordenar por PRs", prs_dx);
+    s.settle();
+    assert!(s.left("Ordenar por Issues") < s.left("Ordenar por PRs"));
+    let expected_order = vec![
+        "project",
+        "status",
+        "issues",
+        "prs",
+        "bugs",
+        "commits",
+        "merged",
+        "unreleased",
+        "last_commit",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    assert_eq!(home.settings().column_order, Some(expected_order));
     drop(s);
     let mut s = open(&fake);
     s.load();
     assert!(s.shows("faro: 1 PR fallando"));
+    assert!(s.left("Ordenar por Issues") < s.left("Ordenar por PRs"));
+    assert!(s.left("Ordenar por PRs") < s.left("Ordenar por Bugs"));
     s.capture("30-next-time");
 
     // The PR being read is merged: the next one is still a key away.
