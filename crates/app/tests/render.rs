@@ -573,4 +573,48 @@ fn reorder() {
     assert!(interior.left(issues) < interior.left(last_commit));
     assert!(interior.left(last_commit) < interior.left(bugs));
     interior.capture("52-last-commit-interior");
+
+    // Expanding, opening commands, losing focus, or clicking the drag overlay
+    // clears an active drag without reordering columns.
+    let mut cancel = Screen::open(WIDE, 900.);
+    let cancel_dx = cancel.left(bugs) - cancel.center_x(prs);
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press("f");
+    cancel.release_at(ptr);
+    cancel.settle();
+    cancel.press("f");
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "expand cancels an active drag");
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press(keys::COMMANDS);
+    cancel.settle();
+    assert!(cancel.shows("Cambiar tema, Acción"));
+    cancel.release_at(ptr);
+    cancel.press("escape");
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "commands cancels an active drag");
+
+    cancel.front(true);
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.front(false);
+    cancel.front(true);
+    cancel.release_at(ptr);
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "window deactivation cancels an active drag");
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.with(|window, cx| {
+        let down = MouseDownEvent {
+            position: ptr,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    cancel.release_at(ptr);
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "mouse-down on overlay cancels an active drag");
 }

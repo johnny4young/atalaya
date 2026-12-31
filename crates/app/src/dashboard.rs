@@ -242,6 +242,12 @@ impl Dashboard {
         };
         this.relist();
         this.paint_theme(false, window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_column_drag(cx);
+            }
+        })
+        .detach();
         if demo {
             crate::demo::start(window, cx);
         }
@@ -276,6 +282,12 @@ impl Dashboard {
 
     pub(crate) fn close_menu(&mut self) {
         (self.menu, self.menu_at) = (None, None);
+    }
+
+    pub(crate) fn cancel_column_drag(&mut self, cx: &mut Context<Self>) {
+        if self.column_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// `fade` goes from the colours on screen to the new ones instead of jumping.
@@ -759,6 +771,10 @@ impl Dashboard {
             .size_full()
             .occlude()
             .cursor(cursor)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.cancel_column_drag(cx)),
+            )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     if let Some(ColumnDrag::Active { column, .. }) = this.column_drag {

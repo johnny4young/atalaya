@@ -213,6 +213,7 @@ impl Columns {
         let shows_release = fits(&needed);
         if !shows_release {
             needed[BoardColumn::Unreleased.index()] -= room.release;
+            needed[last.index()] = needed[last.index()].max(room.last_title[last.index()]);
         }
         if !fits(&needed) {
             needed[BoardColumn::Prs.index()] -= room.spare;
@@ -396,6 +397,21 @@ mod tests {
         room.last_title[BoardColumn::LastCommit.index()] = 108.;
         let c = Columns::fit(1175., room, &BoardColumn::ALL);
         assert!(!c.shows_release && c.shows_last_commit && c.shows_words);
+    }
+
+    #[test]
+    fn unreleased_last_keeps_last_title_when_release_hides() {
+        let mut room = ROOM;
+        room.last_title[BoardColumn::Unreleased.index()] = 140.;
+        let mut unreleased_last = BoardColumn::ALL;
+        unreleased_last.swap(BoardColumn::Unreleased.index(), 8);
+        let c = Columns::fit(1150., room, &unreleased_last);
+        assert!(!c.shows_release && c.shows_last_commit && c.shows_words);
+        assert!(
+            c.w(BoardColumn::Unreleased) >= room.last_title[BoardColumn::Unreleased.index()],
+            "Unreleased last without release: {}",
+            c.w(BoardColumn::Unreleased)
+        );
     }
 
     #[test]
