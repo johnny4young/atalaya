@@ -1,6 +1,7 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
 use atalaya_core::{
-    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
+    Alert, Ci, Detail, Item, Kind, Repo, Review, Severity, Snapshot, Space, github, iso,
+    oldest_shown,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,7 +151,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
 const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
 
-const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
@@ -642,6 +643,11 @@ impl Reader<'_> {
                 continue;
             };
             item.ci = ci(&pr["statusCheckRollup"]);
+            if let Some(draft) = pr["isDraft"].as_bool() {
+                item.draft = draft;
+            }
+            item.review = review(text(pr, "/reviewDecision"));
+            item.review_requested = review_requested(pr, self.me);
             // Right after a push GitHub still does not know.
             match text(pr, "/mergeable") {
                 "CONFLICTING" => item.conflict = true,
@@ -718,7 +724,8 @@ fn put(repo: &mut Repo, mut new: Item) {
                 return;
             }
             if new.closed.is_none() {
-                (new.ci, new.conflict) = (old.ci, old.conflict);
+                (new.ci, new.conflict, new.review, new.review_requested) =
+                    (old.ci, old.conflict, old.review, old.review_requested);
             }
             *old = new;
         }
@@ -741,7 +748,10 @@ fn blank(kind: Kind, id: &str, title: &str, at: i64) -> Item {
         updated: 0,
         closed: None,
         merged: false,
+        draft: false,
         ci: None,
+        review: None,
+        review_requested: false,
         conflict: false,
         labels: vec![],
         size: 0,
@@ -775,6 +785,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     }
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
+        item.draft = node["isDraft"] == Value::Bool(true);
         let detail = Detail { body: body.into(), ..Detail::default() };
         item.unchecked = detail.unchecked().len();
     }
@@ -818,4 +829,18 @@ fn ci(rollup: &Value) -> Option<Ci> {
         _ if count(&["CANCELLED"]) > 0 => Some(Ci::Cancelled),
         _ => Some(Ci::Failure),
     }
+}
+
+fn review(decision: &str) -> Option<Review> {
+    match decision {
+        "APPROVED" => Some(Review::Approved),
+        "CHANGES_REQUESTED" => Some(Review::ChangesRequested),
+        "REVIEW_REQUIRED" => Some(Review::ReviewRequired),
+        _ => None,
+    }
+}
+
+fn review_requested(pr: &Value, me: &str) -> bool {
+    !me.is_empty()
+        && nodes(pr, "/reviewRequests/nodes").any(|n| text(n, "/requestedReviewer/login") == me)
 }

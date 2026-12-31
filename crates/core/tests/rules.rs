@@ -152,3 +152,45 @@ fn the_last_visit_says_its_day() {
     let older = at(24 * 5, Lang::Es);
     assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
 }
+
+#[test]
+fn review_signals_default_and_round_trip_without_extra_keys() {
+    let legacy: Item = serde_json::from_value(json!({
+        "kind": "pr", "id": "1", "title": "old", "opened": NOW, "touched": NOW
+    }))
+    .unwrap();
+    assert!(!legacy.draft);
+    assert_eq!(legacy.review, None);
+    assert!(!legacy.review_requested);
+    let saved = serde_json::to_value(&legacy).unwrap();
+    for key in ["draft", "review", "review_requested"] {
+        assert!(saved.get(key).is_none(), "default {key} should be omitted: {saved}");
+    }
+
+    for (raw, expected) in [
+        ("approved", Review::Approved),
+        ("changes_requested", Review::ChangesRequested),
+        ("review_required", Review::ReviewRequired),
+    ] {
+        let item: Item = serde_json::from_value(json!({
+            "kind": "pr", "id": "2", "title": "pr", "opened": NOW, "touched": NOW, "review": raw
+        }))
+        .unwrap();
+        assert_eq!(item.review, Some(expected));
+        assert_eq!(serde_json::to_value(&item).unwrap()["review"], raw);
+    }
+
+    let combined: Item = serde_json::from_value(json!({
+        "kind": "pr", "id": "3", "title": "wip", "opened": NOW, "touched": NOW,
+        "draft": true, "review": "changes_requested", "review_requested": true
+    }))
+    .unwrap();
+    assert!(combined.draft);
+    assert_eq!(combined.review, Some(Review::ChangesRequested));
+    assert!(combined.review_requested);
+    let out = serde_json::to_value(&combined).unwrap();
+    assert_eq!(
+        (out["draft"].as_bool(), out["review"].as_str(), out["review_requested"].as_bool()),
+        (Some(true), Some("changes_requested"), Some(true))
+    );
+}
