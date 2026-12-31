@@ -310,6 +310,24 @@ fn own_defaults_and_partial_groups_deserialize_cleanly() {
     assert_eq!(own.groups, vec![Group { name: "x".into(), repos: vec![] }]);
     assert!(!folder.has("accounts/me/settings.broken.json"));
 
+    folder.put(
+        "accounts/me/settings.json",
+        r#"{"picks":[{"owner":"me","repos":["app"]}],"groups":null,"pinned":null}"#,
+    );
+    let nulls = store.own();
+    assert_eq!(nulls.picks, picks("me", &["app"]));
+    assert!(nulls.groups.is_empty());
+    assert!(nulls.pinned.is_empty());
+    assert!(!folder.has("accounts/me/settings.broken.json"));
+
+    folder.put(
+        "accounts/me/settings.json",
+        r#"{"picks":[{"owner":"me","repos":["app"]}],"groups":[{"name":"x","repos":null}]}"#,
+    );
+    let null_repos = store.own();
+    assert_eq!(null_repos.groups, vec![Group { name: "x".into(), repos: vec![] }]);
+    assert!(!folder.has("accounts/me/settings.broken.json"));
+
     let full = Own {
         picks: picks("me", &["app", "lib"]),
         groups: vec![Group { name: "Core".into(), repos: vec!["me/app".into()] }],
@@ -413,4 +431,27 @@ fn arrange_ignores_all_and_group_spaces() {
     assert_eq!(snap.spaces[0].own().len(), 1);
     let elsewhere: Vec<_> = snap.spaces[0].repos.iter().filter(|r| r.owner.is_some()).collect();
     assert_eq!(elsewhere.len(), 1);
+}
+
+#[test]
+fn save_omits_virtual_all_and_group_spaces() {
+    let folder = Folder::new("save-virtual");
+    let store = folder.home().store("me").unwrap();
+    let mut s = saved("me", &["app"]);
+    s.mine_at = 77;
+    s.board.spaces.push(Space {
+        name: "org".into(),
+        owner: "org".into(),
+        repos: vec![Repo::empty("web")],
+        group: false,
+    });
+    let expected = s.clone();
+    s.board.gather();
+    s.board.gather_groups(&[Group { name: "Focus".into(), repos: vec!["me/app".into()] }]);
+    assert!(s.board.spaces.iter().any(Space::is_virtual));
+
+    store.save(&s).unwrap();
+    let reloaded = store.saved().unwrap();
+    assert_eq!(reloaded, expected);
+    assert!(reloaded.board.spaces.iter().all(|sp| !sp.is_virtual()));
 }

@@ -37,9 +37,15 @@ pub struct Own {
     pub last_seen: i64,
     /// Repos created after this are announced as new.
     pub repos_seen: i64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "atalaya_core::null_as_default"
+    )]
     pub groups: Vec<Group>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "atalaya_core::null_as_default"
+    )]
     pub pinned: Vec<String>,
 }
 
@@ -324,7 +330,30 @@ impl Store {
     }
 
     pub fn save(&self, saved: &Saved) -> io::Result<()> {
-        write(&self.board_file(), &serde_json::to_vec(saved)?)
+        let bytes = if saved.board.spaces.iter().any(Space::is_virtual) {
+            #[derive(Serialize)]
+            struct View<'a> {
+                now: i64,
+                last_visit: i64,
+                spaces: Vec<&'a Space>,
+                me: &'a str,
+                marks: &'a std::collections::BTreeMap<String, crate::Mark>,
+                mine_at: i64,
+            }
+            let spaces = saved.board.spaces.iter().filter(|s| !s.is_virtual()).collect();
+            let view = View {
+                now: saved.board.now,
+                last_visit: saved.board.last_visit,
+                spaces,
+                me: &saved.me,
+                marks: &saved.marks,
+                mine_at: saved.mine_at,
+            };
+            serde_json::to_vec(&view)?
+        } else {
+            serde_json::to_vec(saved)?
+        };
+        write(&self.board_file(), &bytes)
     }
 
     fn detail_file(&self, owner: &str, repo: &str, item: &Item) -> PathBuf {

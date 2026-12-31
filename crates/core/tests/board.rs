@@ -234,6 +234,31 @@ fn groups_skip_blanks_deduplicate_and_keep_empty_groups() {
 }
 
 #[test]
+fn group_with_null_repos_deserializes_to_empty() {
+    let group: Group = serde_json::from_str(r#"{"name":"x","repos":null}"#).unwrap();
+    assert_eq!(group, Group { name: "x".into(), repos: vec![] });
+}
+
+#[test]
+fn groups_skip_collisions_with_all_and_real_spaces() {
+    let (mut board, _) = board();
+    let real_name = board.spaces[0].name.clone();
+    let real_owner = board.spaces[1].owner.clone();
+    let groups = vec![
+        Group { name: "All".into(), repos: vec![] },
+        Group { name: real_name.to_uppercase(), repos: vec![] },
+        Group { name: real_owner.to_uppercase(), repos: vec![] },
+        Group { name: "Custom".into(), repos: vec![] },
+    ];
+    board.gather();
+    board.gather_groups(&groups);
+
+    let added: Vec<_> =
+        board.spaces.iter().filter(|s| s.is_group()).map(|s| s.name.as_str()).collect();
+    assert_eq!(added, ["Custom"]);
+}
+
+#[test]
 fn pinned_repos_stay_first_across_sorts_and_twin_spaces() {
     let (mut board, clock) = board();
     let twin = board.spaces[0].repos[0].clone();

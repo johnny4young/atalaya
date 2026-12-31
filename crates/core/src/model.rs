@@ -9,10 +9,20 @@ pub struct Snapshot {
     pub spaces: Vec<Space>,
 }
 
+/// Treats explicit JSON `null` the same as a missing field.
+pub fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct Group {
     pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub repos: Vec<String>,
 }
 
@@ -266,6 +276,7 @@ fn yes() -> bool {
 
 impl Snapshot {
     /// Puts first a space with the repos of all the others, when there are several.
+    /// Call `gather_groups` after `gather` so custom groups stay appended at the end.
     pub fn gather(&mut self) {
         self.spaces.retain(|s| !s.is_virtual());
         if self.spaces.len() < 2 {
@@ -302,7 +313,11 @@ impl Snapshot {
                 by_key.insert(space.key_of(i), (space.owner.clone(), repo));
             }
         }
-        let mut seen_groups = HashSet::new();
+        let mut seen_groups = HashSet::from(["all".to_string()]);
+        for space in self.spaces.iter().filter(|s| !s.is_virtual()) {
+            seen_groups.insert(space.name.to_lowercase());
+            seen_groups.insert(space.owner.to_lowercase());
+        }
         let mut added = Vec::new();
         for group in groups {
             let name = group.name.trim();
