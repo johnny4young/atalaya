@@ -199,9 +199,7 @@ fn an_oversized_log_without_error_stops_at_the_limit() {
     let _ = std::fs::remove_file(&past_file);
     let gh = gh(
         "stream-limit",
-        r#"awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 6144; i++) print s }'
-touch "$0.past"
-exec sleep 30"#,
+        r#"awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 6144; i++) print s }' && touch "$0.past" && exec sleep 30"#,
     );
     let start = Instant::now();
     let got =
