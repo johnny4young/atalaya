@@ -90,7 +90,7 @@ fn every_repo_fits_in_one_space() {
     let id = &twins[1].open_prs().next().unwrap().id;
     let (r, i) = all.find("taller", "almacen", id).unwrap();
     let url = format!("https://github.com/taller/almacen/pull/{id}");
-    let line = Line::Item { repo: r, item: i, rank: None, note: String::new() };
+    let line = Line::Item { repo: r, item: i, rank: None, note: String::new(), files: vec![] };
     assert!(atalaya_core::list_markdown(&[line], all).contains(&url));
 
     board.spaces.truncate(2);
@@ -115,4 +115,30 @@ fn collaborations_tell_people_from_bots_and_count_my_work_elsewhere() {
         .collect();
     let expected = [("revisora", 2), ("visitante", 1), ("Lo mío en otros repos", 1), ("Bots", 1)];
     assert_eq!(seen, expected.map(|(name, n)| (name.to_string(), n)));
+}
+
+#[test]
+fn status_overlap_lines_keep_shared_files_and_markdown_lists_them() {
+    let (board, clock) = board();
+    let space = &board.spaces[0];
+    let shown =
+        lines(space, Some("almacen"), View::Status, Since::LastVisit, &clock, &HashSet::new());
+    let ranked: Vec<_> = shown
+        .iter()
+        .filter_map(|l| match l {
+            Line::Item { repo, item, rank: Some(rank), files, .. } => {
+                Some((*rank, space.repos[*repo].items[*item].id.as_str(), files.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ranked,
+        vec![
+            (1, "322", vec!["src/stock.rs".to_string()]),
+            (2, "320", vec!["src/stock.rs".to_string()]),
+        ]
+    );
+    let md = list_markdown(&shown, space);
+    assert!(md.contains("(`src/stock.rs`)"), "{md}");
 }

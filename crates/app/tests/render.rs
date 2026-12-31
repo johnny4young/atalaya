@@ -23,6 +23,13 @@ fn main() {
     assert!(s.is_on("Ordenar por Estado"));
     assert!(s.shows("taller-api: Histórico"), "it opens with the repos of every owner");
 
+    let unhovered = s.drawn(None);
+    s.point("#322 Document search");
+    s.capture("50-overlap-tip");
+    if let (Some(before), Some(after)) = (unhovered, s.drawn(None)) {
+        assert!(before != after, "hovering an overlapping PR shows its shared files tooltip");
+    }
+
     s.point("almacen: 3 PRs");
     s.capture("31-explained");
     s.point("almacen: 2 CI falló");

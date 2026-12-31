@@ -3,11 +3,11 @@ use crate::{
     frame::{Row, slot},
     icons::Icon,
     keys,
-    theme::{control, ease, icon, motion, text},
+    theme::{control, ease, icon, motion, radius, text},
     ui::{self, On, Pressable},
 };
 use atalaya_core::{Column, Item, Kind, Line, View};
-use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
+use gpui_kit::{base::TestSupportExt as _, component::ActiveTheme as _, prelude::*, *};
 use std::ops::Range;
 
 const LINE_H: f32 = control::ROW;
@@ -168,16 +168,22 @@ impl Dashboard {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                 .children(count(n))
                 .into_any_element(),
-            Line::Item { repo, item, rank, note } => {
+            Line::Item { repo, item, rank, note, files } => {
                 let at = (*repo, *item);
                 let repo = &self.snapshot.spaces[self.space].repos[at.0];
                 let item = &repo.items[at.1];
-                let row = self.item(base, &repo.name, item, *rank, note);
-                self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
+                let mono = cx.theme().mono_font_family.clone();
+                let row = self.item(base, &repo.name, item, *rank, note, files, mono);
+                let tip = (!files.is_empty()).then(|| ui::tip_files(p, self.clock.lang, files));
+                let el =
+                    self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx);
+                el.when_some(tip, |d, tip| d.tooltip(tip)).test_support().into_any_element()
             }
             Line::Link { repo, item, text } => {
                 let row = base.pl(px(38.)).child(Icon::Ok.draw(icon::LG, p.ok)).child(text.clone());
                 self.opens(row, index, text.clone(), (*repo, *item), cx)
+                    .test_support()
+                    .into_any_element()
             }
             Line::Fact { title, text } => base
                 .when(!title.is_empty(), |d| d.child(self.repo_name(title)))
@@ -200,15 +206,13 @@ impl Dashboard {
         label: String,
         at: (usize, usize),
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let p = self.palette;
         row.id(("line", index))
             .role(Role::Button)
             .aria_label(label)
             .pressable(p, On::Card)
             .on_click(cx.listener(move |this, _, window, cx| this.open_item(at, window, cx)))
-            .test_support()
-            .into_any_element()
     }
 
     fn repo_name(&self, name: &str) -> Div {
@@ -225,7 +229,17 @@ impl Dashboard {
         }
     }
 
-    fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn item(
+        &self,
+        base: Div,
+        repo: &str,
+        item: &Item,
+        rank: Option<usize>,
+        note: &str,
+        files: &[String],
+        mono: SharedString,
+    ) -> Div {
         let p = self.palette;
         let (mark, tone) = Icon::of(item);
         // Suggested merge orders already say the repo in their heading.
@@ -261,6 +275,27 @@ impl Dashboard {
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
         .when(bug, |d| d.child(ui::badge(p, "bug", None)))
+        .when(!files.is_empty(), |d| {
+            let more = files.len().saturating_sub(1);
+            // Keep "+N" outside the truncated path so a long path never hides the count.
+            d.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(7.))
+                    .rounded(px(radius::SM))
+                    .bg(p.soft)
+                    .text_color(p.mid)
+                    .text_size(px(text::XS))
+                    .line_height(px(18.))
+                    .child(
+                        div().max_w(px(220.)).truncate().font_family(mono).child(files[0].clone()),
+                    )
+                    .when(more > 0, |d| d.child(div().flex_none().child(format!("+{more}")))),
+            )
+        })
         .child(
             div()
                 .flex_none()

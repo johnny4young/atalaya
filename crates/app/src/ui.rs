@@ -4,7 +4,12 @@ use crate::{
     palette::{Palette, Tone},
     theme::{Lift, control, ease, icon, motion, radius, text},
 };
-use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
+use atalaya_core::Lang;
+use gpui_kit::{
+    component::{ActiveTheme as _, tooltip::Tooltip},
+    prelude::*,
+    *,
+};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// What a control sits on, which decides the colours of its states.
@@ -440,6 +445,41 @@ pub fn tip(
         floating(Tooltip::new(text.clone()), p)
             .px(px(8.))
             .py(px(4.))
+            .text_size(px(text::SM))
+            .build(window, cx)
+    }
+}
+
+const TIP_FILES: usize = 10;
+
+/// Lists shared file paths in a tooltip, one per line, capped with a quiet tail.
+pub fn tip_files(
+    p: Palette,
+    lang: Lang,
+    paths: &[impl AsRef<str>],
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let shown: Vec<SharedString> =
+        paths.iter().take(TIP_FILES).map(|s| s.as_ref().to_string().into()).collect();
+    let tail: Option<SharedString> =
+        (paths.len() > TIP_FILES).then(|| lang.more(paths.len() - TIP_FILES).into());
+    let p = Palette::new(p.dark);
+    move |window, cx| {
+        let shown = shown.clone();
+        let tail = tail.clone();
+        let mono = cx.theme().mono_font_family.clone();
+        let body = move |_: &mut Window, _: &mut App| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(
+                    shown.iter().cloned().map(|path| div().font_family(mono.clone()).child(path)),
+                )
+                .when_some(tail.clone(), |d, more| d.child(div().text_color(p.mid).child(more)))
+        };
+        floating(Tooltip::element(body), p)
+            .px(px(8.))
+            .py(px(6.))
             .text_size(px(text::SM))
             .build(window, cx)
     }
