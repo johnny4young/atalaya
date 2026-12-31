@@ -25,6 +25,7 @@ pub struct Settings {
     pub split: Option<f32>,
     /// The last one used, to show its board before GitHub answers.
     pub account: String,
+    pub notifications: bool,
 }
 
 /// What one account chose and saw.

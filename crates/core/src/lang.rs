@@ -68,6 +68,14 @@ words! {
     no_commands: "Nothing matches", "Nada coincide";
     action: "Action", "Acción";
     tab: "Tab", "Pestaña";
+    // Notifications
+    notifications: "Notifications", "Notificaciones";
+    notifications_enabled_title: "Notifications enabled", "Notificaciones activadas";
+    notifications_enabled_body: "Atalaya will alert you when checks fail or critical/high security alerts appear in the background.",
+        "Atalaya te avisará cuando fallen checks o aparezcan alertas de seguridad críticas o altas en segundo plano.";
+    notice_main_failing: "main is failing", "main está fallando";
+    notice_pr_failing: "PR checks failed", "Falló el CI del PR";
+    notice_summary_title: "New failures and alerts", "Nuevas fallas y alertas";
     // Connection
     refresh: "Refresh", "Actualizar";
     offline: "No connection", "Sin conexión";
@@ -258,6 +266,11 @@ counted! {
     issues_closed: ["{} issue closed", "{} issues closed"], ["{} issue cerrado", "{} issues cerrados"];
     picture: ["Picture {}", "Picture {}"], ["Imagen {}", "Imagen {}"];
     days: ["{} day", "{} days"], ["{} día", "{} días"];
+    notice_main_count: ["{} failing main branch", "{} failing main branches"],
+        ["{} rama main fallando", "{} ramas main fallando"];
+    notice_pr_count: ["{} failing PR", "{} failing PRs"], ["{} PR fallando", "{} PRs fallando"];
+    notice_alert_count: ["{} security alert", "{} security alerts"],
+        ["{} alerta de seguridad", "{} alertas de seguridad"];
 }
 
 /// Labels GitHub creates by default, in the order lists show them.

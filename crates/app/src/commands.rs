@@ -45,6 +45,7 @@ struct Command {
 enum Run {
     Refresh,
     Repos,
+    Notifications,
     Theme,
     Language,
     Expand,
@@ -78,9 +79,16 @@ impl Dashboard {
             all.push(Command { text, kind, keys, on, run })
         };
         let action = lang.action();
-        if self.online.is_some() {
+        if let Some(online) = &self.online {
             add(action, lang.refresh().into(), Some(REFRESH), false, Run::Refresh);
             add(action, lang.choose_repos().into(), Some(REPOS), false, Run::Repos);
+            add(
+                action,
+                lang.notifications().into(),
+                None,
+                online.settings.notifications,
+                Run::Notifications,
+            );
         }
         add(action, lang.change_theme().into(), Some(THEME), false, Run::Theme);
         let language = format!("{}: {}", lang.language(), lang.other().name());
@@ -205,6 +213,7 @@ impl Dashboard {
             Run::Refresh => self.refresh(window, cx),
             Run::Repos if self.picker.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
+            Run::Notifications => self.toggle_notifications(cx),
             Run::Theme => self.toggle_theme(window, cx),
             Run::Language => self.change_language(window, cx),
             Run::Expand => self.expand(window, cx),
@@ -255,7 +264,8 @@ impl Dashboard {
         // A board read from a file has nothing to ask GitHub.
         .when(self.online.is_some(), |d| {
             let d = on::<Refresh>(d, Run::Refresh, cx);
-            on::<ChooseRepos>(d, Run::Repos, cx)
+            let d = on::<ChooseRepos>(d, Run::Repos, cx);
+            on::<ToggleNotifications>(d, Run::Notifications, cx)
         })
     }
 
@@ -357,5 +367,118 @@ impl Dashboard {
                 this.run_chosen(window, cx)
             }));
         Some(row.test_support().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Run;
+    use crate::{Assets, Dashboard, Library, keys, menu};
+    use atalaya_core::{Lang, Snapshot, Space};
+    use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
+    use gpui_kit::{
+        AppContext, TestAppContext, VisualTestContext, component::TitleBar, open_window,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct StubDoor;
+    impl Door for StubDoor {
+        fn open(&self) -> Result<Arc<dyn Source>, Fault> {
+            Err(Fault::Offline)
+        }
+        fn log_in(&self, _: &dyn Fn(String)) -> Result<(), Fault> {
+            Err(Fault::Offline)
+        }
+        fn updated(&self) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    fn temp_home(tag: &str) -> Home {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "atalaya-cmd-test-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Home { folder: dir }
+    }
+
+    #[gpui_kit::test]
+    async fn notifications_command_is_live_only_and_tracks_on_state(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            menu::init(cx);
+        });
+        let _ = Assets;
+
+        // Offline/file board hides Notifications.
+        let file_snap = Snapshot {
+            now: 100,
+            last_visit: 50,
+            spaces: vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![] }],
+        };
+        let file_home = temp_home("file");
+        let file_lib = Library::beside(&file_home.folder.join("board.json"));
+        let opening = cx.update(|cx| {
+            open_window(TitleBar::window_options(), cx, move |window, cx| {
+                cx.new(|cx| Dashboard::new(file_snap, file_lib, Lang::En, false, window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, view) = opening.await.unwrap();
+        let has_on_file = handle
+            .update(cx, |_, _, cx| {
+                view.read(cx).all_commands(cx).iter().any(|c| matches!(c.run, Run::Notifications))
+            })
+            .unwrap();
+        assert!(!has_on_file);
+        std::fs::remove_dir_all(&file_home.folder).ok();
+
+        // Live board shows Notifications with on == settings.notifications.
+        let live_home = temp_home("live");
+        let store = live_home.store("ana").unwrap();
+        store
+            .save_own(&Own {
+                picks: vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
+                ..Own::default()
+            })
+            .unwrap();
+        let folder = live_home.folder.clone();
+        let opening = cx.update(|cx| {
+            open_window(TitleBar::window_options(), cx, move |window, cx| {
+                cx.new(|cx| Dashboard::online(live_home, Arc::new(StubDoor), Lang::En, window, cx))
+            })
+        });
+        cx.run_until_parked();
+        let (handle, view) = opening.await.unwrap();
+        let mut vcx = VisualTestContext::from_window(handle, cx);
+        let initial_on = vcx.update(|_, cx| {
+            view.read(cx)
+                .all_commands(cx)
+                .into_iter()
+                .find(|c| matches!(c.run, Run::Notifications))
+                .map(|c| (c.text.to_string(), c.on))
+        });
+        assert_eq!(initial_on, Some(("Notifications".into(), false)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| this.toggle_notifications(cx));
+            let _ = window;
+        });
+        let toggled_on = vcx.update(|_, cx| {
+            view.read(cx)
+                .all_commands(cx)
+                .into_iter()
+                .find(|c| matches!(c.run, Run::Notifications))
+                .map(|c| c.on)
+        });
+        assert_eq!(toggled_on, Some(true));
+        let _ = keys::COMMANDS;
+        std::fs::remove_dir_all(&folder).ok();
     }
 }
