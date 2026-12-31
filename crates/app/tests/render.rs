@@ -23,6 +23,13 @@ fn main() {
     assert!(s.is_on("Ordenar por Estado"));
     assert!(s.shows("taller-api: Histórico"), "it opens with the repos of every owner");
 
+    s.point("#322 Document search, src/stock.rs, con #320");
+    s.capture("50-overlap-tip");
+    assert!(
+        s.explains("src/stock.rs"),
+        "hovering an overlapping PR lists its shared files in a tooltip"
+    );
+
     s.point("almacen: 3 PRs");
     s.capture("31-explained");
     s.point("almacen: 2 CI falló");
@@ -185,6 +192,7 @@ fn main() {
     s.capture("10-other-space");
 
     reading();
+    overlap_caps();
     keyboard();
     twins();
     if cfg!(target_os = "macos") {
@@ -379,6 +387,41 @@ fn menu() {
     assert!(s.closes_with("cmd-w"));
 }
 
+/// Overlapping PRs with more than 4 and 10 shared files cap chips and tooltips cleanly.
+fn overlap_caps() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let files: Vec<String> = (1..=12).map(|n| format!("f{n:02}.rs")).collect();
+    let mut small = board.spaces[0].repos[0].open_prs().next().unwrap().clone();
+    small.id = "901".into();
+    small.title = "Small overlap".into();
+    small.ci = Some(atalaya_core::Ci::Success);
+    small.size = 10;
+    small.files = files.clone();
+    let mut big = small.clone();
+    big.id = "902".into();
+    big.title = "Big overlap".into();
+    big.size = 80;
+    board.spaces.truncate(1);
+    board.spaces[0].repos = vec![Repo { items: vec![small, big], ..Repo::empty("caprepo") }];
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside(&path), Lang::Es, false, window, cx)
+    });
+    let expected_tip =
+        "f01.rs, f02.rs, f03.rs, f04.rs, f05.rs, f06.rs, f07.rs, f08.rs, f09.rs, f10.rs, y 2 más";
+    let first_row = format!("#901 Small overlap, {}, con #902", files.join(", "));
+    s.point(&first_row);
+    assert!(s.explains(expected_tip), "status tooltip caps at 10 files with tail");
+
+    s.click(&first_row);
+    s.load();
+    let clash_row = format!("#902 Big overlap, 12 archivos, mergear después, {}", files.join(", "));
+    assert!(s.shows(&clash_row), "reader clash card reports count, order, and shared files");
+    assert!(s.shows("y 8 más"), "reader clash card caps chips at 4 with tail");
+    s.point(&clash_row);
+    assert!(s.explains(expected_tip), "reader clash tooltip caps at 10 files with tail");
+}
+
 /// Opens items in place, looks at their pictures and copies them.
 fn reading() {
     let mut s = Screen::open(WIDE, 900.);
@@ -391,6 +434,10 @@ fn reading() {
     s.load();
     s.capture("21-reading");
     assert!(s.shows("How it was measured") && s.shows("src/stock.rs"));
+    assert!(
+        s.shows("#322 Document search, mergear antes, src/stock.rs"),
+        "reader clash card names the shared file"
+    );
     assert!(s.shows("almacen: Histórico"), "the board stays in view");
 
     // The link to #210 opens it here: where it falls in its line depends on the letters.

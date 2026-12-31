@@ -44,8 +44,37 @@ fn merge_order_puts_green_and_small_first() {
             pr("alone", "success", 1, &["y.rs"]),
         ]),
     );
-    let ids: Vec<_> = r.merge_order().iter().map(|p| p.0.id.as_str()).collect();
+    let order = r.merge_order();
+    let ids: Vec<_> = order.iter().map(|o| o.pr.id.as_str()).collect();
     assert_eq!(ids, ["small", "big", "red"]);
+    assert!(order.iter().all(|o| o.files == ["x.rs"]));
+}
+
+#[test]
+fn clashes_and_merge_order_return_sorted_unique_non_noise_files() {
+    let r = repo(
+        "a",
+        json!([
+            pr("a", "success", 10, &["a.rs", "a.rs", "CHANGELOG.md", "pnpm-lock.yaml"]),
+            pr("b", "success", 20, &["b.rs", "a.rs", "docs/readme.md"]),
+            pr("c", "success", 30, &["b.rs", "b.rs", "CHANGELOG.md"]),
+        ]),
+    );
+    let clashes = r.clashes();
+    assert_eq!(clashes.len(), 2);
+    assert_eq!(clashes[0].files, ["a.rs"]);
+    assert_eq!(clashes[1].files, ["b.rs"]);
+    let order = r.merge_order();
+    let got: Vec<_> =
+        order.iter().map(|o| (o.pr.id.as_str(), o.with.clone(), o.files.clone())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("a", vec!["b"], vec!["a.rs"]),
+            ("b", vec!["a", "c"], vec!["a.rs", "b.rs"]),
+            ("c", vec!["b"], vec!["b.rs"]),
+        ]
+    );
 }
 
 #[test]

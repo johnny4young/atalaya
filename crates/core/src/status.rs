@@ -28,7 +28,14 @@ impl Level {
 /// Two open PRs that change the same files, the easier one to merge first.
 pub struct Clash<'a> {
     pub prs: [&'a Item; 2],
-    pub files: usize,
+    pub files: Vec<&'a str>,
+}
+
+/// One PR in the suggested merge order, with the PRs and files it overlaps.
+pub struct Overlap<'a> {
+    pub pr: &'a Item,
+    pub with: Vec<&'a str>,
+    pub files: Vec<&'a str>,
 }
 
 /// Files every PR touches; sharing them says nothing about a real conflict.
@@ -72,8 +79,15 @@ impl Repo {
         let mut out = vec![];
         for (n, a) in prs.iter().enumerate() {
             for b in &prs[n + 1..] {
-                let files = a.files.iter().filter(|f| !is_noise(f) && b.files.contains(f)).count();
-                if files > 0 {
+                let mut files: Vec<&str> = a
+                    .files
+                    .iter()
+                    .filter(|f| !is_noise(f) && b.files.contains(f))
+                    .map(String::as_str)
+                    .collect();
+                files.sort_unstable();
+                files.dedup();
+                if !files.is_empty() {
                     let mut pair = [*a, *b];
                     pair.sort_by_key(|p| merge_rank(p));
                     out.push(Clash { prs: pair, files });
@@ -83,8 +97,8 @@ impl Repo {
         out
     }
 
-    /// PRs that clash with another one, in the suggested merge order, with the ids they clash with.
-    pub fn merge_order(&self) -> Vec<(&Item, Vec<&str>)> {
+    /// PRs that clash with another one, in the suggested merge order, with peer ids and shared files.
+    pub fn merge_order(&self) -> Vec<Overlap<'_>> {
         let clashes = self.clashes();
         let mut prs: Vec<&Item> = vec![];
         for pr in clashes.iter().flat_map(|c| c.prs) {
@@ -95,12 +109,22 @@ impl Repo {
         prs.sort_by_key(|p| merge_rank(p));
         prs.into_iter()
             .map(|pr| {
-                let with = clashes.iter().filter_map(|c| match c.prs {
-                    [a, b] if std::ptr::eq(a, pr) => Some(b.id.as_str()),
-                    [a, b] if std::ptr::eq(b, pr) => Some(a.id.as_str()),
-                    _ => None,
-                });
-                (pr, with.collect())
+                let mut with = vec![];
+                let mut files = vec![];
+                for c in &clashes {
+                    let peer = match c.prs {
+                        [a, b] if std::ptr::eq(a, pr) => Some(b.id.as_str()),
+                        [a, b] if std::ptr::eq(b, pr) => Some(a.id.as_str()),
+                        _ => None,
+                    };
+                    if let Some(id) = peer {
+                        with.push(id);
+                        files.extend(c.files.iter().copied());
+                    }
+                }
+                files.sort_unstable();
+                files.dedup();
+                Overlap { pr, with, files }
             })
             .collect()
     }
@@ -123,7 +147,7 @@ impl Repo {
         if high > 0 {
             attention(lang.high_alerts(high), vec![]);
         }
-        let overlap: Vec<_> = self.merge_order().into_iter().map(|p| p.0).collect();
+        let overlap: Vec<_> = self.merge_order().into_iter().map(|o| o.pr).collect();
         if !overlap.is_empty() {
             attention(lang.prs_overlap(overlap.len()), ids(&overlap));
         }
