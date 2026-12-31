@@ -25,6 +25,10 @@ struct World {
     down: Option<Fault>,
     /// The issues of faro do not come, so its read breaks halfway.
     half: bool,
+    /// Fails the search for work elsewhere.
+    search: Option<Fault>,
+    /// Fails the read of faro directly instead of `Other("boom")`.
+    worker: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -117,6 +121,13 @@ impl Source for Fake {
         if let Some(down) = &world.down {
             return Err(down.clone());
         }
+        if let Some(worker) = world.worker.clone()
+            && !query.contains("rateLimit")
+            && !query.contains("search(")
+            && query.contains("\"faro\"")
+        {
+            return Err(worker);
+        }
         if world.half
             && !query.contains("rateLimit")
             && query.contains("issues(")
@@ -151,6 +162,9 @@ impl Source for Fake {
         } else if query.contains("rateLimit") {
             self.pulse(query, &world)
         } else if query.contains("search(") {
+            if let Some(fault) = world.search.clone() {
+                return Err(fault);
+            }
             json!({"recent": {"nodes": []}, "open": {"nodes": []}})
         } else if query.contains("it:") {
             let html = format!(
@@ -799,5 +813,76 @@ fn main() {
     assert!(s.shows("Espacio: Personal") && s.is_on("faro: 1 PRs"), "it outlives the space of all");
     assert!(s.shows("Imagen 1"), "and so does what was open");
     drop(s);
+
+    // A per-repo error must not hide a session or backoff fault in the same refresh.
+    let fresh_faro = |world: &Arc<Mutex<World>>, search: Option<Fault>, worker: Option<Fault>| {
+        std::fs::remove_dir_all(&folder).unwrap();
+        let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
+        let ana = Home { folder: folder.clone() }.store("ana").unwrap();
+        ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+        let mut w = world.lock().unwrap();
+        w.me = "ana";
+        w.down = None;
+        w.half = worker.is_none();
+        w.search = search;
+        w.worker = worker;
+        w.login = None;
+        w.asked.clear();
+    };
+    fresh_faro(&world, None, None);
+    let mut s = open(&fake);
+    s.load();
+    let trouble_chip = s.drawn(Some("Actualizar"));
+    drop(s);
+
+    fresh_faro(&world, Some(Fault::LoggedOut), None);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-logged-out");
+    assert!(s.shows("Conectar GitHub"));
+    world.lock().unwrap().asked.clear();
+    s.after(10 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must stop polling after LoggedOut");
+    s.click("Conectar GitHub");
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    drop(s);
+
+    fresh_faro(&world, Some(Fault::Limited), None);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-limited");
+    if let (Some(trouble), Some(limited)) = (&trouble_chip, s.drawn(Some("Actualizar"))) {
+        assert_ne!(trouble, &limited, "Limited chip must not render as Other");
+    }
+    world.lock().unwrap().asked.clear();
+    s.after(6 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must wait 10 min after Limited");
+    drop(s);
+
+    fresh_faro(&world, Some(Fault::Offline), None);
+    let mut s = open(&fake);
+    s.load();
+    if let (Some(trouble), Some(offline)) = (&trouble_chip, s.drawn(Some("Actualizar"))) {
+        assert_ne!(trouble, &offline, "Offline chip must not render as Other");
+    }
+    world.lock().unwrap().asked.clear();
+    s.after(110 * 1000);
+    s.load();
+    assert!(asked("rateLimit"), "must retry sooner after Offline than Other");
+    drop(s);
+
+    fresh_faro(&world, None, Some(Fault::LoggedOut));
+    let mut s = open(&fake);
+    s.load();
+    assert!(s.shows("Conectar GitHub"));
+    world.lock().unwrap().asked.clear();
+    s.after(10 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must stop polling after worker LoggedOut");
+    drop(s);
+
     std::fs::remove_dir_all(folder).unwrap();
 }

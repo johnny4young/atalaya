@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const DAY: i64 = 86_400;
@@ -208,12 +211,16 @@ pub fn refresh(
         .collect();
     let mut new = jobs.iter().filter(|job| !job.3.whole).count();
     let jobs = Mutex::new(jobs.into_iter());
+    let stop = AtomicBool::new(false);
     let (send, done) = std::sync::mpsc::channel();
     std::thread::scope(|threads| {
         for _ in 0..AT_ONCE {
-            let (send, jobs, me) = (send.clone(), &jobs, &me);
+            let (send, jobs, stop, me) = (send.clone(), &jobs, &stop, &me);
             threads.spawn(move || {
                 loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let Some((at, owner, mut repo, mut mark, pulse)) = jobs.lock().unwrap().next()
                     else {
                         break;
@@ -221,6 +228,9 @@ pub fn refresh(
                     let first = !mark.whole;
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
+                    if matches!(&result, Err(fault) if !per_repo(fault)) {
+                        stop.store(true, Ordering::Relaxed);
+                    }
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
             });
@@ -244,8 +254,7 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers =
-        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
+    let answers = report.failed.iter().all(|(_, fault)| per_repo(fault));
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -263,6 +272,11 @@ pub fn refresh(
     saved.me = me;
     saved.board.now = now;
     Ok(report)
+}
+
+/// A fault that belongs to one repo rather than the session or GitHub as a whole.
+fn per_repo(fault: &Fault) -> bool {
+    matches!(fault, Fault::Gone | Fault::Other(_))
 }
 
 /// A repo and what is asked about it.
@@ -440,7 +454,10 @@ impl Reader<'_> {
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        counted.and(checked)
+        match (counted, checked) {
+            (Err(a), Err(b)) if per_repo(&a) && !per_repo(&b) => Err(b),
+            (counted, checked) => counted.and(checked),
+        }
     }
 
     fn pages(

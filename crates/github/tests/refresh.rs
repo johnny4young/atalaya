@@ -670,3 +670,44 @@ fn the_list_has_every_owner_and_page() {
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
+
+#[test]
+fn a_session_fault_in_a_worker_stops_the_remaining_repos() {
+    for fault in [Fault::LoggedOut, Fault::Limited, Fault::Offline] {
+        let (mut fake, mut saved) = many();
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:40", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        let asked = fake.asked();
+        let worker_calls = asked.iter().filter(|q| !q.contains("rateLimit")).count();
+        assert!(worker_calls <= 5, "expected <= 5 worker calls for {fault:?}, got {worker_calls}");
+        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+        assert!(
+            report.failed.iter().any(|(_, f)| *f == fault),
+            "expected {fault:?} in {:?}",
+            report.failed
+        );
+    }
+}
+
+#[test]
+fn a_session_fault_in_pulse_pagination_is_not_hidden_by_ahead_error() {
+    for fault in [Fault::Limited, Fault::LoggedOut] {
+        let (mut fake, mut saved) = first();
+        saved.mine_at = 0;
+        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+        answer["r0"]["pullRequests"]["totalCount"] = json!(2);
+        fake = fake
+            .says("rateLimit", answer)
+            .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
+            .fails("compare(headRef", Fault::Other("boom".into()));
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        let asked = fake.asked();
+        assert!(
+            report.failed == [("me/app".to_string(), fault.clone())],
+            "expected {fault:?}, got {:?}",
+            report.failed
+        );
+        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+    }
+}
