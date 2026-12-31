@@ -206,6 +206,7 @@ impl Gh {
         read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
     ) -> Result<(bool, Option<String>, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
+        let deadline = Instant::now() + PATIENCE;
         let mut child = self.command(args).spawn().map_err(broken)?;
         let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let (err_tx, err_rx) = mpsc::channel();
@@ -220,17 +221,21 @@ impl Gh {
                 let mut reader = BufReader::new(&mut limited);
                 let found = read(&mut reader);
                 drop(reader);
-                let early = found.is_some() || limited.limit() == 0;
+                let exhausted = limit > 0 && limited.limit() == 0;
+                let mut out = limited.into_inner();
+                // Probe one byte past `limit` so exact-length failed responses still propagate faults.
+                let early = found.is_some() || (exhausted && has_more(&mut out));
                 let _ = out_tx.send((found, early));
             });
-            match out_rx.recv_timeout(PATIENCE) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match out_rx.recv_timeout(remaining) {
                 Ok((found, true)) => {
                     let _ = child.kill();
                     child.wait().map_err(broken)?;
                     Ok((true, found, String::new()))
                 }
                 Ok((found, false)) => {
-                    let done = wait(&mut child).map_err(broken)?;
+                    let done = wait_until(&mut child, deadline).map_err(broken)?;
                     let err = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
                     Ok((done, found, err))
                 }
@@ -246,6 +251,16 @@ impl Gh {
                 }
             }
         })
+    }
+}
+
+fn has_more(out: &mut impl Read) -> bool {
+    loop {
+        match out.read(&mut [0u8; 1]) {
+            Ok(n) => return n > 0,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
     }
 }
 
@@ -274,14 +289,17 @@ fn read_err(mut err: impl Read) -> String {
 }
 
 fn wait(child: &mut Child) -> std::io::Result<bool> {
-    let start = Instant::now();
+    wait_until(child, Instant::now() + PATIENCE)
+}
+
+fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<bool> {
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
         }
-        if start.elapsed() > PATIENCE {
-            child.kill()?;
-            child.wait()?;
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(std::io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -546,5 +564,15 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_until_respects_a_shared_deadline() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let start = Instant::now();
+        let err = wait_until(&mut child, start + Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
     }
 }

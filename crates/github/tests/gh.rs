@@ -165,9 +165,28 @@ fn read_until_error(reader: &mut dyn BufRead) -> Option<String> {
     }
 }
 
+struct KillOnDrop(PathBuf);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(&self.0) {
+            let pid = pid.trim();
+            if !pid.is_empty() {
+                let _ = Command::new("kill").arg(pid).status();
+            }
+        }
+    }
+}
+
 #[test]
 fn an_early_error_kills_gh_without_waiting_for_grandchild_stderr() {
-    let gh = gh("stream-early", "printf 'a\\n##[error]boom\\n'\nsleep 30");
+    let pid_file = at("stream-early").with_extension("pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let _cleanup = KillOnDrop(pid_file.clone());
+    let gh = gh(
+        "stream-early",
+        "sleep 30 >/dev/null &\necho $! > \"$0.pid\"\nprintf 'a\\n##[error]boom\\n'\nwait",
+    );
     let start = Instant::now();
     let got = gh.rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error);
     assert_eq!(got, Ok(Some("a\n##[error]boom\n".into())));
@@ -176,15 +195,53 @@ fn an_early_error_kills_gh_without_waiting_for_grandchild_stderr() {
 
 #[test]
 fn an_oversized_log_without_error_stops_at_the_limit() {
+    let past_file = at("stream-limit").with_extension("past");
+    let _ = std::fs::remove_file(&past_file);
     let gh = gh(
         "stream-limit",
-        r#"exec awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 22000; i++) print s }'"#,
+        r#"awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 6144; i++) print s }'
+touch "$0.past"
+exec sleep 30"#,
     );
     let start = Instant::now();
     let got =
         gh.rest_stream("repos/me/app/actions/jobs/1/logs", 4 * 1024 * 1024, &read_until_error);
     assert_eq!(got, Ok(None));
+    assert!(!past_file.exists(), "stream read past the limit");
     assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+}
+
+#[test]
+fn a_zero_limit_or_exact_limit_failure_propagates_fault_and_retries() {
+    let missing = gh("stream-limit-zero-404", "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1");
+    assert_eq!(missing.rest_stream("missing", 0, &|_| None), Err(Fault::Gone));
+
+    let exact_404 =
+        gh("stream-limit-exact-404", "printf '1234'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1");
+    let got = exact_404.rest_stream("exact", 4, &|r| {
+        let mut buf = vec![];
+        let _ = std::io::Read::read_to_end(r, &mut buf);
+        None
+    });
+    assert_eq!(got, Err(Fault::Gone));
+
+    let once = at("stream-limit-exact-502").with_extension("once");
+    let _ = std::fs::remove_file(&once);
+    let exact_502 = gh(
+        "stream-limit-exact-502",
+        r#"[ -f "$0.once" ] && { printf '1234'; exit 0; }
+touch "$0.once"
+printf '1234'
+echo 'gh: HTTP 502' >&2
+exit 1"#,
+    );
+    let got = exact_502.rest_stream("retry-exact", 4, &|r| {
+        let mut buf = vec![];
+        let _ = std::io::Read::read_to_end(r, &mut buf);
+        None
+    });
+    assert_eq!(got, Ok(None));
+    assert!(once.exists(), "expected 502 retry at exact limit");
 }
 
 #[test]
