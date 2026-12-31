@@ -28,6 +28,12 @@ pub struct Comment {
     /// File a review comment is about.
     #[serde(default)]
     pub path: Option<String>,
+    /// Whether a review thread is resolved.
+    #[serde(default)]
+    pub resolved: Option<bool>,
+    /// Whether a review thread is outdated.
+    #[serde(default)]
+    pub outdated: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -180,14 +186,50 @@ impl Detail {
                 out += &format!("\n{}", comment.markdown(clock));
             }
         }
+        if !self.failures.is_empty() {
+            out += &format!("\n## {}\n", lang.failing_checks());
+            for failure in &self.failures {
+                out += &format!("\n### {}\n", failure.name);
+                for note in &failure.notes {
+                    let note = note.trim_end();
+                    if note.trim().is_empty() {
+                        continue;
+                    }
+                    let mark = fence(note);
+                    out += &format!("\n{mark}\n{note}\n{mark}\n");
+                }
+            }
+        }
+        if !self.files.is_empty() {
+            out += &format!("\n## {}\n\n", lang.changed_files_heading());
+            for file in &self.files {
+                out += &format!("- `{}` (+{} −{})\n", file.path, file.added, file.removed);
+            }
+        }
         out
     }
 }
 
+/// A backtick fence longer than any run of backticks inside `text`.
+fn fence(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
+}
+
 impl Comment {
     pub fn markdown(&self, clock: &Clock) -> String {
-        let place = self.path.as_ref().map(|p| format!(", `{p}`")).unwrap_or_default();
-        format!("**{}**, {}{place}\n\n{}\n", self.author, clock.stamp(self.at), self.body.trim())
+        let lang = clock.lang;
+        let mut meta = format!("**{}**, {}", self.author, clock.stamp(self.at));
+        if let Some(p) = &self.path {
+            meta += &format!(", `{p}`");
+        }
+        if self.resolved == Some(true) {
+            meta += &format!(", {}", lang.resolved());
+        }
+        if self.outdated == Some(true) {
+            meta += &format!(", {}", lang.outdated());
+        }
+        format!("{meta}\n\n{}\n", self.body.trim())
     }
 }
 

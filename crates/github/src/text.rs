@@ -48,7 +48,7 @@ pub fn fetch(
                 Kind::Pr => (
                     "pullRequest",
                     format!(
-                        "additions deletions reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
+                        "additions deletions reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path isResolved isOutdated comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
                     ),
                 ),
                 _ => ("issue", String::new()),
@@ -65,7 +65,11 @@ pub fn fetch(
             detail.added = number(it, "/additions");
             detail.removed = number(it, "/deletions");
             sources(text(it, "/bodyHTML"), &mut pictures);
-            let mut say = |c: &Value, date: &str, path: Option<&str>| {
+            let mut say = |c: &Value,
+                           date: &str,
+                           path: Option<&str>,
+                           resolved: Option<bool>,
+                           outdated: Option<bool>| {
                 let (body, at) = (text(c, "/body"), when(c, date));
                 let Some(at) = at.filter(|_| !body.trim().is_empty()) else { return };
                 sources(text(c, "/bodyHTML"), &mut pictures);
@@ -75,13 +79,18 @@ pub fn fetch(
                     at,
                     body: body.into(),
                     path,
+                    resolved,
+                    outdated,
                 });
             };
-            nodes(it, "/comments/nodes").for_each(|c| say(c, "/createdAt", None));
-            nodes(it, "/reviews/nodes").for_each(|c| say(c, "/submittedAt", None));
+            nodes(it, "/comments/nodes").for_each(|c| say(c, "/createdAt", None, None, None));
+            nodes(it, "/reviews/nodes").for_each(|c| say(c, "/submittedAt", None, None, None));
             for thread in nodes(it, "/reviewThreads/nodes") {
                 let path = Some(text(thread, "/path"));
-                nodes(thread, "/comments/nodes").for_each(|c| say(c, "/createdAt", path));
+                let resolved = thread.get("isResolved").and_then(Value::as_bool);
+                let outdated = thread.get("isOutdated").and_then(Value::as_bool);
+                nodes(thread, "/comments/nodes")
+                    .for_each(|c| say(c, "/createdAt", path, resolved, outdated));
             }
             detail.comments.sort_by_key(|c| c.at);
             if item.kind == Kind::Pr {

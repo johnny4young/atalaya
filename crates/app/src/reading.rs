@@ -672,6 +672,8 @@ impl Dashboard {
             .children(self.text("body".into(), &page.body, reading, page, cx))
             .children(page.comments.iter().enumerate().map(|(n, text)| {
                 let comment = &page.detail.comments[n];
+                let resolved = comment.resolved == Some(true);
+                let outdated = comment.outdated == Some(true);
                 div()
                     .mt(px(18.))
                     .pt(px(12.))
@@ -687,13 +689,29 @@ impl Dashboard {
                             .text_color(p.mid)
                             .child(
                                 div()
-                                    .text_color(p.ink)
+                                    .text_color(if resolved { p.mid } else { p.ink })
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(comment.author.clone()),
                             )
                             .child(lang.ago(&self.clock.age(comment.at)))
                             .child(
-                                div().flex_1().min_w_0().truncate().children(comment.path.clone()),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .children(
+                                        comment.path.as_ref().map(|path| {
+                                            div().min_w_0().truncate().child(path.clone())
+                                        }),
+                                    )
+                                    .when(resolved, |d| {
+                                        d.child(ui::badge(p, lang.resolved(), None))
+                                    })
+                                    .when(outdated, |d| {
+                                        d.child(ui::badge(p, lang.outdated(), None))
+                                    }),
                             )
                             .child(
                                 ui::button(p, ("copy-comment", n), copy(n), On::Card)
@@ -711,7 +729,13 @@ impl Dashboard {
                                     .test_support(),
                             ),
                     )
-                    .children(self.text(format!("comment/{n}"), text, reading, page, cx))
+                    .child(div().when(resolved, |d| d.opacity(0.7)).children(self.text(
+                        format!("comment/{n}"),
+                        text,
+                        reading,
+                        page,
+                        cx,
+                    )))
             }))
     }
 
