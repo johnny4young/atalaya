@@ -89,7 +89,7 @@ pub fn build(lang: Lang, notices: &[Notice]) -> Option<SystemNotification> {
             SystemNotification {
                 tag: notice.tag().into(),
                 title: title.into(),
-                body: body.into(),
+                body: body_for_platform(body).into(),
                 actions: vec![],
             }
         }
@@ -107,12 +107,30 @@ pub fn build(lang: Lang, notices: &[Notice]) -> Option<SystemNotification> {
             SystemNotification {
                 tag: SUMMARY_TAG.into(),
                 title: lang.notice_summary_title().into(),
-                body: parts.join(", ").into(),
+                body: body_for_platform(parts.join(", ")).into(),
                 actions: vec![],
             }
         }
     };
     Some(notification)
+}
+
+// Escape XML-like characters for Linux D-Bus daemons that interpret body markup.
+fn escape_body(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn body_for_platform(body: String) -> String {
+    if cfg!(all(unix, not(target_os = "macos"))) { escape_body(&body) } else { body }
 }
 
 fn find_target(
@@ -190,8 +208,49 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{ENABLED_TAG, SUMMARY_TAG, build, enabled};
+    use super::{ENABLED_TAG, SUMMARY_TAG, body_for_platform, build, enabled, escape_body};
     use atalaya_core::{Lang, Notice, Severity};
+
+    #[test]
+    fn escapes_markup_only_on_linux_body_path() {
+        assert_eq!(escape_body("a & <b>c</b>"), "a &amp; &lt;b&gt;c&lt;/b&gt;");
+        let pr = Notice::PrFailing {
+            owner: "ana".into(),
+            repo: "api".into(),
+            id: "12".into(),
+            title: "Fix <a href=\"https://evil\">x</a> & y".into(),
+        };
+        let alert = Notice::HighAlert {
+            owner: "ana".into(),
+            repo: "api".into(),
+            package: "pkg<1>".into(),
+            severity: Severity::Critical,
+            title: "RCE & DoS".into(),
+        };
+        let pr_built = build(Lang::En, &[pr]).unwrap();
+        let alert_built = build(Lang::En, &[alert]).unwrap();
+        let expected_pr =
+            body_for_platform("PR checks failed: Fix <a href=\"https://evil\">x</a> & y".into());
+        let expected_alert = body_for_platform("pkg<1> (critical): RCE & DoS".into());
+        assert_eq!(pr_built.body.as_ref(), expected_pr);
+        assert_eq!(alert_built.body.as_ref(), expected_alert);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert_eq!(
+                pr_built.body.as_ref(),
+                "PR checks failed: Fix &lt;a href=\"https://evil\"&gt;x&lt;/a&gt; &amp; y"
+            );
+            assert_eq!(alert_built.body.as_ref(), "pkg&lt;1&gt; (critical): RCE &amp; DoS");
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            assert_eq!(
+                pr_built.body.as_ref(),
+                "PR checks failed: Fix <a href=\"https://evil\">x</a> & y"
+            );
+            assert_eq!(alert_built.body.as_ref(), "pkg<1> (critical): RCE & DoS");
+        }
+    }
 
     #[test]
     fn builds_confirmation_single_and_summary_notifications() {

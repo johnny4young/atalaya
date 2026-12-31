@@ -373,7 +373,7 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::Run;
-    use crate::{Assets, Dashboard, Library, keys, menu};
+    use crate::{Dashboard, Library, menu};
     use atalaya_core::{Lang, Snapshot, Space};
     use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
     use gpui_kit::{
@@ -415,7 +415,6 @@ mod tests {
             gpui_kit::init(cx);
             menu::init(cx);
         });
-        let _ = Assets;
 
         // Offline/file board hides Notifications.
         let file_snap = Snapshot {
@@ -466,9 +465,8 @@ mod tests {
                 .map(|c| (c.text.to_string(), c.on))
         });
         assert_eq!(initial_on, Some(("Notifications".into(), false)));
-        vcx.update(|window, cx| {
+        vcx.update(|_, cx| {
             view.update(cx, |this, cx| this.toggle_notifications(cx));
-            let _ = window;
         });
         let toggled_on = vcx.update(|_, cx| {
             view.read(cx)
@@ -478,7 +476,6 @@ mod tests {
                 .map(|c| c.on)
         });
         assert_eq!(toggled_on, Some(true));
-        let _ = keys::COMMANDS;
         std::fs::remove_dir_all(&folder).ok();
     }
 }

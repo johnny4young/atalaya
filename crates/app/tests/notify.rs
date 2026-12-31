@@ -25,6 +25,7 @@ struct State {
     main_state: &'static str,
     pr_ci: &'static str,
     extra_repo_main_state: &'static str,
+    shared_org_main_state: &'static str,
 }
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ impl Fake {
             main_state: "SUCCESS",
             pr_ci: "SUCCESS",
             extra_repo_main_state: "SUCCESS",
+            shared_org_main_state: "SUCCESS",
         }));
         (Self { state: state.clone() }, state)
     }
@@ -52,7 +54,13 @@ impl Fake {
             let Some((_, rest)) = query.split_once(&format!("r{n}:repository(")) else { break };
             let asked = rest.split(')').next().unwrap();
             let is_extra = asked.contains("\"web\"") || asked.contains("\"taller\"");
-            let main = if is_extra { state.extra_repo_main_state } else { state.main_state };
+            let main = if asked.contains("\"shared-org\"") {
+                state.shared_org_main_state
+            } else if is_extra {
+                state.extra_repo_main_state
+            } else {
+                state.main_state
+            };
             let pr_nodes = if asked.contains("\"api\"") {
                 vec![json!({
                     "number": 7,
@@ -268,7 +276,10 @@ async fn lifecycle_suppression_coalescing_and_restart_silence(cx: &mut TestAppCo
     seed_account(
         &home,
         "ana",
-        vec![Pick { owner: "ana".into(), repos: vec!["api".into(), "web".into()] }],
+        vec![
+            Pick { owner: "ana".into(), repos: vec!["api".into(), "web".into()] },
+            Pick { owner: "shared-org".into(), repos: vec!["common".into()] },
+        ],
         None,
     );
     home.save_settings(&Settings { account: "ana".into(), ..Settings::default() }).unwrap();
@@ -356,14 +367,21 @@ async fn lifecycle_suppression_coalescing_and_restart_silence(cx: &mut TestAppCo
     assert_eq!(last.len(), 4);
     assert_eq!(last[3].tag.as_ref(), "summary");
 
-    // Account switch resets baseline silently.
+    // Account switch resets baseline silently, even for a shared org repo that turns red.
     seed_account(
         &temp.home(),
         "bob",
-        vec![Pick { owner: "bob".into(), repos: vec!["api".into()] }],
+        vec![
+            Pick { owner: "bob".into(), repos: vec!["api".into()] },
+            Pick { owner: "shared-org".into(), repos: vec!["common".into()] },
+        ],
         None,
     );
-    state.lock().unwrap().me = "bob";
+    {
+        let mut s = state.lock().unwrap();
+        s.me = "bob";
+        s.shared_org_main_state = "FAILURE";
+    }
     refresh(&mut vcx, cx);
     assert_eq!(cx.shown_system_notifications().len(), 4, "account switch is silent");
 }
@@ -406,6 +424,50 @@ async fn restart_from_saved_board_does_not_realert(cx: &mut TestAppContext) {
     vcx.deactivate_window();
     refresh(&mut vcx, cx);
     assert!(cx.shown_system_notifications().is_empty());
+}
+
+#[gpui_kit::test]
+async fn restart_from_saved_green_board_alerts_on_first_red_poll(cx: &mut TestAppContext) {
+    let _router = setup_app(cx);
+    let temp = TempHome::new("restart-green");
+    let home = temp.home();
+    let (fake, state) = Fake::new("ana");
+    state.lock().unwrap().main_state = "FAILURE";
+    let board = Snapshot {
+        now: START,
+        last_visit: START - 10,
+        spaces: vec![Space {
+            name: "Personal".into(),
+            owner: "ana".into(),
+            repos: vec![repo("api")],
+        }],
+    };
+    seed_account(
+        &home,
+        "ana",
+        vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
+        Some(board),
+    );
+    home.save_settings(&Settings {
+        account: "ana".into(),
+        notifications: true,
+        ..Settings::default()
+    })
+    .unwrap();
+
+    let opening = cx.update(|cx| {
+        open_window(TitleBar::window_options(), cx, move |window, cx| {
+            cx.new(|cx| Dashboard::online(home, Arc::new(fake), Lang::En, window, cx))
+        })
+    });
+    cx.run_until_parked();
+    let (handle, _) = opening.await.unwrap();
+    let mut vcx = VisualTestContext::from_window(handle, cx);
+    vcx.deactivate_window();
+    refresh(&mut vcx, cx);
+    let tags: Vec<String> =
+        cx.shown_system_notifications().into_iter().map(|n| n.tag.to_string()).collect();
+    assert_eq!(tags, vec!["repo:ana/api"]);
 }
 
 struct OfflineDoor;

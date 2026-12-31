@@ -187,7 +187,7 @@ fn split_repo(full: &str) -> Option<(&str, &str)> {
 }
 
 fn repo_key(owner: &str, repo: &str) -> RepoKey {
-    (owner.to_ascii_lowercase(), repo.to_string())
+    (owner.to_ascii_lowercase(), repo.to_ascii_lowercase())
 }
 
 fn alert_key(alert: &Alert) -> AlertKey {
@@ -430,35 +430,40 @@ mod tests {
     fn failed_blocks_first_entry_but_allows_existing_repo_updates() {
         let mut base = Baseline::default();
         let r_new = repo("fresh");
+        let r_mixed = repo("MyRepo");
         let mut r_old = repo("old");
         let first = board(vec![Space {
             name: "Personal".into(),
             owner: "ana".into(),
-            repos: vec![r_new.clone(), r_old.clone()],
+            repos: vec![r_new.clone(), r_mixed.clone(), r_old.clone()],
         }]);
         let mut failed = HashSet::new();
         failed.insert("ana/fresh".into());
+        failed.insert("ana/MyRepo".into());
         base.advance(&first, &failed);
 
         let mut r_new_fail = r_new;
         r_new_fail.main_failing = true;
+        let mut r_mixed_fail = r_mixed;
+        r_mixed_fail.main_failing = true;
         r_old.main_failing = true;
         let second = board(vec![Space {
             name: "Personal".into(),
             owner: "ana".into(),
-            repos: vec![r_new_fail, r_old],
+            repos: vec![r_new_fail, r_mixed_fail, r_old],
         }]);
         assert_eq!(
             detect(&base, &second),
             vec![Notice::MainFailing { owner: "ana".into(), repo: "old".into() }],
-            "failed initial read did not baseline fresh, while old still detects"
+            "failed initial read did not baseline fresh or mixed-case MyRepo, while old still detects"
         );
         let mut failed_old = HashSet::new();
         failed_old.insert("ANA/old".into());
+        failed_old.insert("ANA/myrepo".into());
         base.advance(&second, &failed_old);
         assert!(
             detect(&base, &second).is_empty(),
-            "existing repo still advances on partial failure"
+            "existing repos still advance on partial failure"
         );
     }
 
