@@ -448,7 +448,11 @@ impl Reader<'_> {
             }
         }
 
-        let checked = self.pulse(repo, pulse);
+        let checked = if matches!(&counted, Err(fault) if !per_repo(fault)) {
+            Ok(())
+        } else {
+            self.pulse(repo, pulse)
+        };
         self.forget(repo);
         repo.derive(self.now);
         // A quiet repo has its last commit before everything that was read.

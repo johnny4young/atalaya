@@ -711,3 +711,26 @@ fn a_session_fault_in_pulse_pagination_is_not_hidden_by_ahead_error() {
         assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
     }
 }
+
+#[test]
+fn a_session_fault_in_ahead_skips_pulse_pagination() {
+    for fault in [Fault::Offline, Fault::Limited] {
+        let (mut fake, mut saved) = first();
+        saved.mine_at = 0;
+        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+        answer["r0"]["pullRequests"]["totalCount"] = json!(2);
+        fake = fake
+            .says("rateLimit", answer)
+            .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
+            .fails("compare(headRef", fault.clone());
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(Fault::LoggedOut)));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        let asked = fake.asked();
+        assert_eq!(report.failed, [("me/app".to_string(), fault)]);
+        assert!(
+            !asked.iter().any(|q| q.contains("pullRequests(states:OPEN,first:100")),
+            "pulse pagination should be skipped after non-per-repo ahead() fault"
+        );
+        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+    }
+}

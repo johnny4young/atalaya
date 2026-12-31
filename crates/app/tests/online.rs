@@ -853,8 +853,13 @@ fn main() {
     let mut s = open(&fake);
     s.load();
     s.capture("39-other-limited");
-    if let (Some(trouble), Some(limited)) = (&trouble_chip, s.drawn(Some("Actualizar"))) {
-        assert_ne!(trouble, &limited, "Limited chip must not render as Other");
+    if !cfg!(windows) {
+        let limited = s.drawn(Some("Actualizar")).expect("Limited chip drawn");
+        assert_ne!(
+            trouble_chip.as_deref().expect("Other chip drawn"),
+            limited.as_slice(),
+            "Limited chip must not render as Other"
+        );
     }
     world.lock().unwrap().asked.clear();
     s.after(6 * 60 * 1000);
@@ -865,8 +870,13 @@ fn main() {
     fresh_faro(&world, Some(Fault::Offline), None);
     let mut s = open(&fake);
     s.load();
-    if let (Some(trouble), Some(offline)) = (&trouble_chip, s.drawn(Some("Actualizar"))) {
-        assert_ne!(trouble, &offline, "Offline chip must not render as Other");
+    if !cfg!(windows) {
+        let offline = s.drawn(Some("Actualizar")).expect("Offline chip drawn");
+        assert_ne!(
+            trouble_chip.as_deref().expect("Other chip drawn"),
+            offline.as_slice(),
+            "Offline chip must not render as Other"
+        );
     }
     world.lock().unwrap().asked.clear();
     s.after(110 * 1000);
