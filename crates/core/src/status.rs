@@ -1,4 +1,5 @@
 use crate::{Ci, Clock, Item, Kind, Repo, Severity};
+use std::collections::HashSet;
 
 const OLD_ISSUE_DAYS: i64 = 30;
 const ASLEEP_DAYS: i64 = 14;
@@ -115,13 +116,14 @@ impl Repo {
     pub fn clashes(&self) -> Vec<Clash<'_>> {
         let prs: Vec<_> = self.open_prs().filter(|p| !p.files.is_empty()).collect();
         let order = self.by_merge_order();
+        let sets: Vec<HashSet<&String>> = prs.iter().map(|p| p.files.iter().collect()).collect();
         let mut out = vec![];
         for (n, a) in prs.iter().enumerate() {
-            for b in &prs[n + 1..] {
+            for (b, theirs) in prs.iter().zip(&sets).skip(n + 1) {
                 let mut files: Vec<&str> = a
                     .files
                     .iter()
-                    .filter(|f| !is_noise(f) && b.files.contains(f))
+                    .filter(|f| theirs.contains(f) && !is_noise(f))
                     .map(String::as_str)
                     .collect();
                 files.sort_unstable();
