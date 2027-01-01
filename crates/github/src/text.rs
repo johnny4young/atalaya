@@ -164,18 +164,18 @@ fn skip_sequence(bytes: &[u8], mut i: usize, first: u8) -> usize {
     i
 }
 
-fn skip_osc(bytes: &[u8], mut i: usize) -> usize {
-    // OSC ends with BEL (0x07) or ST (ESC '\\').
+/// Past an OSC closed by BEL or ST. `None` if it is cut short: its text may be the error.
+fn skip_osc(bytes: &[u8], mut i: usize) -> Option<usize> {
     while let Some(&b) = bytes.get(i) {
-        if b == 0x07 {
-            return i + 1;
+        match (b, bytes.get(i + 1)) {
+            (0x07, _) => return Some(i + 1),
+            (0x1b, Some(b'\\')) | (0xc2, Some(0x9c)) => return Some(i + 2),
+            // CAN, SUB or another sequence.
+            (0x18 | 0x1a | 0x1b, _) => return None,
+            _ => i += 1,
         }
-        if b == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
-            return i + 2;
-        }
-        i += 1;
     }
-    i
+    None
 }
 
 /// Strips ANSI CSI (7-bit and C1), OSC and the other ESC sequences.
@@ -188,7 +188,7 @@ fn clean_ansi(line: &str) -> String {
         let next = match bytes[i] {
             0x1b => match bytes.get(i + 1) {
                 Some(b'[') => Some(skip_sequence(bytes, i + 2, b'@')),
-                Some(b']') => Some(skip_osc(bytes, i + 2)),
+                Some(b']') => Some(skip_osc(bytes, i + 2).unwrap_or(i + 2)),
                 // Like `ESC ( B`, which `tput sgr0` writes.
                 Some(0x20..=0x2f) => Some(skip_sequence(bytes, i + 1, b'0')),
                 Some(&b) if b.is_ascii() && b != 0x1b => Some(i + 2),
@@ -388,7 +388,24 @@ mod tests {
             "##[error]boom\n",
         );
         let got = cause(&mut log.as_bytes()).unwrap();
-        assert_eq!(got, "plain\nlink\nred\nshown\nclean \u{00e9}\nreset\nok\ntail\n##[error]boom");
+        assert_eq!(
+            got,
+            "plain\nlink\nred\nshown\nclean \u{00e9}\nreset\nok0;unterminated\ntail\n##[error]boom"
+        );
+    }
+
+    #[test]
+    fn an_osc_cut_short_never_takes_the_error_with_it() {
+        for (line, shown) in [
+            ("\u{1b}]0;build\u{1b}[31m##[error]boom\u{1b}[0m", "0;build##[error]boom"),
+            ("\u{1b}]0;##[error]boom\u{1b}[0m", "0;##[error]boom"),
+            ("\u{1b}]0;##[error]boom", "0;##[error]boom"),
+            ("\u{1b}]0;x\u{18}##[error]boom\x07", "0;x\u{18}##[error]boom\x07"),
+            ("\u{1b}]0;x\u{1a}##[error]boom\x07", "0;x\u{1a}##[error]boom\x07"),
+            ("\u{1b}]0;build\u{9c}##[error]boom", "##[error]boom"),
+        ] {
+            assert_eq!(clean_ansi(line), shown, "{line:?}");
+        }
     }
 
     #[test]
