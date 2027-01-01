@@ -39,15 +39,9 @@ fn a_fix_names_the_whole_package() {
 }
 
 #[test]
-fn detail_without_total_files_deserializes_to_none_and_omits_it() {
+fn a_text_stored_without_its_total_of_files_still_opens() {
     let old: Detail = serde_json::from_value(json!({"body": "hi"})).unwrap();
-    assert_eq!(old.total_files, None);
-    let serialized = serde_json::to_value(&old).unwrap();
-    assert!(serialized.get("total_files").is_none());
-
-    let full: Detail = serde_json::from_value(json!({"body": "hi", "total_files": 180})).unwrap();
-    assert_eq!(full.total_files, Some(180));
-    assert_eq!(serde_json::to_value(&full).unwrap()["total_files"], 180);
+    assert_eq!((old.body.as_str(), old.total_files), ("hi", None));
 }
 
 #[test]

@@ -13,7 +13,7 @@ pub struct Detail {
     pub removed: usize,
     pub comments: Vec<Comment>,
     pub files: Vec<File>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Changed files on GitHub, which may be more than the ones loaded.
     pub total_files: Option<usize>,
     pub failures: Vec<Failure>,
     /// Stored copies of the pictures in the text, by address.

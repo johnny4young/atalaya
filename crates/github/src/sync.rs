@@ -24,6 +24,10 @@ const EARLIER_RELEASES: i64 = 60 * DAY;
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
 /// Open Dependabot alerts loaded per repo before reporting truncation.
 const MOST_ALERTS: usize = 200;
+/// Files of a PR that come in one page, the most GitHub gives.
+pub(crate) const FILES: usize = 100;
+/// Files read of one PR, both for the overlaps and for its text.
+pub(crate) const MOST_FILES: usize = 500;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
@@ -166,9 +170,9 @@ const ACTOR: &str = "author{__typename login}";
 
 fn listing(kind: Kind) -> String {
     let own = match kind {
-        Kind::Pr => {
-            "mergedAt additions deletions isDraft files(first:100){nodes{path}} labels(first:10){nodes{name}}"
-        }
+        Kind::Pr => &format!(
+            "mergedAt additions deletions isDraft files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
+        ),
         _ => "labels(first:10){nodes{name}}",
     };
     format!(
@@ -404,13 +408,23 @@ impl Reader<'_> {
         ] {
             let known = if kind == Kind::Pr { &mark.prs } else { &mark.issues };
             let last = last.unwrap_or_default().to_string();
-            if last != *known {
+            let moved = last != *known;
+            if moved {
                 self.moved(repo, kind, known)?;
             }
             let count = |repo: &Repo| repo.items.iter().filter(|i| i.is_open(kind)).count();
             // Transferred and deleted ones leave without a trace, so the total gives them away.
-            if !mark.whole || count(repo) != open {
+            let recount = !mark.whole || count(repo) != open;
+            if recount {
                 self.open(repo, kind)?;
+            }
+            if kind == Kind::Pr && (moved || recount) {
+                let files = self.more_files(repo);
+                if files.is_err() {
+                    // The PRs are listed again next time.
+                    mark.prs.clear();
+                }
+                files?;
             }
             *(if kind == Kind::Pr { &mut mark.prs } else { &mut mark.issues }) = last;
         }
@@ -530,6 +544,20 @@ impl Reader<'_> {
             },
         )?;
         repo.items.retain(|i| !i.is_open(kind) || open.contains(&i.id));
+        Ok(())
+    }
+
+    /// Reads all the files of the open PRs whose first page came full.
+    fn more_files(&self, repo: &mut Repo) -> Result<(), Fault> {
+        for pr in repo.items.iter_mut().filter(|i| i.files.len() == FILES) {
+            let field = format!("pullRequest(number:{}){{files(first:{FILES}AFTER)", pr.id);
+            let mut files = vec![];
+            self.pages(&repo.name, &field, "pageInfo{hasNextPage endCursor} nodes{path}", |f| {
+                files.push(text(f, "/path").into());
+                files.len() < MOST_FILES
+            })?;
+            pr.files = files;
+        }
         Ok(())
     }
 

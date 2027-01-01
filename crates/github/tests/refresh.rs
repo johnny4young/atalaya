@@ -671,6 +671,127 @@ fn the_list_has_every_owner_and_page() {
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
 
+/// A page of the files of a PR, and whether there are more.
+fn file_page(names: std::ops::Range<usize>, more: bool) -> Value {
+    let end = names.end;
+    let nodes: Vec<_> = names.map(|n| json!({"path": format!("{n}.rs")})).collect();
+    json!({"repository": {"pullRequest": {"files": {
+        "pageInfo": {"hasNextPage": more, "endCursor": format!("f{end}")}, "nodes": nodes,
+    }}}})
+}
+
+/// As the list of PRs has it, with its first page of files.
+fn large_pull() -> Value {
+    let mut pull = pull(2, NOW - 100, None, "you");
+    pull["files"] = file_page(0..100, true)["repository"]["pullRequest"]["files"].clone();
+    pull
+}
+
+/// A repo with an open PR that touches only `150.rs`, and one that touches more than a page.
+fn large() -> (Fake, Saved) {
+    let (fake, _) = first();
+    let mut small = pull(1, NOW - 100, None, "you");
+    small["files"] = json!({"nodes": [{"path": "150.rs"}]});
+    let large = large_pull();
+    let mut closed = large.clone();
+    closed["number"] = json!(3);
+    closed["closedAt"] = json!(iso(NOW - 100));
+    let open = vec![checks(1, "SUCCESS", "SUCCESS"), checks(2, "SUCCESS", "SUCCESS")];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![small.clone(), large.clone()]))
+        .says("pullRequests(first:40", page("pullRequests", vec![small, large, closed]));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    (fake, saved)
+}
+
+#[test]
+fn an_overlap_past_the_first_page_of_files_is_found() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 180);
+    let clashes = saved.board.spaces[0].repos[0].clashes();
+    assert_eq!(clashes.iter().map(|c| &c.files[..]).collect::<Vec<_>>(), [["150.rs"]]);
+    let pages = |fake: &Fake| fake.asked().iter().filter(|q| q.contains("pullRequest(")).count();
+    assert_eq!(pages(&fake), 2, "each page is read once, and only of open PRs");
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(pages(&fake), 0);
+}
+
+#[test]
+fn files_that_fail_halfway_are_asked_again() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    // The other PR leaves without a trace, so the open ones are listed again.
+    let left = large_pull();
+    let open = vec![checks(2, "SUCCESS", "SUCCESS")];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![left.clone()]))
+        .says("pullRequests(first:40", page("pullRequests", vec![left]))
+        .fails("after:\"f100\"", Fault::Offline);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    let fake = fake.says("after:\"f100\"", file_page(100..180, false));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 180);
+}
+
+#[test]
+fn a_full_page_of_files_is_not_read_at_every_refresh() {
+    let (fake, mut saved) = large();
+    let fake = fake.says("pullRequest(number:2){files(first:100", file_page(0..100, false));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 100);
+    fake.asked();
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(fake.asked().len(), 1);
+}
+
+#[test]
+fn files_past_the_most_read_are_left_out() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .fails("after:\"f500\"", Fault::Offline)
+        .says("after:\"f400\"", file_page(400..500, true))
+        .says("after:\"f300\"", file_page(300..400, true))
+        .says("after:\"f200\"", file_page(200..300, true))
+        .says("after:\"f100\"", file_page(100..200, true))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 500);
+}
+
+#[test]
+fn a_text_brings_the_files_past_the_first_page() {
+    let (_, saved) = first();
+    let read = |total: usize| {
+        let files = |n| json!(vec![json!({"filename": "a.rs", "patch": "+a"}); n]);
+        let fake = Fake::default()
+            .says(
+                "changedFiles",
+                json!({"repository": {"it": {"updatedAt": iso(NOW), "changedFiles": total}}}),
+            )
+            .fails("&page=6", Fault::Offline)
+            .says("&page=2", files(total.saturating_sub(100).min(100)))
+            .says("/pulls/1/files", files(total.min(100)));
+        let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
+        (detail.files.len(), detail.total_files, fake.asked().len() - 1)
+    };
+    assert_eq!(read(100), (100, Some(100), 1));
+    assert_eq!(read(180), (180, Some(180), 2));
+    assert_eq!(read(650), (500, Some(650), 5));
+}
+
 fn vuln(number: usize, severity: &str) -> Value {
     json!({
         "number": number,
