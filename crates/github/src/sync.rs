@@ -1,4 +1,4 @@
-use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
+use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
     Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
 };
@@ -200,7 +200,9 @@ pub fn refresh(
             let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
             let most = open.clamp(*CHECKED.start(), *CHECKED.end());
             let query = format!(
-                " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
+                " r{n}:repository(owner:{},name:{}){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}",
+                quote(&owner),
+                quote(&repo),
             );
             (format!("{owner}/{repo}"), query)
         })
@@ -473,11 +475,11 @@ impl Reader<'_> {
         mut read: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
         let mut after = String::new();
+        let (owner_q, repo_q) = (quote(self.owner), quote(repo));
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
-                "{{repository(owner:\"{}\",name:\"{repo}\"){{{list}{{{fields}}}{}}}}}",
-                self.owner,
+                "{{repository(owner:{owner_q},name:{repo_q}){{{list}{{{fields}}}{}}}}}",
                 "}".repeat(list.matches('{').count() - list.matches('}').count()),
             );
             let answer = self.source.graphql(&query)?;
@@ -490,7 +492,7 @@ impl Reader<'_> {
             if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
-            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
+            after = format!(",after:{}", quote(text(page, "/pageInfo/endCursor")));
         }
     }
 
@@ -618,13 +620,12 @@ impl Reader<'_> {
 
     fn ahead(&self, repo: &Repo, branch: &str) -> Result<usize, Fault> {
         let Some(tag) = &repo.release else { return Ok(0) };
-        let quoted = |text: String| Value::String(text).to_string();
         let query = format!(
-            "{{repository(owner:\"{}\",name:\"{}\"){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
-            self.owner,
-            repo.name,
-            quoted(format!("refs/tags/{tag}")),
-            quoted(branch.into()),
+            "{{repository(owner:{},name:{}){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
+            quote(self.owner),
+            quote(&repo.name),
+            quote(&format!("refs/tags/{tag}")),
+            quote(branch),
         );
         let answer = self.source.graphql(&query)?;
         Ok(number(part(&answer, "repository")?, "/ref/compare/aheadBy"))
@@ -758,7 +759,8 @@ fn elsewhere(
     );
     let search = |name: &str, only: &str| {
         format!(
-            "{name}:search(type:ISSUE,first:100,query:\"{asked} {only}\"){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}"
+            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}",
+            quote(&format!("{asked} {only}")),
         )
     };
     let recent = search("recent", &format!("is:closed closed:>={}", iso(since)));
