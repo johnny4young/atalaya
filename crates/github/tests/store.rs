@@ -294,6 +294,26 @@ fn settings_that_cannot_be_read_are_kept_and_the_repos_stay() {
     assert!(folder.has("accounts/me/settings.broken.json"));
 }
 
+#[test]
+fn column_order_round_trips_and_accepts_missing_or_null() {
+    let folder = Folder::new("column-order");
+    let home = folder.home();
+    for raw in [r#"{}"#, r#"{"column_order": null}"#, r#"{"column_order": []}"#] {
+        folder.put("settings.json", raw);
+        let settings = home.settings();
+        assert!(!folder.has("settings.broken.json"), "should not quarantine {raw}");
+        if raw.contains("[]") {
+            assert_eq!(settings.column_order, Some(vec![]));
+        } else {
+            assert_eq!(settings.column_order, None);
+        }
+    }
+    let order = vec!["project".into(), "issues".into(), "prs".into()];
+    let saved = Settings { column_order: Some(order.clone()), ..Settings::default() };
+    home.save_settings(&saved).unwrap();
+    assert_eq!(home.settings().column_order, Some(order));
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_user_can_read_it() {

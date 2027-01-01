@@ -193,10 +193,11 @@ impl Dashboard {
             news: None,
         };
         let (dark, split) = (online.settings.dark, online.settings.split);
+        let column_order = online.settings.column_order.clone();
         board.now = now();
         let mut this = Self::new(board, library, chosen.unwrap_or(lang), false, window, cx);
         this.online = Some(online);
-        this.restore(dark, split, window, cx);
+        this.restore(dark, split, column_order.as_deref(), window, cx);
         this.note_visit();
         this.tell_time(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {

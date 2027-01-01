@@ -205,6 +205,7 @@ fn main() {
     no_spaces();
     keyboard();
     twins();
+    reorder();
     if cfg!(target_os = "macos") {
         menu();
     }
@@ -678,4 +679,163 @@ fn deep_markdown() {
             "deep quote should fall back to plain text: {copied:.200}"
         );
     }
+}
+
+/// Drags column headers horizontally, checks preview, cancel, pinned Project, and navigation.
+fn reorder() {
+    let mut s = Screen::open(WIDE, 900.);
+    s.click("almacen: 3 PRs");
+    s.settle();
+
+    let prs = "Ordenar por PRs";
+    let issues = "Ordenar por Issues";
+    let bugs = "Ordenar por Bugs";
+    let commits = "Ordenar por Commits";
+    let project = "Ordenar por Proyecto";
+    let status = "Ordenar por Estado";
+    let last_commit = "Ordenar por Último commit";
+    assert!(s.left(prs) < s.left(issues) && s.left(issues) < s.left(bugs));
+
+    // Drag PRs past Issues and capture live preview + header highlight.
+    let dx = s.left(bugs) - s.center_x(prs);
+    let ptr = s.drag_hold_x(prs, dx);
+    s.settle();
+    s.capture("50-column-dragging");
+    s.press("left");
+    s.settle();
+    assert!(s.is_on("almacen: 20 Issues"), "the arrows follow the order on screen");
+    // Released right after a key, without moving the pointer.
+    s.press("right");
+    s.settle();
+    s.release_at(ptr);
+    s.settle();
+    assert!(s.left(issues) < s.left(prs) && s.left(prs) < s.left(bugs));
+    assert!(s.left("almacen: 2 CI falló") > s.left(prs), "PR CI chips move with PRs");
+    s.capture("51-prs-reordered");
+
+    // Arrow keys follow the reordered columns.
+    s.press("left");
+    s.settle();
+    assert!(s.is_on("almacen: 20 Issues"));
+    s.press("right");
+    s.settle();
+    assert!(s.is_on("almacen: 3 PRs"));
+    s.press("right");
+    s.settle();
+    assert!(s.is_on("almacen: 10 Bugs"));
+
+    // A small tremor below the 4 px threshold keeps click-to-sort working.
+    s.drag_x(bugs, 2.);
+    s.settle();
+    assert!(s.is_on(bugs));
+    assert!(s.left(prs) < s.left(bugs));
+
+    // Releasing outside the window cancels the reorder.
+    let out_dx = s.left(commits) - s.center_x(bugs);
+    s.drag_out_x(bugs, out_dx);
+    s.settle();
+    assert!(s.left(bugs) < s.left(commits));
+
+    // Escape cancels a drag even while an item is open in the reading panel,
+    // and releasing over the original header must not change the sort.
+    s.click("almacen: 3 PRs");
+    s.settle();
+    s.click("#320 Simplify the summary");
+    s.load();
+    assert!(s.shows("Copiar enlace"));
+    let orig_commits = s.with(|w, _| w.find_by_label(commits).bounds().center());
+    let esc_dx = s.left(issues) - s.center_x(commits);
+    s.drag_hold_x(commits, esc_dx);
+    s.press("escape");
+    s.hold_at(orig_commits);
+    s.release_at(orig_commits);
+    s.settle();
+    assert!(s.shows("Copiar enlace"), "Escape cancels the drag, not the reading panel");
+    assert!(s.left(bugs) < s.left(commits), "Escape restores the column order");
+    assert!(s.is_on(bugs) && !s.is_on(commits), "mouse-up after Escape does not sort");
+    s.press("escape");
+    s.press("escape");
+    s.settle();
+
+    // Project stays pinned at the front.
+    let proj_dx = s.left(bugs) - s.center_x(project);
+    s.drag_x(project, proj_dx);
+    s.settle();
+    assert!(s.left(project) < s.left(status));
+    let left_dx = s.left(project) - s.center_x(issues) - 20.;
+    s.drag_x(issues, left_dx);
+    s.settle();
+    assert!(s.left(project) < s.left(issues));
+
+    // Moving Last commit into the interior switches its header, subtitle, and values to left.
+    let mut interior = Screen::open(WIDE, 900.);
+    let last_dx = interior.left(bugs) - interior.center_x(last_commit);
+    interior.drag_x(last_commit, last_dx);
+    interior.settle();
+    assert!(interior.left(issues) < interior.left(last_commit));
+    assert!(interior.left(last_commit) < interior.left(bugs));
+    interior.capture("52-last-commit-interior");
+
+    // Expanding, opening commands, losing focus, or clicking the drag overlay
+    // clears an active drag without reordering columns.
+    let mut cancel = Screen::open(WIDE, 900.);
+    let cancel_dx = cancel.left(bugs) - cancel.center_x(prs);
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press("f");
+    cancel.release_at(ptr);
+    cancel.settle();
+    cancel.press("f");
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "expand cancels an active drag");
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press(keys::COMMANDS);
+    cancel.settle();
+    assert!(cancel.shows("Cambiar tema, Acción"));
+    cancel.release_at(ptr);
+    cancel.press("escape");
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "commands cancels an active drag");
+
+    cancel.front(true);
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.front(false);
+    cancel.front(true);
+    cancel.release_at(ptr);
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "window deactivation cancels an active drag");
+
+    // The button is still down after those, so releasing over the same title sorts nothing.
+    let title = cancel.with(|w, _| w.find_by_label(prs).bounds().center());
+    cancel.drag_hold_x(prs, cancel_dx);
+    cancel.front(false);
+    cancel.front(true);
+    cancel.hold_at(title);
+    cancel.release_at(title);
+    cancel.settle();
+    assert!(!cancel.is_on(prs), "a drag cancelled by another window does not sort");
+    cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press(keys::COMMANDS);
+    cancel.press("escape");
+    cancel.settle();
+    assert!(!cancel.shows("Cambiar tema, Acción"), "Escape closes the commands");
+    cancel.hold_at(title);
+    cancel.release_at(title);
+    cancel.settle();
+    assert!(!cancel.is_on(prs), "a drag cancelled by the commands does not sort");
+
+    let ptr = cancel.drag_hold_x(prs, cancel_dx);
+    cancel.with(|window, cx| {
+        let down = MouseDownEvent {
+            position: ptr,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    cancel.release_at(ptr);
+    cancel.settle();
+    assert!(cancel.left(prs) < cancel.left(issues), "mouse-down on overlay cancels an active drag");
 }

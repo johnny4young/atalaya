@@ -183,6 +183,7 @@ impl Dashboard {
             _load: load,
             _typed: typed,
         });
+        self.cancel_column_drag(cx);
         self.keep_own(|own| own.repos_seen = now());
         self.commands = None;
         self.close_menu();

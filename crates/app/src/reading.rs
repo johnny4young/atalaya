@@ -443,6 +443,7 @@ impl Dashboard {
     }
 
     pub(crate) fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_column_drag(cx);
         self.big = !self.big;
         self.focus_board(window, cx);
         cx.notify();

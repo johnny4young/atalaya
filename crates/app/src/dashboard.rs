@@ -1,5 +1,5 @@
 use crate::{
-    columns::Columns,
+    columns::{BoardColumn, COUNT as COLUMN_COUNT, Columns},
     commands::Commands,
     frame::{Cell, Frame, Input, Live, Mark, Row, slot},
     help::{self, Help},
@@ -62,6 +62,13 @@ impl Selected {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ColumnDrag {
+    Pending { column: BoardColumn, start_x: f32 },
+    Active { column: BoardColumn, pointer_x: f32 },
+    Cancelled,
+}
+
 pub struct Dashboard {
     pub(crate) snapshot: Snapshot,
     pub(crate) clock: Clock,
@@ -105,6 +112,8 @@ pub struct Dashboard {
     split: Option<f32>,
     /// While the border is dragged, how far the pointer is from the height it sets.
     grab: Option<f32>,
+    column_order: [BoardColumn; COLUMN_COUNT],
+    column_drag: Option<ColumnDrag>,
     /// Collaborations of the period, in what is selected.
     pub(crate) shared: usize,
     pub(crate) pointed: bool,
@@ -227,6 +236,8 @@ impl Dashboard {
             dismissed: None,
             split: None,
             grab: None,
+            column_order: BoardColumn::ALL,
+            column_drag: None,
             shared: 0,
             pointed: false,
             actors: None,
@@ -239,6 +250,12 @@ impl Dashboard {
         };
         this.relist();
         this.paint_theme(false, window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_column_drag(cx);
+            }
+        })
+        .detach();
         if demo {
             crate::demo::start(window, cx);
         }
@@ -256,10 +273,12 @@ impl Dashboard {
         &mut self,
         dark: Option<bool>,
         split: Option<f32>,
+        column_order: Option<&[String]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         (self.dark, self.split) = (dark, split);
+        self.column_order = BoardColumn::normalize(column_order);
         self.paint_theme(false, window, cx);
     }
 
@@ -271,6 +290,14 @@ impl Dashboard {
 
     pub(crate) fn close_menu(&mut self) {
         (self.menu, self.menu_at) = (None, None);
+    }
+
+    /// Kept until the button is released, so releasing over the same title does not sort.
+    pub(crate) fn cancel_column_drag(&mut self, cx: &mut Context<Self>) {
+        if self.column_drag.is_some() {
+            self.column_drag = Some(ColumnDrag::Cancelled);
+            cx.notify();
+        }
     }
 
     /// `fade` goes from the colours on screen to the new ones instead of jumping.
@@ -314,9 +341,17 @@ impl Dashboard {
         if self.frame.rows.len() > 13 { 34. } else { 40. }
     }
 
+    /// While a title is dragged, as they would stay if it were dropped there.
     fn columns(&self, window: &Window) -> Columns {
         let width = f32::from(window.viewport_size().width) - 2. * (MARGIN + INSET);
-        Columns::fit(width, self.frame.room)
+        let fit = |order| Columns::fit(width, self.frame.room, order);
+        let columns = fit(self.column_order);
+        match self.column_drag {
+            Some(ColumnDrag::Active { column, pointer_x }) => {
+                fit(columns.drop_order(column, pointer_x - (MARGIN + INSET)))
+            }
+            _ => columns,
+        }
     }
 
     fn place(&self, window: &Window) -> Option<[f32; 4]> {
@@ -396,11 +431,16 @@ impl Dashboard {
         if held.platform || held.control || held.alt {
             return;
         }
+        let searching = self.commands.is_some() || self.picker.is_some();
+        if key == "escape" && self.column_drag.is_some() && !searching {
+            cx.stop_propagation();
+            return self.cancel_column_drag(cx);
+        }
         if self.zoom.is_some() {
             cx.stop_propagation();
             return self.picture_key(key, window, cx);
         }
-        if self.commands.is_some() || self.picker.is_some() {
+        if searching {
             // The rest is what the user types in its search.
             match (key, self.commands.is_some()) {
                 ("escape", true) => self.close_commands(window, cx),
@@ -433,10 +473,12 @@ impl Dashboard {
             _ => return,
         };
         cx.stop_propagation();
-        let mut views = vec![View::History, View::Status];
-        views.extend(Column::ALL.map(View::Column));
+        let views: Vec<View> = self.columns(window).order.iter().filter_map(|c| c.view()).collect();
         let Some(row) = self.frame.row_of(self.selected.repo.as_deref()) else { return };
-        let column = views.iter().position(|v| *v == self.selected.view).unwrap_or(1);
+        let column = views
+            .iter()
+            .position(|v| *v == self.selected.view)
+            .unwrap_or_else(|| views.iter().position(|v| *v == View::Status).unwrap_or(0));
         let (mut row, mut column) = (row as i32, column as i32);
         loop {
             (column, row) = (column + step.0, row + step.1);
@@ -693,30 +735,82 @@ impl Dashboard {
             .test_support()
     }
 
-    /// Covers the window during the drag, so nothing else reacts and the cursor stays.
+    /// Covers the window during a drag, so nothing else reacts and the cursor stays.
     fn dragging(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let grab = self.grab?;
+        if let Some(grab) = self.grab {
+            let cover = div()
+                .id("dragging")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .cursor(CursorStyle::ResizeRow)
+                .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        this.split = Some(f32::from(e.position.y) - grab);
+                        // Kept inside its limits, so the border follows as soon as it turns back.
+                        this.split = Some(this.rows_h(window));
+                    } else {
+                        // Released outside the window.
+                        this.drop_border(cx);
+                    }
+                    cx.notify()
+                }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_border(cx)));
+            return Some(deferred(cover).with_priority(4).into_any_element());
+        }
+        let cursor = match self.column_drag {
+            Some(ColumnDrag::Active { .. }) => CursorStyle::ClosedHand,
+            Some(ColumnDrag::Cancelled) => CursorStyle::Arrow,
+            _ => return None,
+        };
         let cover = div()
-            .id("dragging")
+            .id("column-dragging")
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .occlude()
-            .cursor(CursorStyle::ResizeRow)
-            .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
+            .cursor(cursor)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.cancel_column_drag(cx)),
+            )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
-                    this.split = Some(f32::from(e.position.y) - grab);
-                    // Kept inside its limits, so the border follows as soon as it turns back.
-                    this.split = Some(this.rows_h(window));
+                    if let Some(ColumnDrag::Active { column, .. }) = this.column_drag {
+                        this.column_drag =
+                            Some(ColumnDrag::Active { column, pointer_x: f32::from(e.position.x) });
+                        cx.notify();
+                    }
                 } else {
-                    // Released outside the window.
-                    this.drop_border(cx);
+                    // Released outside the window, or cleared after Escape.
+                    this.column_drag = None;
+                    cx.notify();
                 }
-                cx.notify()
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.drop_border(cx)));
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_column_drag(window, cx)),
+            )
+            // Nothing is hovered after a key, nor under the list of repos.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_column_drag(window, cx)),
+            );
         Some(deferred(cover).with_priority(4).into_any_element())
+    }
+
+    fn finish_column_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let order = self.columns(window).order;
+        self.column_drag = None;
+        if order != self.column_order {
+            self.column_order = order;
+            self.slide_from = None;
+            self.keep(|s| s.column_order = Some(order.map(|c| c.id().into()).to_vec()));
+        }
+        cx.notify();
     }
 
     fn drop_border(&mut self, cx: &mut Context<Self>) {
@@ -762,26 +856,35 @@ impl Dashboard {
     fn titles(&self, columns: &Columns, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
-        let mut titles = vec![(Sort::Name, lang.project()), (Sort::Status, lang.status())];
-        titles.extend(Column::ALL.map(|c| (Sort::Column(c), lang.column(c))));
-        if columns.shows_last_commit {
-            titles.push((Sort::LastCommit, lang.last_commit()));
-        }
-        div().relative().h(px(HEAD)).children(self.subtitles(columns)).children(
-            titles.into_iter().enumerate().map(|(i, (sort, title))| {
+        let visible = columns.order.into_iter().filter(|&col| columns.shows(col));
+        div().relative().h(px(HEAD)).children(self.subtitles(columns)).children(visible.map(
+            |col| {
+                let sort = col.sort();
+                let title = match sort {
+                    Sort::Name => lang.project(),
+                    Sort::Status => lang.status(),
+                    Sort::Column(c) => lang.column(c),
+                    Sort::LastCommit => lang.last_commit(),
+                };
                 let on = self.sort == sort;
+                let dragged = matches!(
+                    self.column_drag,
+                    Some(ColumnDrag::Active { column, .. }) if column == col
+                );
                 let arrow = if self.reversed { Icon::Up } else { Icon::Down };
                 let dashboard = cx.entity().downgrade();
                 div()
                     .absolute()
                     .top(px(4.))
-                    .left(px(columns.x[i]))
-                    .w(px(columns.w[i]))
+                    .left(px(columns.x(col)))
+                    .w(px(columns.w(col)))
                     .flex()
-                    .when(sort == Sort::LastCommit, |d| d.justify_end())
+                    .when(col == BoardColumn::LastCommit && col == columns.last, |d| {
+                        d.justify_end()
+                    })
                     .child(
                         div()
-                            .id(("sort", i))
+                            .id(("sort", col.index()))
                             .role(Role::Button)
                             .aria_label(format!("{} {title}", lang.sort_by()))
                             .aria_selected(on)
@@ -791,11 +894,21 @@ impl Dashboard {
                             .h(px(control::SM))
                             .px(px(control::PAD))
                             .text_size(px(text::SM))
-                            .text_color(if on { p.ink } else { p.mid })
+                            .text_color(if on || dragged { p.ink } else { p.mid })
                             .cursor_pointer()
+                            .when(dragged, |d| {
+                                // Ends where the captions start.
+                                let over = px(4.);
+                                d.h(px(control::SM) - over * 2.)
+                                    .mt(over)
+                                    .rounded(px(radius::SM))
+                                    .bg(p.soft)
+                                    .border_1()
+                                    .border_color(p.line)
+                            })
                             .hover(|d| d.text_color(p.ink))
                             .active(|d| d.opacity(0.7))
-                            .child(if sort == Sort::LastCommit { lang.last() } else { title })
+                            .child(if col == BoardColumn::LastCommit { lang.last() } else { title })
                             .when(on, |d| d.child(arrow.draw(icon::SM, p.ink)))
                             .tooltip_show_delay(HELP_AFTER)
                             .tooltip(move |window, cx| {
@@ -803,13 +916,30 @@ impl Dashboard {
                                     Some(help::title(sort, d.since, &d.clock))
                                 })
                             })
+                            .when(col != BoardColumn::Project, |d| {
+                                d.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                                        this.column_drag = Some(ColumnDrag::Pending {
+                                            column: col,
+                                            start_x: f32::from(e.position.x),
+                                        });
+                                    }),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.sort_by(sort, window, cx)
+                                if matches!(
+                                    this.column_drag,
+                                    None | Some(ColumnDrag::Pending { .. })
+                                ) {
+                                    this.column_drag = None;
+                                    this.sort_by(sort, window, cx);
+                                }
                             }))
                             .test_support(),
                     )
-            }),
-        )
+            },
+        ))
     }
 
     fn small_title(&self) -> Div {
@@ -828,7 +958,9 @@ impl Dashboard {
         let lang = self.clock.lang;
         let widths = self.frame.widths(columns);
         let part = |width: f32, text: &'static str| div().flex_none().w(px(width)).child(text);
-        let one = |(i, column): (usize, Column)| {
+        let one = |column: Column| {
+            let i = slot(column);
+            let board = BoardColumn::from_column(column);
             let moves = !matches!(column, Column::Commits | Column::Merged);
             // Over the number, or under the title when the number has no other parts.
             let first = part(widths.pill, lang.counts(column))
@@ -841,7 +973,7 @@ impl Dashboard {
                 _ => None,
             };
             self.small_title()
-                .left(px(columns.x[i + 2]))
+                .left(px(columns.x(board)))
                 .child(first)
                 .when(moves && words, |d| {
                     let opened = widths.opened[i];
@@ -850,10 +982,10 @@ impl Dashboard {
                 .when(closes && words, |d| d.child(part(widths.closed[i], lang.closed_in_it())))
                 .children(last.map(|text| div().ml(px(4.)).child(text)))
         };
-        let mut all: Vec<_> = Column::ALL.into_iter().enumerate().map(one).collect();
+        let mut all: Vec<_> = Column::ALL.into_iter().map(one).collect();
         if columns.shows_last_commit {
-            let last = self.small_title().right(px(10.)).child(lang.commit());
-            all.push(last);
+            let caption = at_last_commit(self.small_title(), columns).child(lang.commit());
+            all.push(caption);
         }
         all
     }
@@ -885,7 +1017,6 @@ impl Dashboard {
     ) -> AnyElement {
         let p = self.palette;
         let row_h = self.row_h();
-        let x = |i: usize| px(columns.x[i]);
         let widths = self.frame.widths(columns);
         // A zero of a repo that is still being read would be taken for an answer.
         let awaited = row.unread && self.is_reading(&row.name);
@@ -898,6 +1029,32 @@ impl Dashboard {
                 .absolute()
                 .test_support()
         });
+        // In the order of the titles, which is how a screen reader goes through them.
+        let cells = columns.order.into_iter().filter(|&col| columns.shows(col)).map(|col| {
+            let left = px(columns.x(col));
+            let cell =
+                |cell: Stateful<Div>| Some(cell.left(left).test_support().into_any_element());
+            let column = match col.sort() {
+                Sort::Name => return [cell(self.name(row, cx)), None],
+                Sort::Status => return [cell(self.status(row, columns.w(col), cx)), None],
+                Sort::LastCommit => {
+                    let text = self.caption(row.last_commit.clone());
+                    return [Some(at_last_commit(text, columns).into_any_element()), None];
+                }
+                Sort::Column(column) => column,
+            };
+            let number = self.number(row, column, &row.cells[slot(column)], awaited, columns, cx);
+            let beside = left + px(widths.cell(column) + 4.);
+            let more = match column {
+                Column::Prs => Some(self.chips(row, cx).left(beside).into_any_element()),
+                Column::Unreleased if columns.shows_release => {
+                    let tag = self.caption(row.release.clone()).left(beside);
+                    Some(tag.text_color(p.tone(row.release_tone)).into_any_element())
+                }
+                _ => None,
+            };
+            [cell(number), more]
+        });
         let content = div()
             .id(SharedString::from(format!("row/{}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Row)
@@ -907,23 +1064,8 @@ impl Dashboard {
             .h(px(row_h))
             .border_t_1()
             .border_color(p.line)
-            .child(self.name(row, cx).left(x(0)).test_support())
-            .child(self.status(row, columns.w[1], cx).left(x(1)).test_support())
-            .children(said)
-            .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
-                let cell = self.number(row, column, &row.cells[i], awaited, columns, cx);
-                cell.left(x(i + 2)).test_support()
-            }))
-            .child(self.chips(row, cx).left(x(2) + px(widths.cell(Column::Prs) + 4.)))
-            .when(columns.shows_release, |d| {
-                let left =
-                    x(2 + slot(Column::Unreleased)) + px(widths.cell(Column::Unreleased) + 4.);
-                let tag = self.caption(row.release.clone()).left(left);
-                d.child(tag.text_color(p.tone(row.release_tone)))
-            })
-            .when(columns.shows_last_commit, |d| {
-                d.child(self.caption(row.last_commit.clone()).right(px(10.)))
-            });
+            .children(cells.flatten().flatten())
+            .children(said);
         let to = index as f32 * row_h;
         if row.moved == 0 {
             return content.top(px(to)).into_any_element();
@@ -1250,6 +1392,15 @@ impl Focusable for Dashboard {
     }
 }
 
+/// Against the edge when it is the rightmost column, like its title.
+fn at_last_commit(text: Div, columns: &Columns) -> Div {
+    let column = BoardColumn::LastCommit;
+    text.left(px(columns.x(column)))
+        .w(px(columns.w(column)))
+        .px(px(10.))
+        .when(columns.last == column, |d| d.justify_end())
+}
+
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
@@ -1277,6 +1428,25 @@ impl Render for Dashboard {
         self.with_shortcuts(div().id("dashboard"), cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                if let Some(ColumnDrag::Pending { column, start_x }) = this.column_drag {
+                    let x = f32::from(e.position.x);
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        this.column_drag = None;
+                    } else if (x - start_x).abs() >= 4. {
+                        this.column_drag = Some(ColumnDrag::Active { column, pointer_x: x });
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.column_drag.is_some() {
+                        this.finish_column_drag(window, cx);
+                    }
+                }),
+            )
             .capture_any_mouse_down(
                 cx.listener(|this, _, window, _| this.waiting.clicked(this.start, window)),
             )

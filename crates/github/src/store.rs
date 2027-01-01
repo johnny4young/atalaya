@@ -24,6 +24,7 @@ pub struct Settings {
     pub dark: Option<bool>,
     pub lang: Option<String>,
     pub split: Option<f32>,
+    pub column_order: Option<Vec<String>>,
     /// The last one used, to show its board before GitHub answers.
     pub account: String,
 }
