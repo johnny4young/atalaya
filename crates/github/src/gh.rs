@@ -8,12 +8,19 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{self, Receiver},
     },
     time::{Duration, Instant},
 };
 
 const AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(90);
+/// Covers `gh`'s 2-minute `refreshExchangeTimeout` plus a persist margin.
+const GRACE: Duration = Duration::from_secs(130);
+/// How long what `gh` left running may still hold its errors open.
+const LINGER: Duration = Duration::from_secs(1);
+/// What `gh` says when asked to end during a token refresh, which is not why it failed.
+const ENDING: &str = "! Ignoring interrupts";
 const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
@@ -201,25 +208,71 @@ impl Gh {
     }
 }
 
+#[cfg(unix)]
+fn send_term(child: &Child) {
+    let Some(pid) = i32::try_from(child.id()).ok().filter(|&p| p > 0) else {
+        return;
+    };
+    // Child has not been reaped yet, so pid still names it.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+}
+
 fn whole(mut out: ChildStdout) -> std::io::Result<(Vec<u8>, bool)> {
     let mut all = vec![];
     out.read_to_end(&mut all).map(|_| (all, false))
 }
 
 fn wait(child: &mut Child, enough: &AtomicBool) -> std::io::Result<bool> {
+    wait_with(child, enough, PATIENCE, GRACE)
+}
+
+fn wait_with(
+    child: &mut Child,
+    enough: &AtomicBool,
+    patience: Duration,
+    grace: Duration,
+) -> std::io::Result<bool> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
         }
-        let enough = enough.load(Relaxed);
-        if enough || start.elapsed() > PATIENCE {
+        // Its answer is already flowing, so no token refresh is left to interrupt.
+        if enough.load(Relaxed) {
             child.kill()?;
             child.wait()?;
-            return if enough { Ok(false) } else { Err(std::io::ErrorKind::TimedOut.into()) };
+            return Ok(false);
+        }
+        if start.elapsed() > patience {
+            break;
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    #[cfg(unix)]
+    {
+        send_term(child);
+        let term_start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.code().is_some() {
+                    Ok(status.success())
+                } else {
+                    Err(std::io::ErrorKind::TimedOut.into())
+                };
+            }
+            if term_start.elapsed() > grace {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    child.kill()?;
+    child.wait()?;
+    Err(std::io::ErrorKind::TimedOut.into())
 }
 
 /// `None` for a development build, which names no version or a commit after a dash.
@@ -234,7 +287,7 @@ fn fault(said: &str) -> Fault {
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
     // GitHub was reached, and it is the one that ran out of time.
     let gave_up = has(&["http 504", "while executing your query"]);
-    if has(&["http 401", "bad credentials", "gh auth login", "not logged"]) {
+    if has(&["http 401", "bad credentials", "gh auth login", "not logged", "no oauth token"]) {
         Fault::LoggedOut
     } else if has(&["rate limit", "http 429", "abuse detection"]) {
         Fault::Limited
@@ -245,8 +298,13 @@ fn fault(said: &str) -> Fault {
     } else if has(&["http 404"]) {
         Fault::Gone
     } else {
-        Fault::Other(said.trim().lines().next().unwrap_or("gh failed").to_string())
+        Fault::Other(reason(said).unwrap_or("gh failed").to_string())
     }
+}
+
+/// The first line that says why.
+fn reason(said: &str) -> Option<&str> {
+    said.trim().lines().find(|line| !line.starts_with(ENDING))
 }
 
 /// Why a picture did not come. `Offline` is worth asking again, also when a server stumbled.
@@ -377,16 +435,54 @@ pub fn first<T>(
     Err(old.unwrap_or(Fault::NoGh))
 }
 
-/// Whether `gh` has a session. It asks nothing to GitHub.
+/// Whether `gh` has a session. It asks nothing to GitHub, nor lets `gh` renew the token.
 pub fn access(gh: &Gh) -> Result<(), Fault> {
-    // The token goes nowhere: only whether there is one matters.
-    let mut asks = gh.command(&["auth", "token", HOST]);
-    let status = asks.stdout(Stdio::null()).stderr(Stdio::null()).status();
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(_) => Err(gh.blame(Fault::LoggedOut)),
-        Err(e) => Err(Fault::Other(format!("gh: {e}"))),
+    let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
+    let (mut done, mut err) =
+        check(gh, &["auth", "token", HOST, "--no-refresh"]).map_err(broken)?;
+    // A `gh` too old to know the flag does not renew tokens either.
+    if !done && err.contains("unknown flag") {
+        (done, err) = check(gh, &["auth", "token", HOST]).map_err(broken)?;
     }
+    if done {
+        return Ok(());
+    }
+    Err(gh.blame(match fault(&err) {
+        Fault::LoggedOut => Fault::LoggedOut,
+        // Said as it is: the card to connect only shows this kind.
+        _ => reason(&err).map_or(Fault::LoggedOut, |line| Fault::Other(line.to_string())),
+    }))
+}
+
+/// Whether the command worked and, if not, what it said.
+fn check(gh: &Gh, args: &[&str]) -> std::io::Result<(bool, String)> {
+    let mut command = gh.command(args);
+    // The token goes nowhere: only whether there is one matters.
+    let mut child = command.stdout(Stdio::null()).spawn()?;
+    let said = drain(child.stderr.take().unwrap());
+    if wait(&mut child, &AtomicBool::new(false))? {
+        return Ok((true, String::new()));
+    }
+    let until = Instant::now() + LINGER;
+    let mut all = vec![];
+    while let Ok(part) = said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        all.extend(part);
+    }
+    Ok((false, String::from_utf8_lossy(&all).into_owned()))
+}
+
+/// Reads a pipe aside, in parts: what `gh` left running may never close it.
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut part = [0; 4096];
+        while let Ok(read @ 1..) = pipe.read(&mut part) {
+            if send.send(part[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    receive
 }
 
 pub struct Install {
@@ -461,6 +557,9 @@ mod tests {
     #[test]
     fn faults_say_what_to_do_next() {
         assert_eq!(fault("gh: Bad credentials (HTTP 401)"), Fault::LoggedOut);
+        assert_eq!(fault("no oauth token found for github.com"), Fault::LoggedOut);
+        let ending = "! Ignoring interrupts until a token refresh finishes.\nunexpected EOF";
+        assert_eq!(fault(ending), Fault::Other("unexpected EOF".into()));
         assert_eq!(fault("error connecting to api.github.com"), Fault::Offline);
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
         assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
@@ -483,5 +582,111 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
+    }
+
+    #[cfg(unix)]
+    struct Remove(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_ready(child: &mut Child) {
+        let mut ready = [0u8; 5];
+        child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"ready");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_sends_sigterm_before_killing() {
+        let marker = std::env::temp_dir().join(format!(
+            "atalaya-term-marker-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let _guard = Remove(marker.clone());
+        let script = r#"sleep 5 >/dev/null & p=$!
+trap 'kill "$p" 2>/dev/null; printf done > "$MARKER"; exit 0' TERM
+printf ready
+wait "$p""#;
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .env("MARKER", &marker)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_ready(&mut child);
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
+        assert!(matches!(done, Ok(true)), "got {done:?}");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "done");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_preserves_nonzero_exit_during_grace() {
+        let script = r#"sleep 5 >/dev/null & p=$!
+trap 'kill "$p" 2>/dev/null; exit 1' TERM
+printf ready
+wait "$p""#;
+        let mut child =
+            Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        wait_ready(&mut child);
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
+        assert!(matches!(done, Ok(false)), "got {done:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_escalates_to_sigkill_after_grace() {
+        let script = r#"trap '' TERM; printf ready; exec sleep 10"#;
+        let mut child =
+            Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        wait_ready(&mut child);
+        let start = Instant::now();
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_millis(200),
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "got {done:?}"
+        );
+        assert!(elapsed >= Duration::from_millis(280), "elapsed {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "elapsed {elapsed:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_times_out_when_killed_by_sigterm() {
+        let mut child = Command::new("sleep").arg("10").spawn().unwrap();
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
+        assert!(
+            matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "got {done:?}"
+        );
     }
 }
