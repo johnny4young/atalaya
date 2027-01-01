@@ -6,10 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Mutex, OnceLock},
 };
 
 const DAY: i64 = 86_400;
@@ -47,6 +44,8 @@ pub struct Mark {
     pub alerts_at: i64,
     /// The first alerts there were then. One that closes lets another in.
     pub alerts: BTreeSet<usize>,
+    /// When reading it stopped a refresh. Until it reads well, it goes after the rest.
+    pub halted: i64,
 }
 
 /// The board with what it takes to continue it.
@@ -212,7 +211,7 @@ pub fn refresh(
         .collect();
     let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
 
-    let jobs: Vec<_> = places
+    let mut jobs: Vec<_> = places
         .iter()
         .zip(parts)
         .map(|(&at, from)| {
@@ -221,27 +220,33 @@ pub fn refresh(
             (at, owner, saved.board.spaces[at.0].repos[at.1].clone(), mark, from)
         })
         .collect();
+    // Or the same one could keep the others from ever being read.
+    jobs.sort_by_key(|job| job.3.halted);
     let mut new = jobs.iter().filter(|job| !job.3.whole).count();
     let jobs = Mutex::new(jobs.into_iter());
-    let stop = AtomicBool::new(false);
+    let halt = OnceLock::new();
     let (send, done) = std::sync::mpsc::channel();
     std::thread::scope(|threads| {
         for _ in 0..AT_ONCE {
-            let (send, jobs, stop, me) = (send.clone(), &jobs, &stop, &me);
+            let (send, jobs, halt, me) = (send.clone(), &jobs, &halt, &me);
             threads.spawn(move || {
                 loop {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
                     let Some((at, owner, mut repo, mut mark, pulse)) = jobs.lock().unwrap().next()
                     else {
                         break;
                     };
                     let first = !mark.whole;
+                    // After a halt each repo still takes what the pulse brought, and asks nothing.
+                    let halted = halt.get().map(Halted);
+                    let source = halted.as_ref().map_or(source, |halted| halted as &dyn Source);
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
-                    if matches!(&result, Err(fault) if fault.reach() > 0) {
-                        stop.store(true, Ordering::Relaxed);
+                    match &result {
+                        Ok(()) => mark.halted = 0,
+                        Err(fault) if fault.reach() > 0 && halt.set(fault.clone()).is_ok() => {
+                            mark.halted = now;
+                        }
+                        Err(_) => {}
                     }
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
@@ -284,6 +289,21 @@ pub fn refresh(
     saved.me = me;
     saved.board.now = now;
     Ok(report)
+}
+
+/// Answers every question with the fault that halted the refresh.
+struct Halted<'a>(&'a Fault);
+
+impl Source for Halted<'_> {
+    fn graphql(&self, _: &str) -> Result<Value, Fault> {
+        Err(self.0.clone())
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        Err(self.0.clone())
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        Err(self.0.clone())
+    }
 }
 
 /// Of two reads that both ran, tells the fault that reaches further, or else the first.

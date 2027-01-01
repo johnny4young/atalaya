@@ -689,6 +689,47 @@ fn a_session_fault_in_a_worker_stops_the_remaining_repos() {
     }
 }
 
+/// `many`, read once, and then every main branch fails and the first `changed` repos have PR news.
+fn failing(changed: usize) -> (Fake, Saved) {
+    let (fake, mut saved) = many();
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    fake.asked();
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    for n in 0..25 {
+        let repo = &mut answer[format!("r{n}")];
+        repo["defaultBranchRef"] = json!({"target": {"statusCheckRollup": {"state": "FAILURE"}}});
+        if n < changed {
+            repo["lastPull"] = json!({"nodes": [{"updatedAt": iso(NOW)}]});
+        }
+    }
+    let fake = fake.says("rateLimit", answer);
+    (fake.says("pullRequests(first:40", page("pullRequests", vec![])), saved)
+}
+
+#[test]
+fn after_a_session_fault_every_repo_still_takes_what_the_pulse_brought() {
+    let (fake, mut saved) = failing(5);
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    answer["r20"] = Value::Null;
+    let fake = fake.says("rateLimit", answer).fails("pullRequests(first:40", Fault::Limited);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repos = &saved.board.spaces[0].repos;
+    assert_eq!(repos.iter().filter(|r| r.main_failing).count(), 19);
+    assert_eq!(report.failed.iter().filter(|(_, f)| *f == Fault::Limited).count(), 5);
+    assert!(report.failed.contains(&("me/repo20".into(), Fault::Gone)), "{report:?}");
+}
+
+#[test]
+fn a_repo_that_stops_every_refresh_is_read_after_the_rest() {
+    let (mut fake, mut saved) = failing(25);
+    fake.answers.insert(1, ("name:\"repo0\"", Err(Fault::Offline)));
+    for later in 1..=3 {
+        refresh(&fake, &mut saved, NOW + later * 60, &mut |_, _| {}).unwrap();
+    }
+    let behind: Vec<_> = saved.marks.iter().filter(|(_, mark)| mark.prs.is_empty()).collect();
+    assert!(behind.len() == 1 && behind[0].0 == "me/repo0", "{behind:?}");
+}
+
 #[test]
 fn a_session_fault_is_not_hidden_by_what_failed_before_it() {
     let boom = Fault::Other("boom".into());
