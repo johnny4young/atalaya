@@ -4,7 +4,13 @@ use crate::{
     palette::{Palette, Tone},
     theme::{Lift, control, ease, icon, motion, radius, text},
 };
-use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
+use atalaya_core::Lang;
+use gpui_kit::{
+    base::TestSupportExt as _,
+    component::{ActiveTheme as _, tooltip::Tooltip},
+    prelude::*,
+    *,
+};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 /// What a control sits on, which decides the colours of its states.
@@ -440,6 +446,81 @@ pub fn tip(
         floating(Tooltip::new(text.clone()), p)
             .px(px(8.))
             .py(px(4.))
+            .text_size(px(text::SM))
+            .build(window, cx)
+    }
+}
+
+/// A quiet path pill that stays distinct on cards, hovered rows, and soft blocks.
+pub fn file_chip(
+    p: Palette,
+    mono: SharedString,
+    path: impl Into<SharedString>,
+    more: usize,
+) -> Div {
+    // Keep "+N" outside the truncated path so a long path never hides the count.
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .max_w_full()
+        .px(px(6.))
+        .rounded(px(radius::SM))
+        .bg(p.card)
+        .border_1()
+        .border_color(p.line)
+        .text_color(p.mid)
+        .text_size(px(text::XS))
+        .line_height(px(18.))
+        .child(div().max_w(px(220.)).min_w_0().truncate().font_family(mono).child(path.into()))
+        .when(more > 0, |d| d.child(div().flex_none().child(format!("+{more}"))))
+}
+
+const TIP_FILES: usize = 10;
+
+/// Lists shared file paths in a tooltip, one per line, capped with a quiet tail.
+pub fn tip_files(
+    p: Palette,
+    lang: Lang,
+    paths: &[impl AsRef<str>],
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let shown: Vec<SharedString> =
+        paths.iter().take(TIP_FILES).map(|s| s.as_ref().to_string().into()).collect();
+    let tail: Option<SharedString> =
+        (paths.len() > TIP_FILES).then(|| lang.more(paths.len() - TIP_FILES).into());
+    let mut parts: Vec<&str> = shown.iter().map(SharedString::as_ref).collect();
+    if let Some(more) = &tail {
+        parts.push(more.as_ref());
+    }
+    let label = SharedString::from(parts.join(", "));
+    let p = Palette::new(p.dark);
+    move |window, cx| {
+        let shown = shown.clone();
+        let tail = tail.clone();
+        let label = label.clone();
+        let mono = cx.theme().mono_font_family.clone();
+        let body = move |_: &mut Window, _: &mut App| {
+            div()
+                .id("shared-files-tip")
+                .role(Role::Tooltip)
+                .aria_label(label.clone())
+                .max_w(px(360.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(
+                    shown
+                        .iter()
+                        .cloned()
+                        .map(|path| div().truncate().font_family(mono.clone()).child(path)),
+                )
+                .when_some(tail.clone(), |d, more| d.child(div().text_color(p.mid).child(more)))
+                .test_support()
+        };
+        floating(Tooltip::element(body), p)
+            .px(px(8.))
+            .py(px(6.))
             .text_size(px(text::SM))
             .build(window, cx)
     }

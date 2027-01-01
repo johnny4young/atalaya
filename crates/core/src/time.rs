@@ -2,6 +2,8 @@ use crate::{Lang, Period, Since, Snapshot};
 use jiff::{Timestamp, ToSpan, Zoned, tz::TimeZone};
 
 const DAY: i64 = 86_400;
+/// Room for the calendar steps taken around a moment, so none leaves jiff's range.
+const MARGIN: i64 = 366 * DAY;
 
 /// "Now", what each option of the period switch covers and the language dates are said in.
 #[derive(Clone)]
@@ -15,6 +17,7 @@ pub struct Clock {
 
 impl Clock {
     pub fn new(now: i64, last_visit: i64, tz: TimeZone, lang: Lang) -> Self {
+        let now = clamped(now);
         let today = local(now, &tz).start_of_day().expect("midnight exists");
         Self { now, lang, last_visit, today, tz }
     }
@@ -49,10 +52,6 @@ impl Clock {
             _ => return None,
         };
         Some(Period { from: week.from - 7 * DAY, to: to - 7 * DAY })
-    }
-
-    pub fn days_since(&self, t: i64) -> i64 {
-        (self.now - t) / DAY
     }
 
     pub fn hour(&self, t: i64) -> String {
@@ -105,7 +104,7 @@ impl Clock {
     }
 
     pub fn age(&self, t: i64) -> String {
-        self.span(self.now - t)
+        self.span(self.now.saturating_sub(t))
     }
 
     /// A length of time in its largest unit.
@@ -121,8 +120,16 @@ impl Clock {
     }
 }
 
+fn clamped(t: i64) -> i64 {
+    t.clamp(Timestamp::MIN.as_second() + MARGIN, Timestamp::MAX.as_second() - MARGIN)
+}
+
+fn timestamp(t: i64) -> Timestamp {
+    Timestamp::from_second(clamped(t)).expect("clamped timestamp in range")
+}
+
 fn local(t: i64, tz: &TimeZone) -> Zoned {
-    Timestamp::from_second(t).expect("timestamp in range").to_zoned(tz.clone())
+    timestamp(t).to_zoned(tz.clone())
 }
 
 /// A date as GitHub writes it.
@@ -131,7 +138,7 @@ pub fn epoch(text: &str) -> Option<i64> {
 }
 
 pub fn iso(t: i64) -> String {
-    Timestamp::from_second(t).expect("timestamp in range").to_string()
+    timestamp(t).to_string()
 }
 
 /// The oldest moment the board looks at: last month, and the week before it to compare.
