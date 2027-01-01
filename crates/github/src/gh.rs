@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -264,16 +264,13 @@ impl Source for Gh {
     }
 
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
-        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-        let agent = AGENT.get_or_init(|| {
-            ureq::Agent::config_builder()
-                .https_only(true)
-                .max_redirects(0)
-                .timeout_global(Some(Duration::from_secs(40)))
-                .user_agent("atalaya")
-                .build()
-                .into()
-        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(40)))
+            .user_agent("atalaya")
+            .build()
+            .into();
         let mut at = url.to_string();
         // By hand, so no step leaves GitHub.
         for _ in 0..HOPS {
