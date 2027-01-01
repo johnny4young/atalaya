@@ -9,7 +9,6 @@ use std::{cell::RefCell, rc::Rc};
 pub const APP_ID: &str = "io.github.johnny4young.atalaya";
 pub const APP_NAME: &str = "Atalaya";
 pub const ENABLED_TAG: &str = "enabled";
-pub const SUMMARY_TAG: &str = "summary";
 
 struct RouterState {
     window: Option<(AnyWindowHandle, WeakEntity<Dashboard>)>,
@@ -70,7 +69,8 @@ pub fn enabled(lang: Lang) -> SystemNotification {
     }
 }
 
-pub fn build(lang: Lang, notices: &[Notice]) -> Option<SystemNotification> {
+/// What to post for what one refresh found. `now` keeps a summary from replacing an earlier one.
+pub fn build(lang: Lang, notices: &[Notice], now: i64) -> Option<SystemNotification> {
     let notification = match coalesce(notices)? {
         Coalesced::Single(notice) => {
             let (title, body) = match notice {
@@ -81,7 +81,7 @@ pub fn build(lang: Lang, notices: &[Notice]) -> Option<SystemNotification> {
                     format!("{owner}/{repo} #{id}"),
                     format!("{}: {title}", lang.notice_pr_failing()),
                 ),
-                Notice::HighAlert { owner, repo, package, severity, title } => (
+                Notice::HighAlert { owner, repo, package, severity, title, .. } => (
                     format!("{owner}/{repo}"),
                     format!("{package} ({}): {title}", lang.severity(*severity)),
                 ),
@@ -105,7 +105,7 @@ pub fn build(lang: Lang, notices: &[Notice]) -> Option<SystemNotification> {
                 parts.push(lang.notice_alert_count(summary.alerts));
             }
             SystemNotification {
-                tag: SUMMARY_TAG.into(),
+                tag: format!("summary:{now}").into(),
                 title: lang.notice_summary_title().into(),
                 body: body_for_platform(parts.join(", ")).into(),
                 actions: vec![],
@@ -180,6 +180,7 @@ impl Dashboard {
             self.close_picker(window, cx);
         }
         self.close_menu();
+        self.hide_connect(cx);
         if space_index != self.space {
             self.open_space(space_index, window, cx);
         }
@@ -208,7 +209,7 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{ENABLED_TAG, SUMMARY_TAG, body_for_platform, build, enabled, escape_body};
+    use super::{APP_ID, ENABLED_TAG, body_for_platform, build, enabled, escape_body};
     use atalaya_core::{Lang, Notice, Severity};
 
     #[test]
@@ -223,12 +224,13 @@ mod tests {
         let alert = Notice::HighAlert {
             owner: "ana".into(),
             repo: "api".into(),
+            number: 3,
             package: "pkg<1>".into(),
             severity: Severity::Critical,
             title: "RCE & DoS".into(),
         };
-        let pr_built = build(Lang::En, &[pr]).unwrap();
-        let alert_built = build(Lang::En, &[alert]).unwrap();
+        let pr_built = build(Lang::En, &[pr], 1).unwrap();
+        let alert_built = build(Lang::En, &[alert], 1).unwrap();
         let expected_pr =
             body_for_platform("PR checks failed: Fix <a href=\"https://evil\">x</a> & y".into());
         let expected_alert = body_for_platform("pkg<1> (critical): RCE & DoS".into());
@@ -253,15 +255,21 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_shortcut_has_the_identity_of_the_app() {
+        let installer = include_str!("../../../packaging/windows.iss");
+        assert!(installer.contains(&format!("AppUserModelID: \"{APP_ID}\"")));
+    }
+
+    #[test]
     fn builds_confirmation_single_and_summary_notifications() {
         let on = enabled(Lang::Es);
         assert_eq!(on.tag.as_ref(), ENABLED_TAG);
         assert_eq!(on.title.as_ref(), "Notificaciones activadas");
 
-        assert!(build(Lang::En, &[]).is_none());
+        assert!(build(Lang::En, &[], 1).is_none());
 
         let main = Notice::MainFailing { owner: "ana".into(), repo: "api".into() };
-        let one = build(Lang::En, std::slice::from_ref(&main)).unwrap();
+        let one = build(Lang::En, std::slice::from_ref(&main), 1).unwrap();
         assert_eq!(one.tag.as_ref(), "repo:ana/api");
         assert_eq!(one.title.as_ref(), "ana/api");
         assert_eq!(one.body.as_ref(), "main is failing");
@@ -275,12 +283,13 @@ mod tests {
         let alert = Notice::HighAlert {
             owner: "ana".into(),
             repo: "api".into(),
+            number: 3,
             package: "serde".into(),
             severity: Severity::Critical,
             title: "Issue".into(),
         };
-        let many = build(Lang::En, &[main, pr, alert]).unwrap();
-        assert_eq!(many.tag.as_ref(), SUMMARY_TAG);
+        let many = build(Lang::En, &[main, pr, alert], 1).unwrap();
+        assert_eq!(many.tag.as_ref(), "summary:1");
         assert_eq!(many.title.as_ref(), "New failures and alerts");
         assert_eq!(many.body.as_ref(), "1 failing main branch, 1 failing PR, 1 security alert");
     }

@@ -205,6 +205,7 @@ fn repo(name: &str) -> Repo {
         owner: None,
         from: None,
         main_failing: false,
+        main_cancelled: false,
         release: None,
         released_at: None,
         ahead: 0,
@@ -366,7 +367,7 @@ async fn lifecycle_suppression_coalescing_and_restart_silence(cx: &mut TestAppCo
     refresh(&mut vcx, cx);
     let last = cx.shown_system_notifications();
     assert_eq!(last.len(), 4);
-    assert_eq!(last[3].tag.as_ref(), "summary");
+    assert!(last[3].tag.starts_with("summary:"));
 
     // Account switch resets baseline silently, even for a shared org repo that turns red.
     seed_account(
@@ -429,6 +430,16 @@ async fn restart_from_saved_board_does_not_realert(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn restart_from_saved_green_board_alerts_on_first_red_poll(cx: &mut TestAppContext) {
+    assert_eq!(told_after_restart(false, cx).await, ["repo:ana/api"]);
+}
+
+#[gpui_kit::test]
+async fn restart_after_a_first_reading_cut_halfway_is_silent(cx: &mut TestAppContext) {
+    assert!(told_after_restart(true, cx).await.is_empty());
+}
+
+/// What is posted when `main` is red in the first refresh over a green board.
+async fn told_after_restart(halfway: bool, cx: &mut TestAppContext) -> Vec<String> {
     let _router = setup_app(cx);
     let temp = TempHome::new("restart-green");
     let home = temp.home();
@@ -449,6 +460,11 @@ async fn restart_from_saved_green_board_alerts_on_first_red_poll(cx: &mut TestAp
         vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
         Some(board),
     );
+    let store = home.store("ana").unwrap();
+    let mut saved = store.saved().unwrap();
+    saved.marks.get_mut("ana/api").unwrap().halfway = halfway;
+    store.save(&saved).unwrap();
+    drop(store);
     home.save_settings(&Settings {
         account: "ana".into(),
         notifications: true,
@@ -466,9 +482,7 @@ async fn restart_from_saved_green_board_alerts_on_first_red_poll(cx: &mut TestAp
     let mut vcx = VisualTestContext::from_window(handle, cx);
     vcx.deactivate_window();
     refresh(&mut vcx, cx);
-    let tags: Vec<String> =
-        cx.shown_system_notifications().into_iter().map(|n| n.tag.to_string()).collect();
-    assert_eq!(tags, vec!["repo:ana/api"]);
+    cx.shown_system_notifications().into_iter().map(|n| n.tag.to_string()).collect()
 }
 
 struct OfflineDoor;
@@ -539,7 +553,7 @@ async fn click_routing_handles_pending_all_space_overlays_and_missing_pr(cx: &mu
     cx.run_until_parked();
     vcx.update(|window, cx| window.render_frame(cx));
     assert!(vcx.update(|window, _| window.try_find_by_label("Notifications, Action").is_some()));
-    for tag in ["enabled", "summary", "repo:nobody/missing"] {
+    for tag in ["enabled", "summary:1", "repo:nobody/missing"] {
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: tag.into(),
             action_id: None,
@@ -552,6 +566,17 @@ async fn click_routing_handles_pending_all_space_overlays_and_missing_pr(cx: &mu
         );
     }
 
+    // The card to connect also gets out of the way.
+    vcx.update(|window, cx| window.dispatch_action(Box::new(keys::OpenCommands), cx));
+    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.update(|window, cx| {
+        let button = window.find_by_label("Connect GitHub").path().last().unwrap().clone();
+        window.click(button, cx);
+    });
+    cx.run_until_parked();
+    vcx.update(|window, cx| window.render_frame(cx));
+    assert!(vcx.update(|window, _| window.try_find_by_label("Log in with GitHub").is_some()));
+
     // Matching navigation click closes overlay and falls back to PRs list when PR is absent.
     cx.simulate_system_notification_response(SystemNotificationResponse {
         tag: "pr:ana/app#999".into(),
@@ -560,6 +585,7 @@ async fn click_routing_handles_pending_all_space_overlays_and_missing_pr(cx: &mu
     cx.run_until_parked();
     vcx.update(|window, cx| window.render_frame(cx));
     assert!(vcx.update(|window, _| window.try_find_by_label("Search commands").is_none()));
+    assert!(vcx.update(|window, _| window.try_find_by_label("Log in with GitHub").is_none()));
     assert!(
         vcx.update(|window, _| window.find_by_label("ana/app: 1 PRs").selected() == Some(true))
     );

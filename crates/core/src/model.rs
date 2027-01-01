@@ -25,6 +25,9 @@ pub struct Repo {
     #[serde(skip)]
     pub from: Option<String>,
     pub main_failing: bool,
+    /// It counts as failing only for what was cancelled.
+    #[serde(default)]
+    pub main_cancelled: bool,
     pub release: Option<String>,
     pub released_at: Option<i64>,
     pub ahead: usize,

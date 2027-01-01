@@ -14,15 +14,30 @@ pub struct Baseline {
 struct RepoState {
     main_failing: bool,
     prs: HashMap<String, Option<Ci>>,
-    /// Numbers of the Critical and High ones, when all of them are known.
+    /// Numbers of the Critical and High ones, once all of them were known.
     alerts: Option<HashSet<usize>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Notice {
-    MainFailing { owner: String, repo: String },
-    PrFailing { owner: String, repo: String, id: String, title: String },
-    HighAlert { owner: String, repo: String, package: String, severity: Severity, title: String },
+    MainFailing {
+        owner: String,
+        repo: String,
+    },
+    PrFailing {
+        owner: String,
+        repo: String,
+        id: String,
+        title: String,
+    },
+    HighAlert {
+        owner: String,
+        repo: String,
+        number: usize,
+        package: String,
+        severity: Severity,
+        title: String,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -49,28 +64,30 @@ impl Notice {
         match self {
             Notice::MainFailing { owner, repo } => format!("repo:{owner}/{repo}"),
             Notice::PrFailing { owner, repo, id, .. } => format!("pr:{owner}/{repo}#{id}"),
-            Notice::HighAlert { owner, repo, .. } => format!("alert:{owner}/{repo}"),
+            Notice::HighAlert { owner, repo, number, .. } => {
+                format!("alert:{owner}/{repo}#{number}")
+            }
         }
     }
 }
 
 impl RepoState {
-    fn of(repo: &Repo) -> Self {
+    fn of(repo: &Repo, before: Option<&Self>) -> Self {
         let prs = repo.open_prs().map(|pr| (pr.id.clone(), pr.ci)).collect();
+        let high = || repo.alerts.iter().filter(|a| is_high(a.severity)).map(|a| a.number);
         let whole = shows_alerts(repo) && repo.alerts_total.is_none();
-        let high = repo.alerts.iter().filter(|a| is_high(a.severity));
-        let alerts = whole.then(|| high.map(|a| a.number).collect()).flatten();
-        Self { main_failing: repo.main_failing, prs, alerts }
+        let alerts = whole.then(|| high().collect()).flatten().or_else(|| {
+            // A list cut short forgets nothing: what it leaves out is still to be told apart.
+            let mut known = before?.alerts.clone()?;
+            known.extend(high().flatten());
+            Some(known)
+        });
+        Self { main_failing: main_broke(repo), prs, alerts }
     }
 }
 
 impl Baseline {
-    pub fn from_snapshot(snapshot: &Snapshot) -> Self {
-        let mut baseline = Self::default();
-        baseline.advance(snapshot, &HashSet::new());
-        baseline
-    }
-
+    /// `failed` are the repos that were not read whole.
     pub fn advance(&mut self, snapshot: &Snapshot, failed: &HashSet<String>) {
         let failed: HashSet<String> = failed.iter().map(|k| k.to_ascii_lowercase()).collect();
         let mut next = HashMap::new();
@@ -78,10 +95,12 @@ impl Baseline {
             let key = repo_key(owner, repo.plain_name());
             let full = format!("{}/{}", key.0, key.1);
             // Block only a repo's first entry so partial initial reads never cause false alarms.
-            if failed.contains(&full) && !self.repos.contains_key(&key) {
+            let before = self.repos.get(&key);
+            if failed.contains(&full) && before.is_none() {
                 continue;
             }
-            next.insert(key, RepoState::of(repo));
+            let state = RepoState::of(repo, before);
+            next.insert(key, state);
         }
         self.repos = next;
     }
@@ -92,7 +111,7 @@ pub fn detect(baseline: &Baseline, snapshot: &Snapshot) -> Vec<Notice> {
     for (owner, repo) in own_repos(snapshot) {
         let name = repo.plain_name();
         let Some(prev) = baseline.repos.get(&repo_key(owner, name)) else { continue };
-        if !prev.main_failing && repo.main_failing {
+        if !prev.main_failing && main_broke(repo) {
             notices.push(Notice::MainFailing { owner: owner.into(), repo: name.into() });
         }
         for pr in repo.open_prs() {
@@ -108,10 +127,11 @@ pub fn detect(baseline: &Baseline, snapshot: &Snapshot) -> Vec<Notice> {
         }
         let Some(known) = prev.alerts.as_ref().filter(|_| shows_alerts(repo)) else { continue };
         for alert in repo.alerts.iter().filter(|a| is_high(a.severity)) {
-            if alert.number.is_some_and(|n| !known.contains(&n)) {
+            if let Some(number) = alert.number.filter(|n| !known.contains(n)) {
                 notices.push(Notice::HighAlert {
                     owner: owner.into(),
                     repo: name.into(),
+                    number,
                     package: alert.package.clone(),
                     severity: alert.severity,
                     title: alert.title.clone(),
@@ -141,8 +161,9 @@ pub fn coalesce(notices: &[Notice]) -> Option<Coalesced<'_>> {
 }
 
 pub fn parse_tag(tag: &str) -> Option<NoticeTarget<'_>> {
-    if let Some(rest) = tag.strip_prefix("repo:").or_else(|| tag.strip_prefix("alert:")) {
-        let (owner, repo) = split_repo(rest)?;
+    let alert = || tag.strip_prefix("alert:")?.split_once('#').map(|(full, _)| full);
+    if let Some(full) = tag.strip_prefix("repo:").or_else(alert) {
+        let (owner, repo) = split_repo(full)?;
         return Some(NoticeTarget::Repo { owner, repo });
     }
     if let Some(rest) = tag.strip_prefix("pr:") {
@@ -161,6 +182,10 @@ fn split_repo(full: &str) -> Option<(&str, &str)> {
 
 fn repo_key(owner: &str, repo: &str) -> RepoKey {
     (owner.to_ascii_lowercase(), repo.to_ascii_lowercase())
+}
+
+fn main_broke(repo: &Repo) -> bool {
+    repo.main_failing && !repo.main_cancelled
 }
 
 fn shows_alerts(repo: &Repo) -> bool {
@@ -224,6 +249,7 @@ mod tests {
             owner: None,
             from: None,
             main_failing: false,
+            main_cancelled: false,
             release: None,
             released_at: None,
             ahead: 0,
@@ -244,6 +270,28 @@ mod tests {
         let mut s = Snapshot { now: 100, last_visit: 50, spaces };
         s.gather();
         s
+    }
+
+    fn baseline(snapshot: &Snapshot) -> Baseline {
+        let mut baseline = Baseline::default();
+        baseline.advance(snapshot, &HashSet::new());
+        baseline
+    }
+
+    fn alone(repo: &Repo) -> Snapshot {
+        board(vec![Space {
+            name: "Personal".into(),
+            owner: "ana".into(),
+            repos: vec![repo.clone()],
+        }])
+    }
+
+    fn alerts_told(baseline: &Baseline, repo: &Repo) -> Vec<String> {
+        let title = |notice| match notice {
+            Notice::HighAlert { title, .. } => title,
+            other => panic!("{other:?}"),
+        };
+        detect(baseline, &alone(repo)).into_iter().map(title).collect()
     }
 
     #[test]
@@ -285,7 +333,7 @@ mod tests {
         ]);
         assert!(first.spaces[0].is_all());
 
-        let mut base = Baseline::from_snapshot(&first);
+        let mut base = baseline(&first);
         own.main_failing = true;
         collab.main_failing = true;
         let mut org_app = repo("app");
@@ -314,7 +362,7 @@ mod tests {
         r.items.push(pr("2", "already failing", Some(Ci::Failure)));
         let first =
             board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r] }]);
-        let mut base = Baseline::from_snapshot(&first);
+        let mut base = baseline(&first);
 
         let mut r2 = repo("web");
         r2.items.push(pr("1", "was passing", Some(Ci::Failure)));
@@ -367,23 +415,7 @@ mod tests {
         let high = |numbers: std::ops::Range<usize>| -> Vec<Alert> {
             numbers.map(|n| alert(n, Severity::High)).collect()
         };
-        let new_ones = |before: &Repo, after: &Repo| -> Vec<String> {
-            let of = |repo: &Repo| {
-                board(vec![Space {
-                    name: "Personal".into(),
-                    owner: "ana".into(),
-                    repos: vec![repo.clone()],
-                }])
-            };
-            let title = |notice| match notice {
-                Notice::HighAlert { title, .. } => title,
-                other => panic!("{other:?}"),
-            };
-            detect(&Baseline::from_snapshot(&of(before)), &of(after))
-                .into_iter()
-                .map(title)
-                .collect()
-        };
+        let new_ones = |before: &Repo, after: &Repo| alerts_told(&baseline(&alone(before)), after);
 
         // Same package and title, and more than the first page GitHub gives.
         let before = Repo { alerts: high(0..40), ..repo("api") };
@@ -403,6 +435,35 @@ mod tests {
         ] {
             assert!(new_ones(&unknown, &after).is_empty(), "{why}");
         }
+    }
+
+    #[test]
+    fn an_alert_left_out_of_a_list_cut_short_notifies_when_it_is_read() {
+        let of = |numbers: std::ops::Range<usize>| Repo {
+            alerts: numbers.map(|n| alert(n, Severity::High)).collect(),
+            ..repo("api")
+        };
+        let hidden = Repo { alerts_hidden: true, ..repo("api") };
+        let cut = Repo { alerts_total: Some(42), ..of(0..41) };
+        for (missed, told) in [(hidden, vec!["alert 40", "alert 41"]), (cut, vec!["alert 41"])] {
+            let mut base = baseline(&alone(&of(0..40)));
+            base.advance(&alone(&missed), &HashSet::new());
+            assert_eq!(alerts_told(&base, &of(0..42)), told);
+        }
+    }
+
+    #[test]
+    fn a_cancelled_run_on_main_is_not_a_failure() {
+        let good = repo("api");
+        let cancelled = Repo { main_failing: true, main_cancelled: true, ..good.clone() };
+        let failing = Repo { main_failing: true, ..good.clone() };
+        let mut base = baseline(&alone(&good));
+        assert!(detect(&base, &alone(&cancelled)).is_empty());
+        base.advance(&alone(&cancelled), &HashSet::new());
+        assert_eq!(
+            detect(&base, &alone(&failing)),
+            [Notice::MainFailing { owner: "ana".into(), repo: "api".into() }]
+        );
     }
 
     #[test]
@@ -453,7 +514,7 @@ mod tests {
             owner: "ana".into(),
             repos: vec![repo("api")],
         }]);
-        let mut base = Baseline::from_snapshot(&first);
+        let mut base = baseline(&first);
         let empty =
             board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![] }]);
         base.advance(&empty, &HashSet::new());
@@ -480,6 +541,7 @@ mod tests {
         let a = Notice::HighAlert {
             owner: "ana".into(),
             repo: "api".into(),
+            number: 3,
             package: "serde".into(),
             severity: Severity::Critical,
             title: "vuln".into(),
@@ -498,6 +560,7 @@ mod tests {
         assert_eq!(parse_tag(&a.tag()), Some(NoticeTarget::Repo { owner: "ana", repo: "api" }));
         assert_eq!(parse_tag("enabled"), None);
         assert_eq!(parse_tag("summary"), None);
+        assert_eq!(a.tag(), "alert:ana/api#3", "two alerts of a repo do not replace each other");
         assert_eq!(parse_tag("repo:bad"), None);
         assert_eq!(parse_tag("pr:ana/api#"), None);
     }

@@ -125,7 +125,7 @@ fn start() -> Result<()> {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(20.), px(21.))),
             }),
-            app_id: Some("io.github.johnny4young.atalaya".into()),
+            app_id: Some(atalaya::notify::APP_ID.into()),
             ..TitleBar::window_options()
         };
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {

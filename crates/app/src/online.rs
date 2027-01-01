@@ -131,7 +131,12 @@ fn known_at(saved: &Saved) -> i64 {
 }
 
 fn baseline_of(saved: &Saved) -> Baseline {
-    if saved.marks.is_empty() { Baseline::default() } else { Baseline::from_snapshot(&saved.board) }
+    let mut baseline = Baseline::default();
+    if !saved.marks.is_empty() {
+        let halfway = saved.marks.iter().filter(|(_, mark)| mark.halfway);
+        baseline.advance(&saved.board, &halfway.map(|(repo, _)| repo.clone()).collect());
+    }
+    baseline
 }
 
 impl Dashboard {
@@ -561,7 +566,7 @@ impl Dashboard {
                 if current {
                     if online.settings.notifications && !window.is_window_active() {
                         let notices = detect(&online.baseline, &board);
-                        if let Some(notice) = crate::notify::build(lang, &notices) {
+                        if let Some(notice) = crate::notify::build(lang, &notices, board.now) {
                             cx.show_system_notification(notice);
                         }
                     }
