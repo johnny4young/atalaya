@@ -11,7 +11,7 @@ use std::{
 
 const DAY: i64 = 86_400;
 /// Requests at the same time. GitHub asks for few.
-const AT_ONCE: usize = 5;
+pub(crate) const AT_ONCE: usize = 5;
 /// How often to look for what the user sent to repos of others.
 const MINE_EVERY: i64 = 10 * 60;
 /// How often to read all the alerts of a repo when its first ones and their count say nothing new.
