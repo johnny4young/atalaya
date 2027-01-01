@@ -37,6 +37,18 @@ pub enum Fault {
     Other(String),
 }
 
+impl Fault {
+    /// How far past one repo it goes: zero stays there, and of two the higher one is told.
+    pub fn reach(&self) -> u8 {
+        match self {
+            Fault::Gone | Fault::Other(_) => 0,
+            Fault::Offline => 1,
+            Fault::Limited => 2,
+            Fault::NoGh | Fault::Outdated(_) | Fault::LoggedOut | Fault::Switched(_) => 3,
+        }
+    }
+}
+
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {

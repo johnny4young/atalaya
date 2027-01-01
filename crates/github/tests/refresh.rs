@@ -690,48 +690,29 @@ fn a_session_fault_in_a_worker_stops_the_remaining_repos() {
 }
 
 #[test]
-fn a_session_fault_in_pulse_pagination_is_not_hidden_by_ahead_error() {
-    for fault in [Fault::Limited, Fault::LoggedOut] {
+fn a_session_fault_is_not_hidden_by_what_failed_before_it() {
+    let boom = Fault::Other("boom".into());
+    for (query, before, after) in [
+        ("compare(headRef", boom.clone(), Fault::Limited),
+        (ALERT_PAGES, boom, Fault::LoggedOut),
+        ("compare(headRef", Fault::Offline, Fault::LoggedOut),
+    ] {
         let (mut fake, mut saved) = first();
         saved.mine_at = 0;
-        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
         answer["r0"]["pullRequests"]["totalCount"] = json!(2);
+        answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": 31, "nodes": low(1..=30)});
         fake = fake
             .says("rateLimit", answer)
             .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
-            .fails("compare(headRef", Fault::Other("boom".into()));
-        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(fault.clone())));
+            .says(ALERT_PAGES, alert_page(30, low(1..=30), None))
+            .fails(query, before);
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(after.clone())));
         let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-        let asked = fake.asked();
-        assert!(
-            report.failed == [("me/app".to_string(), fault.clone())],
-            "expected {fault:?}, got {:?}",
-            report.failed
-        );
-        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
-    }
-}
-
-#[test]
-fn a_session_fault_in_ahead_skips_pulse_pagination() {
-    for fault in [Fault::Offline, Fault::Limited] {
-        let (mut fake, mut saved) = first();
-        saved.mine_at = 0;
-        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-        answer["r0"]["pullRequests"]["totalCount"] = json!(2);
-        fake = fake
-            .says("rateLimit", answer)
-            .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
-            .fails("compare(headRef", fault.clone());
-        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(Fault::LoggedOut)));
-        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-        let asked = fake.asked();
-        assert_eq!(report.failed, [("me/app".to_string(), fault)]);
-        assert!(
-            !asked.iter().any(|q| q.contains("pullRequests(states:OPEN,first:100")),
-            "pulse pagination should be skipped after non-per-repo ahead() fault"
-        );
-        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+        assert_eq!(report.failed, [("me/app".to_string(), after)]);
+        // What the first question brought is kept, fault or not.
+        assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+        assert!(!fake.asked().iter().any(|q| q.contains("search(")), "elsewhere() is skipped");
     }
 }
 

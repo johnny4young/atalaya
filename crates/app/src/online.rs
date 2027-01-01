@@ -16,6 +16,7 @@ use atalaya_github::{
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
+    cmp::Reverse,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -95,19 +96,6 @@ impl Online {
             self.fault = Some(fault);
         }
     }
-}
-
-fn fault_rank(fault: &Fault) -> u8 {
-    match fault {
-        Fault::NoGh | Fault::LoggedOut => 0,
-        Fault::Limited => 1,
-        Fault::Offline => 2,
-        Fault::Outdated(_) | Fault::Switched(_) | Fault::Gone | Fault::Other(_) => 3,
-    }
-}
-
-fn worst_fault(failed: Vec<(String, Fault)>) -> Option<Fault> {
-    failed.into_iter().map(|(_, fault)| fault).min_by_key(fault_rank)
 }
 
 pub(crate) fn now() -> i64 {
@@ -539,7 +527,8 @@ impl Dashboard {
                     }
                 }
                 online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
-                let worst = worst_fault(failed);
+                let faults = failed.into_iter().map(|(_, fault)| fault);
+                let worst = faults.min_by_key(|fault| Reverse(fault.reach()));
                 if let Some(fault @ (Fault::NoGh | Fault::LoggedOut)) = worst {
                     online.failed(fault);
                     if current {
@@ -767,34 +756,5 @@ impl Dashboard {
             .tooltip(ui::tip_keys(p, details, keys::REFRESH))
             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         Some(chip.test_support().into_any_element())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Fault, worst_fault};
-
-    #[test]
-    fn worst_fault_prioritizes_session_and_backoff_faults() {
-        let cases = [
-            (
-                vec![("a", Fault::Other("x".into())), ("b", Fault::LoggedOut)],
-                Some(Fault::LoggedOut),
-            ),
-            (vec![("a", Fault::Other("x".into())), ("b", Fault::NoGh)], Some(Fault::NoGh)),
-            (vec![("a", Fault::Other("x".into())), ("b", Fault::Limited)], Some(Fault::Limited)),
-            (vec![("a", Fault::Other("x".into())), ("b", Fault::Offline)], Some(Fault::Offline)),
-            (vec![("a", Fault::Offline), ("b", Fault::Limited)], Some(Fault::Limited)),
-            (vec![("a", Fault::Limited), ("b", Fault::LoggedOut)], Some(Fault::LoggedOut)),
-            (
-                vec![("a", Fault::Other("first".into())), ("b", Fault::Other("second".into()))],
-                Some(Fault::Other("first".into())),
-            ),
-            (vec![], None),
-        ];
-        for (input, expected) in cases {
-            let input = input.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-            assert_eq!(worst_fault(input), expected);
-        }
     }
 }

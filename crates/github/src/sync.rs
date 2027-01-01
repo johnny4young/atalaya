@@ -240,7 +240,7 @@ pub fn refresh(
                     let first = !mark.whole;
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
-                    if matches!(&result, Err(fault) if !per_repo(fault)) {
+                    if matches!(&result, Err(fault) if fault.reach() > 0) {
                         stop.store(true, Ordering::Relaxed);
                     }
                     send.send((at, owner, repo, mark, first, result)).ok();
@@ -266,7 +266,7 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers = report.failed.iter().all(|(_, fault)| per_repo(fault));
+    let answers = report.failed.iter().all(|(_, fault)| fault.reach() == 0);
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -286,9 +286,12 @@ pub fn refresh(
     Ok(report)
 }
 
-/// A fault that belongs to one repo rather than the session or GitHub as a whole.
-fn per_repo(fault: &Fault) -> bool {
-    matches!(fault, Fault::Gone | Fault::Other(_))
+/// Of two reads that both ran, tells the fault that reaches further, or else the first.
+fn both(a: Result<(), Fault>, b: Result<(), Fault>) -> Result<(), Fault> {
+    match (a, b) {
+        (Err(a), Err(b)) if b.reach() > a.reach() => Err(b),
+        (a, b) => a.and(b),
+    }
 }
 
 /// A repo and what is asked about it.
@@ -461,20 +464,13 @@ impl Reader<'_> {
             }
         }
 
-        let checked = if matches!(&counted, Err(fault) if !per_repo(fault)) {
-            Ok(())
-        } else {
-            self.pulse(repo, mark, pulse)
-        };
+        let checked = self.pulse(repo, mark, pulse);
         self.forget(repo);
         repo.derive(self.now);
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        match (counted, checked) {
-            (Err(a), Err(b)) if per_repo(&a) && !per_repo(&b) => Err(b),
-            (counted, checked) => counted.and(checked),
-        }
+        both(counted, checked)
     }
 
     fn pages(
@@ -697,7 +693,7 @@ impl Reader<'_> {
                 repo.ready.push(id);
             }
         }
-        alerts_read.and(whole)
+        both(alerts_read, whole)
     }
 
     /// The first alerts come with every question; the rest, when something says they changed.

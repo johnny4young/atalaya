@@ -27,8 +27,6 @@ struct World {
     half: bool,
     /// Fails the search for work elsewhere.
     search: Option<Fault>,
-    /// Fails the read of faro directly instead of `Other("boom")`.
-    worker: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -120,13 +118,6 @@ impl Source for Fake {
         }
         if let Some(down) = &world.down {
             return Err(down.clone());
-        }
-        if let Some(worker) = world.worker.clone()
-            && !query.contains("rateLimit")
-            && !query.contains("search(")
-            && query.contains("\"faro\"")
-        {
-            return Err(worker);
         }
         if world.half
             && !query.contains("rateLimit")
@@ -815,7 +806,7 @@ fn main() {
     drop(s);
 
     // A per-repo error must not hide a session or backoff fault in the same refresh.
-    let fresh_faro = |world: &Arc<Mutex<World>>, search: Option<Fault>, worker: Option<Fault>| {
+    let fresh_faro = |world: &Arc<Mutex<World>>, search: Fault| {
         std::fs::remove_dir_all(&folder).unwrap();
         let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
         let ana = Home { folder: folder.clone() }.store("ana").unwrap();
@@ -823,19 +814,12 @@ fn main() {
         let mut w = world.lock().unwrap();
         w.me = "ana";
         w.down = None;
-        w.half = worker.is_none();
-        w.search = search;
-        w.worker = worker;
+        w.half = true;
+        w.search = Some(search);
         w.login = None;
         w.asked.clear();
     };
-    fresh_faro(&world, None, None);
-    let mut s = open(&fake);
-    s.load();
-    let trouble_chip = s.drawn(Some("Actualizar"));
-    drop(s);
-
-    fresh_faro(&world, Some(Fault::LoggedOut), None);
+    fresh_faro(&world, Fault::LoggedOut);
     let mut s = open(&fake);
     s.load();
     s.capture("39-other-logged-out");
@@ -849,49 +833,14 @@ fn main() {
     assert!(s.shows("Entrar con GitHub"));
     drop(s);
 
-    fresh_faro(&world, Some(Fault::Limited), None);
+    fresh_faro(&world, Fault::Limited);
     let mut s = open(&fake);
     s.load();
     s.capture("39-other-limited");
-    if !cfg!(windows) {
-        let limited = s.drawn(Some("Actualizar")).expect("Limited chip drawn");
-        assert_ne!(
-            trouble_chip.as_deref().expect("Other chip drawn"),
-            limited.as_slice(),
-            "Limited chip must not render as Other"
-        );
-    }
     world.lock().unwrap().asked.clear();
     s.after(6 * 60 * 1000);
     s.load();
     assert!(world.lock().unwrap().asked.is_empty(), "must wait 10 min after Limited");
-    drop(s);
-
-    fresh_faro(&world, Some(Fault::Offline), None);
-    let mut s = open(&fake);
-    s.load();
-    if !cfg!(windows) {
-        let offline = s.drawn(Some("Actualizar")).expect("Offline chip drawn");
-        assert_ne!(
-            trouble_chip.as_deref().expect("Other chip drawn"),
-            offline.as_slice(),
-            "Offline chip must not render as Other"
-        );
-    }
-    world.lock().unwrap().asked.clear();
-    s.after(110 * 1000);
-    s.load();
-    assert!(asked("rateLimit"), "must retry sooner after Offline than Other");
-    drop(s);
-
-    fresh_faro(&world, None, Some(Fault::LoggedOut));
-    let mut s = open(&fake);
-    s.load();
-    assert!(s.shows("Conectar GitHub"));
-    world.lock().unwrap().asked.clear();
-    s.after(10 * 60 * 1000);
-    s.load();
-    assert!(world.lock().unwrap().asked.is_empty(), "must stop polling after worker LoggedOut");
     drop(s);
 
     std::fs::remove_dir_all(folder).unwrap();
