@@ -619,8 +619,9 @@ impl Reader<'_> {
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
-        repo.alerts = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
-        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let first = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
+        let before = std::mem::replace(&mut repo.alerts, first);
+        let total = number(pulse, "/vulnerabilityAlerts/totalCount");
         let mut alerts_read = Ok(());
         if total > repo.alerts.len() {
             let mut all = vec![];
@@ -631,11 +632,13 @@ impl Reader<'_> {
                 all.len() < MOST_ALERTS
             });
             if alerts_read.is_ok() {
-                // A list that ends before the cap is whole, whatever was counted before it.
-                if all.len() < MOST_ALERTS {
-                    total = all.len();
-                }
                 repo.alerts = all;
+            } else {
+                // An urgent one further down must not vanish because its page did not come.
+                let read: HashSet<_> = repo.alerts.iter().map(|a| a.number).collect();
+                let rest = before.into_iter();
+                let rest = rest.filter(|a| a.number.is_some() && !read.contains(&a.number));
+                repo.alerts.extend(rest);
             }
         }
         repo.alerts.sort_by_key(|a| a.severity);

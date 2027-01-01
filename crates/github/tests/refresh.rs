@@ -701,13 +701,14 @@ fn alerts_past_the_first_page_are_read_and_sorted() {
     let (fake, mut saved) = first();
     let mut all = low(1..=34);
     all.push(vuln(35, "CRITICAL"));
-    // One more was open when they were counted: the list that ended is the one believed.
+    // One that GitHub leaves out still counts.
+    all.push(Value::Null);
     let fake =
         fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, page("vulnerabilityAlerts", all));
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
     let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, None));
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, Some(36)));
     assert_eq!((repo.alerts[0].severity, repo.alerts[0].number), (Severity::Critical, Some(35)));
 }
 
@@ -733,7 +734,7 @@ fn alerts_past_the_most_read_are_counted() {
 }
 
 #[test]
-fn alerts_that_fail_halfway_keep_the_first_ones_and_the_count() {
+fn alerts_that_fail_halfway_keep_the_ones_there_were() {
     let (fake, mut saved) = first();
     let fake = fake.says("rateLimit", alerts(50)).fails(ALERT_PAGES, Fault::Offline);
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
@@ -741,4 +742,20 @@ fn alerts_that_fail_halfway_keep_the_first_ones_and_the_count() {
     let repo = &saved.board.spaces[0].repos[0];
     assert_eq!((repo.alerts.len(), repo.alerts_total), (30, Some(50)));
     assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure), "checks are still read");
+
+    let mut all = low(1..=50);
+    all[34] = vuln(35, "CRITICAL");
+    let fake = fake.says(ALERT_PAGES, page("vulnerabilityAlerts", all));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (50, None));
+
+    // A new one comes first, and the pages after it do not.
+    let mut answer = alerts(51);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"][29] = vuln(51, "HIGH");
+    let fake = fake.says("rateLimit", answer).fails(ALERT_PAGES, Fault::Offline);
+    refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    let worst: Vec<_> = repo.alerts.iter().take(2).map(|a| a.number).collect();
+    assert_eq!((repo.alerts.len(), worst), (51, vec![Some(35), Some(51)]));
 }
