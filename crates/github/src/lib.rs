@@ -42,6 +42,7 @@ fn incomplete() -> Fault {
 fn part<'a>(answer: &'a Value, name: &str) -> Result<&'a Value, Fault> {
     match &answer[name] {
         Value::Null => Err(Fault::Gone),
+        Value::String(why) if crate::gh::is_sso(why) => Err(Fault::Sso),
         Value::String(why) => Err(Fault::Other(why.clone())),
         part => Ok(part),
     }

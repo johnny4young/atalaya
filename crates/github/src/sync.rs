@@ -362,7 +362,7 @@ fn pulse(
             break;
         }
         let found = match ask(group) {
-            Err(fault @ Fault::Other(_)) => {
+            Err(fault @ (Fault::Other(_) | Fault::Sso)) => {
                 last = fault.clone();
                 if alone >= MOST_ALONE {
                     break;
@@ -380,9 +380,9 @@ fn pulse(
         };
         for (&n, mut found) in group.iter().zip(found) {
             let again = group.len() > 1 && alone < MOST_ALONE;
-            if again && matches!(found, Err(Fault::Other(_))) {
+            if again && matches!(found, Err(Fault::Other(_) | Fault::Sso)) {
                 found = match ask(&[n]) {
-                    Err(fault @ Fault::Other(_)) => Err(fault),
+                    Err(fault @ (Fault::Other(_) | Fault::Sso)) => Err(fault),
                     one => {
                         answered = true;
                         one?.remove(0)
@@ -391,12 +391,12 @@ fn pulse(
             }
             let key = &asks[n].0;
             match &found {
-                Err(fault @ Fault::Other(_)) if again || group.len() == 1 => {
+                Err(fault @ (Fault::Other(_) | Fault::Sso)) if again || group.len() == 1 => {
                     alone += 1;
                     last = fault.clone();
                     stuck.insert(key.clone(), now);
                 }
-                Err(Fault::Other(_)) => {}
+                Err(Fault::Other(_) | Fault::Sso) => {}
                 _ => {
                     stuck.remove(key);
                 }
@@ -585,7 +585,7 @@ impl Reader<'_> {
                 let answer: Value = match self.source.rest(&path) {
                     Ok(answer) => serde_json::from_str(&answer).unwrap_or_default(),
                     // The old head may be gone after a forced push, or be too far to compare.
-                    Err(Fault::Gone | Fault::Other(_)) => break,
+                    Err(Fault::Gone | Fault::Sso | Fault::Other(_)) => break,
                     Err(fault) => return Err(fault),
                 };
                 let total = number(&answer, "/total_commits");

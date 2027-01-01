@@ -222,6 +222,49 @@ fn an_old_gh_gives_way_to_a_newer_one_in_another_folder() {
     assert_eq!(first([old(), new()].into_iter(), |gh| log_in(&gh, |_| {})), Ok(()));
 }
 
+#[test]
+fn saml_sso_errors_are_told_apart_across_graphql_and_rest() {
+    let no_data_ext = gh(
+        "sso-no-data-ext",
+        r#"cat > /dev/null
+echo '{"errors":[{"type":"FORBIDDEN","message":"Access denied","extensions":{"saml_failure":true}}]}'; exit 1"#,
+    );
+    assert_eq!(no_data_ext.graphql("{a}"), Err(Fault::Sso));
+
+    let no_data_msg = gh(
+        "sso-no-data-msg",
+        r#"cat > /dev/null
+echo 'gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)' >&2; exit 1"#,
+    );
+    assert_eq!(no_data_msg.graphql("{a}"), Err(Fault::Sso));
+
+    let top_level = gh(
+        "sso-top-level",
+        r#"cat > /dev/null
+echo '{"data":{},"errors":[{"type":"FORBIDDEN","message":"Access denied","extensions":{"saml_failure":true}}]}'; exit 1"#,
+    );
+    assert_eq!(top_level.graphql("{a}"), Err(Fault::Sso));
+
+    let repo_and_nested = gh(
+        "sso-repo-and-nested",
+        r#"cat > /dev/null; echo '{"data":{"kept_out":null,"hidden":{"alerts":null}},"errors":[
+{"type":"FORBIDDEN","path":["kept_out"],"message":"Access denied","extensions":{"saml_failure":true}},
+{"type":"FORBIDDEN","path":["hidden","alerts"],"message":"Access denied","extensions":{"saml_failure":true}}]}'; exit 1"#,
+    );
+    let answer = repo_and_nested.graphql("{a}").unwrap();
+    assert_eq!(
+        answer["kept_out"],
+        serde_json::json!("Resource protected by organization SAML enforcement")
+    );
+    assert_eq!(answer["hidden"], serde_json::json!({"alerts": null}));
+
+    let rest = gh(
+        "sso-rest",
+        r#"echo 'gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)' >&2; exit 1"#,
+    );
+    assert_eq!(rest.rest("repos/acme/api"), Err(Fault::Sso));
+}
+
 /// What `fetch` says of a PR whose only check failed, when `gh` answers its log with `log`.
 fn notes(name: &str, log: &str) -> Vec<String> {
     let pr = r#"{"data":{"repository":{"it":{"updatedAt":"2026-12-22T10:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"name":"test","conclusion":"FAILURE","databaseId":7}]}}}}}}"#;
