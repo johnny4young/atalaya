@@ -1,6 +1,7 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
-use atalaya_github::{Fault, Gh, Source, access, first, log_in};
+use atalaya_core::{Ci, Item, Kind};
+use atalaya_github::{Fault, Gh, Source, access, fetch, first, log_in};
 use std::{path::PathBuf, process::Command, sync::Mutex};
 
 fn at(name: &str) -> PathBuf {
@@ -54,6 +55,34 @@ fn a_lost_session_is_told_apart() {
 }
 
 #[test]
+fn rest_separates_the_path_from_gh_flags() {
+    let gh = gh("rest-dash", r#"case "$*" in *' -- --flag-like') echo ok ;; *) exit 9 ;; esac"#);
+    assert_eq!(gh.rest("--flag-like"), Ok("ok\n".into()));
+    let first = |out: &mut dyn std::io::BufRead| {
+        let mut line = String::new();
+        out.read_line(&mut line).ok().filter(|read| *read > 0).map(|_| line)
+    };
+    assert_eq!(gh.rest_until("--flag-like", first), Ok(Some("ok\n".into())));
+}
+
+#[test]
+fn logging_in_survives_a_stderr_line_that_is_not_text() {
+    let gh = gh(
+        "login-bytes",
+        r#"[ "$1" = config ] && { echo https; exit 0; }
+[ "$1 $2" = "auth login" ] || exit 9
+printf '\377\376\n' >&2
+echo '! First copy your one-time code: 9Z8Y-7X6W' >&2
+echo 'gh: Bad credentials (HTTP 401)' >&2
+exit 1"#,
+    );
+    let said = Mutex::new(vec![]);
+    let got = log_in(&gh, |code| said.lock().unwrap().push(code));
+    assert_eq!(got, Err(Fault::LoggedOut));
+    assert_eq!(*said.lock().unwrap(), ["9Z8Y-7X6W"]);
+}
+
+#[test]
 fn a_stumble_of_github_is_asked_again() {
     let gh = gh(
         "stumble",
@@ -83,10 +112,58 @@ fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
     let gh = gh(
         "old-session",
         r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
-[ "$*" = "auth token --hostname=github.com" ]"#,
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+echo 'unknown flag: --no-refresh' >&2; exit 1"#,
     );
     assert_eq!(access(&gh), Ok(()));
     assert!(!at("old-session").with_extension("asked").exists());
+}
+
+#[test]
+fn a_session_is_checked_without_renewing_and_without_asking_the_version() {
+    let gh = gh(
+        "new-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; exit 1; }
+[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#,
+    );
+    assert_eq!(access(&gh), Ok(()));
+    assert!(!at("new-session").with_extension("asked").exists());
+}
+
+#[test]
+fn a_failed_check_says_why_and_never_asks_again_with_renewal() {
+    for (name, said, expected) in [
+        ("err-no-oauth", "no oauth token found for github.com", Fault::LoggedOut),
+        ("err-keyring", "keyring is locked", Fault::Other("keyring is locked".into())),
+        (
+            "err-connect",
+            "error connecting to api.github.com",
+            Fault::Other("error connecting to api.github.com".into()),
+        ),
+        ("err-bytes", r"bad \377 err", Fault::Other("bad \u{FFFD} err".into())),
+    ] {
+        let script = format!(
+            r#"[ "$1" = --version ] && {{ echo 'gh version 2.108.0'; exit 0; }}
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+printf '{said}\n' >&2; exit 1"#
+        );
+        assert_eq!(access(&gh(name, &script)), Err(expected), "{name}");
+    }
+}
+
+#[test]
+fn what_gh_leaves_running_does_not_hold_the_check() {
+    let works = gh("left-working", "sleep 12 & exit 0");
+    let old = gh(
+        "left-old",
+        r#"[ "$1" = --version ] && exit 0
+[ "$*" = "auth token --hostname=github.com" ] && { sleep 12 & exit 0; }
+echo 'unknown flag: --no-refresh' >&2; sleep 12 & exit 1"#,
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(access(&works), Ok(()));
+    assert_eq!(access(&old), Ok(()));
+    assert!(start.elapsed() < std::time::Duration::from_secs(8), "{:?}", start.elapsed());
 }
 
 #[test]
@@ -143,4 +220,61 @@ fn an_old_gh_gives_way_to_a_newer_one_in_another_folder() {
     assert_eq!(used(vec![old(), older()]), Err(Fault::Outdated(at("way-old"))));
     assert_eq!(used(vec![]), Err(Fault::NoGh));
     assert_eq!(first([old(), new()].into_iter(), |gh| log_in(&gh, |_| {})), Ok(()));
+}
+
+/// What `fetch` says of a PR whose only check failed, when `gh` answers its log with `log`.
+fn notes(name: &str, log: &str) -> Vec<String> {
+    let pr = r#"{"data":{"repository":{"it":{"updatedAt":"2026-12-22T10:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"name":"test","conclusion":"FAILURE","databaseId":7}]}}}}}}"#;
+    let gh = gh(
+        name,
+        &format!(
+            r#"case "$*" in
+*graphql*) cat > /dev/null; echo '{pr}' ;;
+*/files*) echo '[]' ;;
+*) {log} ;;
+esac"#
+        ),
+    );
+    let item = Item {
+        kind: Kind::Pr,
+        id: "1".into(),
+        title: "PR".into(),
+        by: None,
+        opened: 0,
+        touched: 0,
+        updated: 0,
+        closed: None,
+        merged: false,
+        draft: false,
+        ci: Some(Ci::Failure),
+        review: None,
+        review_requested: false,
+        conflict: false,
+        labels: vec![],
+        size: 1,
+        files: vec![],
+        images: 0,
+        unchecked: 0,
+    };
+    fetch(&gh, "me", "app", &item, 1_797_979_578).unwrap().0.failures.remove(0).notes
+}
+
+#[test]
+fn a_log_is_let_go_after_its_error() {
+    // It would outlast the patience for a `gh` that does not end, and bring nothing.
+    let log = r"printf '##[error]boom\none\ntwo\n'; exec sleep 120";
+    assert_eq!(notes("log-early", log), ["##[error]boom\none\ntwo"]);
+}
+
+#[test]
+fn a_coloured_log_is_read_with_a_new_gh_and_an_old_one() {
+    let red = r"printf '\033[31m##[error]boom\033[0m\n'";
+    let new = format!(
+        r#"case "$*" in *--allow-escape-sequences*) {red} ;; *) echo 'the response contains terminal escape sequences' >&2; exit 1 ;; esac"#
+    );
+    assert_eq!(notes("log-new", &new), ["##[error]boom"]);
+    let old = format!(
+        r#"case "$*" in *--allow-escape-sequences*) echo 'unknown flag: --allow-escape-sequences' >&2; exit 1 ;; *) {red} ;; esac"#
+    );
+    assert_eq!(notes("log-old", &old), ["##[error]boom"]);
 }

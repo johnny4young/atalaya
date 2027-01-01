@@ -1,13 +1,13 @@
-use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
+use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
-    Alert, Ci, Detail, Item, Kind, Repo, Review, Severity, Snapshot, Space, github, iso,
-    oldest_shown,
+    Alert, Ci, Item, Kind, Repo, Review, Severity, Snapshot, Space, github, iso, oldest_shown,
+    unchecked_in,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    sync::Mutex,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::{Mutex, OnceLock},
 };
 
 const DAY: i64 = 86_400;
@@ -15,12 +15,16 @@ const DAY: i64 = 86_400;
 const AT_ONCE: usize = 5;
 /// How often to look for what the user sent to repos of others.
 const MINE_EVERY: i64 = 10 * 60;
+/// How often to read all the alerts of a repo when its first ones and their count say nothing new.
+const ALERTS_EVERY: i64 = 10 * 60;
 /// Commits read at once, unless the board shows more.
 const MOST_COMMITS: usize = 1000;
 /// The usual time between releases needs more of them than the board shows.
 const EARLIER_RELEASES: i64 = 60 * DAY;
 /// Open PRs whose checks come with the question about a repo: the ones it had, up to a page.
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
+/// Open Dependabot alerts loaded per repo before reporting truncation.
+const MOST_ALERTS: usize = 200;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
@@ -37,6 +41,12 @@ pub struct Mark {
     pub release: String,
     /// The first reading, which also brings what is open since long ago, was completed.
     pub whole: bool,
+    /// When the pages of alerts were last read well. Zero reads them next time.
+    pub alerts_at: i64,
+    /// The first alerts there were then. One that closes lets another in.
+    pub alerts: BTreeSet<usize>,
+    /// When reading it stopped a refresh. Until it reads well, it goes after the rest.
+    pub halted: i64,
 }
 
 /// The board with what it takes to continue it.
@@ -149,7 +159,9 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
+const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount nodes{...A}}}";
+
+const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
 const CHECKS: &str = "number isDraft mergeable reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
@@ -191,14 +203,16 @@ pub fn refresh(
             let open = saved.board.spaces[at.0].repos[at.1].open_prs().count();
             let most = open.clamp(*CHECKED.start(), *CHECKED.end());
             let query = format!(
-                " r{n}:repository(owner:\"{owner}\",name:\"{repo}\"){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}"
+                " r{n}:repository(owner:{},name:{}){{...R pullRequests(states:OPEN,first:{most},orderBy:{{field:UPDATED_AT,direction:DESC}}){{totalCount nodes{{...P}}}}}}",
+                quote(&owner),
+                quote(&repo),
             );
             (format!("{owner}/{repo}"), query)
         })
         .collect();
     let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
 
-    let jobs: Vec<_> = places
+    let mut jobs: Vec<_> = places
         .iter()
         .zip(parts)
         .map(|(&at, from)| {
@@ -207,12 +221,15 @@ pub fn refresh(
             (at, owner, saved.board.spaces[at.0].repos[at.1].clone(), mark, from)
         })
         .collect();
+    // Or the same one could keep the others from ever being read.
+    jobs.sort_by_key(|job| job.3.halted);
     let mut new = jobs.iter().filter(|job| !job.3.whole).count();
     let jobs = Mutex::new(jobs.into_iter());
+    let halt = OnceLock::new();
     let (send, done) = std::sync::mpsc::channel();
     std::thread::scope(|threads| {
         for _ in 0..AT_ONCE {
-            let (send, jobs, me) = (send.clone(), &jobs, &me);
+            let (send, jobs, halt, me) = (send.clone(), &jobs, &halt, &me);
             threads.spawn(move || {
                 loop {
                     let Some((at, owner, mut repo, mut mark, pulse)) = jobs.lock().unwrap().next()
@@ -220,8 +237,18 @@ pub fn refresh(
                         break;
                     };
                     let first = !mark.whole;
+                    // After a halt each repo still takes what the pulse brought, and asks nothing.
+                    let halted = halt.get().map(Halted);
+                    let source = halted.as_ref().map_or(source, |halted| halted as &dyn Source);
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
+                    match &result {
+                        Ok(()) => mark.halted = 0,
+                        Err(fault) if fault.reach() > 0 && halt.set(fault.clone()).is_ok() => {
+                            mark.halted = now;
+                        }
+                        Err(_) => {}
+                    }
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
             });
@@ -245,8 +272,7 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers =
-        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
+    let answers = report.failed.iter().all(|(_, fault)| fault.reach() == 0);
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -264,6 +290,29 @@ pub fn refresh(
     saved.me = me;
     saved.board.now = now;
     Ok(report)
+}
+
+/// Answers every question with the fault that halted the refresh.
+struct Halted<'a>(&'a Fault);
+
+impl Source for Halted<'_> {
+    fn graphql(&self, _: &str) -> Result<Value, Fault> {
+        Err(self.0.clone())
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        Err(self.0.clone())
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        Err(self.0.clone())
+    }
+}
+
+/// Of two reads that both ran, tells the fault that reaches further, or else the first.
+fn both(a: Result<(), Fault>, b: Result<(), Fault>) -> Result<(), Fault> {
+    match (a, b) {
+        (Err(a), Err(b)) if b.reach() > a.reach() => Err(b),
+        (a, b) => a.and(b),
+    }
 }
 
 /// A repo and what is asked about it.
@@ -370,6 +419,7 @@ fn pulse_of(source: &dyn Source, asks: String) -> Result<Value, Fault> {
     if !asks.is_empty() {
         query += PULSE;
         query += &format!(" fragment P on PullRequest{{{CHECKS}}}");
+        query += &format!(" fragment A on RepositoryVulnerabilityAlert{{{ALERT}}}");
     }
     source.graphql(&query)
 }
@@ -435,13 +485,13 @@ impl Reader<'_> {
             }
         }
 
-        let checked = self.pulse(repo, pulse);
+        let checked = self.pulse(repo, mark, pulse);
         self.forget(repo);
         repo.derive(self.now);
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        counted.and(checked)
+        both(counted, checked)
     }
 
     fn pages(
@@ -451,12 +501,23 @@ impl Reader<'_> {
         fields: &str,
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
+        self.each_page(repo, field, fields, |page| nodes(page, "/nodes").all(&mut each))
+    }
+
+    /// Like `pages`, with what each page says of the list.
+    fn each_page(
+        &self,
+        repo: &str,
+        field: &str,
+        fields: &str,
+        mut read: impl FnMut(&Value) -> bool,
+    ) -> Result<(), Fault> {
         let mut after = String::new();
+        let (owner_q, repo_q) = (quote(self.owner), quote(repo));
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
-                "{{repository(owner:\"{}\",name:\"{repo}\"){{{list}{{{fields}}}{}}}}}",
-                self.owner,
+                "{{repository(owner:{owner_q},name:{repo_q}){{{list}{{{fields}}}{}}}}}",
                 "}".repeat(list.matches('{').count() - list.matches('}').count()),
             );
             let answer = self.source.graphql(&query)?;
@@ -465,11 +526,11 @@ impl Reader<'_> {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
             }
-            let more = nodes(page, "/nodes").all(&mut each);
+            let more = read(page);
             if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
-            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
+            after = format!(",after:{}", quote(text(page, "/pageInfo/endCursor")));
         }
     }
 
@@ -597,26 +658,24 @@ impl Reader<'_> {
 
     fn ahead(&self, repo: &Repo, branch: &str) -> Result<usize, Fault> {
         let Some(tag) = &repo.release else { return Ok(0) };
-        let quoted = |text: String| Value::String(text).to_string();
         let query = format!(
-            "{{repository(owner:\"{}\",name:\"{}\"){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
-            self.owner,
-            repo.name,
-            quoted(format!("refs/tags/{tag}")),
-            quoted(branch.into()),
+            "{{repository(owner:{},name:{}){{ref(qualifiedName:{}){{compare(headRef:{}){{aheadBy}}}}}}}}",
+            quote(self.owner),
+            quote(&repo.name),
+            quote(&format!("refs/tags/{tag}")),
+            quote(branch),
         );
         let answer = self.source.graphql(&query)?;
         Ok(number(part(&answer, "repository")?, "/ref/compare/aheadBy"))
     }
 
     /// What changes without leaving a date: CI, conflicts and alerts.
-    fn pulse(&self, repo: &mut Repo, pulse: &Value) -> Result<(), Fault> {
+    fn pulse(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
         let main = text(pulse, "/defaultBranchRef/target/statusCheckRollup/state");
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
-        repo.alerts = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
-        repo.alerts.sort_by_key(|a| a.severity);
+        let alerts_read = self.alerts(repo, mark, pulse);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
@@ -660,7 +719,59 @@ impl Reader<'_> {
                 repo.ready.push(id);
             }
         }
-        whole
+        both(alerts_read, whole)
+    }
+
+    /// The first alerts come with every question; the rest, when something says they changed.
+    fn alerts(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
+        let known = repo.alerts_total.unwrap_or(repo.alerts.len());
+        let mut before = std::mem::take(&mut repo.alerts);
+        let mut all: Vec<_> = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
+        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let mut result = Ok(());
+        if total > all.len() {
+            let numbers: BTreeSet<_> = all.iter().filter_map(|a| a.number).collect();
+            let same = total == known && numbers == mark.alerts;
+            if !same || self.now - mark.alerts_at >= ALERTS_EVERY {
+                mark.alerts = numbers;
+                let first = std::mem::take(&mut all);
+                // A list that changes between two pages may leave one out.
+                let mut steady = true;
+                let fields =
+                    format!("totalCount pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
+                let field = "vulnerabilityAlerts(states:OPEN,first:100AFTER)";
+                result = self.each_page(&repo.name, field, &fields, |page| {
+                    let count = number(page, "/totalCount");
+                    steady &= all.is_empty() || count == total;
+                    total = count;
+                    all.extend(nodes(page, "/nodes").map(alert));
+                    all.len() < MOST_ALERTS
+                });
+                mark.alerts_at = if result.is_ok() && steady { self.now } else { 0 };
+                if result.is_ok() {
+                    before.clear();
+                } else {
+                    all.extend(first);
+                }
+            }
+            let mut seen = HashSet::new();
+            all.retain(|a| seen.insert(a.number));
+            if result.is_err() {
+                total = total.max(all.len() + 1);
+            }
+            let old = before.into_iter().filter(|a| a.number.is_some());
+            all.extend(old.filter(|a| seen.insert(a.number)));
+            if result.is_err() {
+                // What was known fills the places left, worst first, and never makes the list
+                // whole: some may be fixed.
+                all.truncate(MOST_ALERTS.min(total - 1));
+            }
+        }
+        all.sort_by_key(|a| a.severity);
+        all.truncate(MOST_ALERTS);
+        repo.alerts_total = (total > all.len()).then_some(total);
+        repo.alerts = all;
+        result
     }
 
     fn forget(&self, repo: &mut Repo) {
@@ -691,7 +802,8 @@ fn elsewhere(
     );
     let search = |name: &str, only: &str| {
         format!(
-            "{name}:search(type:ISSUE,first:100,query:\"{asked} {only}\"){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}"
+            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}",
+            quote(&format!("{asked} {only}")),
         )
     };
     let recent = search("recent", &format!("is:closed closed:>={}", iso(since)));
@@ -786,8 +898,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
         item.draft = node["isDraft"] == Value::Bool(true);
-        let detail = Detail { body: body.into(), ..Detail::default() };
-        item.unchecked = detail.unchecked().len();
+        item.unchecked = unchecked_in(body).len();
     }
     item
 }
@@ -795,6 +906,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
 fn alert(node: &Value) -> Alert {
     let fixed = text(node, "/securityVulnerability/firstPatchedVersion/identifier");
     Alert {
+        number: Some(number(node, "/number")).filter(|&n| n > 0),
         package: text(node, "/securityVulnerability/package/name").into(),
         severity: match text(node, "/securityVulnerability/severity") {
             "CRITICAL" => Severity::Critical,
