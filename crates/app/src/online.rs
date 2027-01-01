@@ -138,7 +138,7 @@ fn open(store: Option<&Store>, account: &str) -> (Own, Saved) {
     }
     if saved.board.spaces.is_empty() {
         let (name, owner) = ("Personal".into(), saved.me.clone());
-        saved.board.spaces.push(Space { name, owner, repos: vec![] });
+        saved.board.spaces.push(Space { name, owner, repos: vec![], group: false });
     }
     (own, saved)
 }
@@ -379,7 +379,6 @@ impl Dashboard {
     pub(crate) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &self.online else { return };
         let mut board = self.snapshot.clone();
-        board.spaces.retain(|s| !s.is_all());
         atalaya_github::arrange(&mut board, &online.me, &online.own.picks);
         self.replace(board, window, cx);
     }

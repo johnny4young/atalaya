@@ -135,10 +135,10 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
     let shape = |s: &Space| -> (String, Vec<String>) {
         (s.owner.clone(), s.own().iter().map(|r| r.name.clone()).collect())
     };
-    let before: Vec<_> = board.spaces.iter().map(shape).collect();
+    let before: Vec<_> = board.spaces.iter().filter(|s| !s.is_virtual()).map(shape).collect();
     let mut known: HashMap<(String, String), Repo> = HashMap::new();
     let mut elsewhere = vec![];
-    for space in board.spaces.drain(..) {
+    for space in board.spaces.drain(..).filter(|s| !s.is_virtual()) {
         for repo in space.repos {
             match repo.owner {
                 Some(_) => elsewhere.push(repo),
@@ -159,7 +159,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
             repos.append(&mut elsewhere);
         }
         let name = if personal { "Personal" } else { &pick.owner }.to_string();
-        board.spaces.push(Space { name, owner: pick.owner.clone(), repos });
+        board.spaces.push(Space { name, owner: pick.owner.clone(), repos, group: false });
     }
     before != board.spaces.iter().map(shape).collect::<Vec<_>>()
 }

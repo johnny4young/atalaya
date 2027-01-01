@@ -719,7 +719,9 @@ fn main() {
             repos: repos.iter().map(|r| r.to_string()).collect(),
         };
         let picks = vec![pick(own, &[]), pick("taller", &["faro"])];
-        store.save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0 }).unwrap();
+        store
+            .save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0, ..Own::default() })
+            .unwrap();
     }
     let mut s = open(&fake);
     // Each one reads it once before the changes that count.
