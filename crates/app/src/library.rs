@@ -16,9 +16,7 @@ pub struct Library {
 
 /// Ensures a path segment from untrusted board data cannot escape its parent folder.
 fn safe_part(name: &str) -> bool {
-    let mut parts = Path::new(name).components();
-    matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
-        && !name.contains(['/', '\\'])
+    Path::new(name).file_name() == Some(name.as_ref())
 }
 
 impl Library {
@@ -161,18 +159,23 @@ mod tests {
     }
 
     #[test]
-    fn path_traversal_in_details_and_pictures_is_rejected() {
+    fn a_board_cannot_read_outside_its_folders() {
         let folder = std::env::temp_dir().join(format!("atalaya-path-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("images")).unwrap();
-        std::fs::write(folder.join("secret.json"), r#"{"body":"secret"}"#).unwrap();
-        let library = Library { folder: folder.as_path().into() };
+        for part in ["details/me", "images", "secret"] {
+            std::fs::create_dir_all(folder.join(part)).unwrap();
+        }
         let item: atalaya_core::Item =
             serde_json::from_str(r#"{"kind":"pr","id":"1","title":"t","opened":1,"touched":1}"#)
                 .unwrap();
+        let detail = folder.join("secret").join(format!("{}.json", item.file()));
+        std::fs::write(detail, "{}").unwrap();
+        let picture = folder.join("secret.png");
+        image::GrayImage::new(1, 1).save(&picture).unwrap();
+        let library = Library { folder: folder.as_path().into() };
         assert_eq!(library.read("..", "secret", &item).unwrap(), None);
-        assert_eq!(library.read("me", "../secret", &item).unwrap(), None);
-        assert!(decode(&library, "../secret.json", false).is_err());
-        assert!(decode(&library, "/etc/passwd", false).is_err());
+        assert_eq!(library.read("me", "../../secret", &item).unwrap(), None);
+        assert!(decode(&library, "../secret.png", false).is_err());
+        assert!(decode(&library, picture.to_str().unwrap(), false).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

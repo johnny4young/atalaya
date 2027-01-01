@@ -33,7 +33,7 @@ impl Waiting {
 pub(crate) fn watch(home: Home, waiting: Waiting, start: Instant, window: &Window, cx: &mut App) {
     let log = home.clone();
     let beat = Arc::new(AtomicU64::new(since(start)));
-    let heard = Arc::downgrade(&beat);
+    let heard = beat.clone();
     window
         .spawn(cx, async move |cx| {
             loop {
@@ -55,7 +55,6 @@ pub(crate) fn watch(home: Home, waiting: Waiting, start: Instant, window: &Windo
         loop {
             let before = Instant::now();
             std::thread::sleep(BEAT);
-            let Some(heard) = heard.upgrade() else { return };
             // The whole computer slept or was starved, not only the window.
             if before.elapsed() > BEAT * 2 {
                 continue;

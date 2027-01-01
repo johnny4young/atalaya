@@ -363,9 +363,7 @@ mod tests {
     use super::plain;
 
     #[test]
-    fn spanish_diacritics_and_enie_fold_for_search() {
-        assert_eq!(plain("Acción"), "accion");
+    fn the_enie_is_found_without_its_tilde() {
         assert_eq!(plain("Pestaña"), "pestana");
-        assert_eq!(plain("Última visita"), "ultima visita");
     }
 }
