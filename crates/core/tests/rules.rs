@@ -299,39 +299,32 @@ fn fix_said(fixes: &[Option<&str>]) -> String {
 }
 
 #[test]
-fn a_package_is_fixed_only_by_the_highest_of_its_fixes() {
-    for (fixes, highest) in [
-        (["3.0.14", "3.0.7"], "3.0.14"),
-        (["10.0", "9.9"], "10.0"),
-        (["v1.10.0", "1.2.0"], "v1.10.0"),
-        (["2.13.4.1", "2.13.4"], "2.13.4.1"),
-        (["2.0.0", "2.0.0-rc.1"], "2.0.0"),
-        (["2.0.0-rc.10", "2.0.0-rc.2"], "2.0.0-rc.10"),
-        (["2.0.0rc1", "2.0.0b2"], "2.0.0rc1"),
-        (["2.0.0-rc.1", "1.9.9"], "2.0.0-rc.1"),
-        (
-            ["0.0.0-20220314234659-1baeb1ce4c0b", "0.0.0-20210220033148-5ea612d1eb83"],
-            "0.0.0-20220314234659-1baeb1ce4c0b",
-        ),
-        (["32.0.0-android", "31.0-android"], "32.0.0-android"),
-        (["latest", "latest"], "latest"),
+fn a_package_names_the_highest_fix_only_when_the_numbers_tell() {
+    let several = "several fixed versions";
+    for (a, b, said) in [
+        ("3.0.14", "3.0.7", "fixed in 3.0.14"),
+        ("10.0", "9.9", "fixed in 10.0"),
+        ("v1.10.0", "1.2.0", "fixed in v1.10.0"),
+        ("1.0", "1.0.0", "fixed in 1.0.0"),
+        ("latest", "latest", "fixed in latest"),
+        // Suffixes rank differently in each ecosystem, so none of these is ranked.
+        ("1.0.0-1", "1.0.0", several),
+        ("2.0.0-beta.1", "2.0.0-dev.5", several),
+        ("2.0.0rc1.dev2", "2.0.0rc1", several),
+        ("1!2.0", "3.0", several),
+        ("1.2.0+security-01", "v1.2.0", several),
+        ("99999999999999999999.0", "1.0", several),
     ] {
-        for [a, b] in [fixes, [fixes[1], fixes[0]]] {
-            assert_eq!(fix_said(&[Some(a), Some(b)]), format!("fixed in {highest}"), "{a} {b}");
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!(fix_said(&[Some(a), Some(b)]), said, "{a} {b}");
         }
     }
 }
 
 #[test]
-fn versions_that_cannot_be_ranked_name_none() {
-    for [a, b] in [["1.0.0.post1", "1.0.0"], ["5.3.0.RELEASE", "5.3"], ["latest", "1.0"]] {
-        assert_eq!(fix_said(&[Some(a), Some(b)]), "several fixed versions", "{a} {b}");
-    }
-}
-
-#[test]
-fn an_alert_without_a_fix_leaves_the_package_without_one() {
-    assert_eq!(fix_said(&[Some("3.0.14"), None]), "no fixed version");
-    assert_eq!(fix_said(&[None, Some("3.0.14")]), "no fixed version");
+fn an_alert_without_a_fix_makes_the_fix_partial() {
+    let partly = fix_said(&[None, Some("3.0.14"), Some("3.0.7")]);
+    assert_eq!(partly, "partly fixed in 3.0.14");
+    assert_eq!(fix_said(&[Some("1.0.0-1"), None, Some("1.0.0")]), "partly fixed");
     assert_eq!(fix_said(&[None, None]), "no fixed version");
 }

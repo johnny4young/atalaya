@@ -177,6 +177,7 @@ words! {
     security: "Security", "Seguridad";
     no_fix: "no fixed version", "sin versión corregida";
     several_fixes: "several fixed versions", "varias versiones corregidas";
+    partly_fixed: "partly fixed", "arreglo parcial";
     alerts_off: "Alerts are off", "Alertas apagadas";
     ready_to_merge: "Ready to merge", "Listo para merge";
     merged_unchecked: "Merged with unchecked boxes", "Mergeado con casillas sin marcar";
@@ -369,6 +370,13 @@ impl Lang {
         match self {
             Lang::En => format!("fixed in {version}"),
             Lang::Es => format!("se arregla en {version}"),
+        }
+    }
+
+    pub fn partly_fixed_in(self, version: &str) -> String {
+        match self {
+            Lang::En => format!("partly fixed in {version}"),
+            Lang::Es => format!("arreglo parcial en {version}"),
         }
     }
 

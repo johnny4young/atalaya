@@ -221,14 +221,16 @@ impl<'a> Builder<'a> {
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
-                // One alert without a fix leaves no version that covers the package.
-                let fixes = alerts.iter().map(|a| a.fixed_in.as_deref());
-                let fix = match fixes.collect::<Option<BTreeSet<_>>>() {
-                    Some(versions) => match highest(&versions) {
-                        Some(version) => lang.fixed_in(version),
-                        None => lang.several_fixes().into(),
-                    },
-                    None => lang.no_fix().into(),
+                // A version named beside an alert without a fix covers only part of the package.
+                let known: BTreeSet<_> =
+                    alerts.iter().filter_map(|a| a.fixed_in.as_deref()).collect();
+                let partly = alerts.iter().any(|a| a.fixed_in.is_none());
+                let fix = match highest(&known) {
+                    _ if known.is_empty() => lang.no_fix().into(),
+                    Some(version) if partly => lang.partly_fixed_in(version),
+                    None if partly => lang.partly_fixed().into(),
+                    Some(version) => lang.fixed_in(version),
+                    None => lang.several_fixes().into(),
                 };
                 let what = if alerts.len() == 1 {
                     alerts[0].title.clone()
@@ -515,50 +517,22 @@ fn inline_code(text: &str) -> String {
     format!("{fence}{pad}{text}{pad}{fence}")
 }
 
-/// The highest of the fixed versions, if their form tells which one it is.
+/// The highest of the versions, if there is only one or all are plain numbers.
 fn highest<'a>(versions: &BTreeSet<&'a str>) -> Option<&'a str> {
     if versions.len() == 1 {
         return versions.first().copied();
     }
-    let read = versions.iter().map(|&v| Some((parts(v)?, v))).collect::<Option<Vec<_>>>()?;
-    let top = read.iter().map(|((numbers, _), _)| numbers).max()?;
-    let tied: Vec<_> = read.iter().filter(|((numbers, _), _)| numbers == top).collect();
-    if let [(_, only)] = tied[..] {
-        return Some(only);
-    }
-    let staged = tied.iter().map(|((_, suffix), v)| Some((stage(suffix)?, *v)));
-    staged.collect::<Option<Vec<_>>>()?.into_iter().max().map(|(_, v)| v)
+    // Suffixes rank differently in each ecosystem, and an alert does not say its own.
+    let read = versions.iter().map(|&v| Some((numbers(v)?, v)));
+    read.collect::<Option<Vec<_>>>()?.into_iter().max().map(|(_, v)| v)
 }
 
-/// `v2.0.0-rc.1` is `[2]` and `rc.1`: zeros at the end and build metadata do not rank.
-fn parts(version: &str) -> Option<(Vec<u64>, &str)> {
-    let version = version.strip_prefix('v').unwrap_or(version);
-    let version = version.split_once('+').map_or(version, |(v, _)| v);
-    let end = version.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(version.len());
-    let core = version[..end].trim_end_matches('.');
-    let numbers = core.split('.').map(|n| n.parse().ok());
-    let mut numbers = numbers.collect::<Option<Vec<u64>>>()?;
+/// The numbers of `v1.2.0`, without the zeros at the end: `1.0` is `1.0.0`.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let mut numbers = parts.map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
     while numbers.last() == Some(&0) {
         numbers.pop();
     }
-    Some((numbers, version[core.len()..].trim_start_matches(['.', '-', '_'])))
-}
-
-/// Order among versions with the same numbers; `None` for suffixes like `post1` or `android`.
-fn stage(suffix: &str) -> Option<(u8, Vec<u64>)> {
-    let word: String = suffix.chars().take_while(char::is_ascii_alphabetic).collect();
-    let rank = match word.to_ascii_lowercase().as_str() {
-        "" if suffix.is_empty() => u8::MAX,
-        // Numbers alone, as in Go pseudo-versions.
-        "" => 0,
-        "dev" | "snapshot" => 1,
-        "a" | "alpha" => 2,
-        "b" | "beta" => 3,
-        "m" | "milestone" => 4,
-        "pre" | "preview" => 5,
-        "c" | "cr" | "rc" => 6,
-        _ => return None,
-    };
-    let numbers = suffix[word.len()..].split(['.', '-', '_']).filter(|n| !n.is_empty());
-    Some((rank, numbers.map_while(|n| n.parse().ok()).collect()))
+    Some(numbers)
 }
