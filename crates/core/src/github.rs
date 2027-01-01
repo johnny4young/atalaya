@@ -320,7 +320,8 @@ fn tag(text: &str, out: &mut String) -> Option<usize> {
         let src = low
             .match_indices("src=")
             .find(|&(i, _)| {
-                matches!(low.as_bytes()[i - 1], b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n')
+                let before = low.as_bytes()[i - 1];
+                before.is_ascii_whitespace() || matches!(before, b'"' | b'\'' | b'/')
             })
             .map(|(i, _)| i + 4)?;
         let quote = html[src..].chars().next().filter(|c| matches!(c, '"' | '\''))?;

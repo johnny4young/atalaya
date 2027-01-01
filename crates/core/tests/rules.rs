@@ -337,6 +337,20 @@ fn extreme_timestamps_clamp_without_panicking() {
         assert!(!clock.stamp(extreme).is_empty());
         assert!(!iso(extreme).is_empty());
     }
+    let ends = [jiff::Timestamp::MIN.as_second(), jiff::Timestamp::MAX.as_second()];
+    for now in [i64::MIN, ends[0], ends[1], i64::MAX] {
+        for hours in [-12, 0, 14] {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            let clock = Clock::new(now, now, zone, Lang::En);
+            for since in Since::ALL {
+                assert!(!clock.named(since).is_empty());
+                clock.period(since);
+            }
+            for t in [i64::MIN, i64::MAX] {
+                assert!(!clock.age(t).is_empty() && !clock.day(t).is_empty());
+            }
+        }
+    }
 }
 
 #[test]
@@ -451,4 +465,31 @@ fn security_alerts_group_by_package_with_worst_severity() {
     assert!(alerts[0].2.contains("crítica") && alerts[0].2.contains("3.0.2"), "{}", alerts[0].2);
     assert_eq!(alerts[1].0, "zlib");
     assert!(!alerts[1].1);
+}
+
+#[test]
+fn batches_of_two_authors_in_the_same_second_stay_apart() {
+    let items: Vec<_> = (0..10)
+        .map(|i| {
+            let at = NOW - 500 + (i % 5) * 60;
+            json!({"kind": "issue", "id": i.to_string(), "title": "t", "by": (i >= 5).then_some("bob"), "opened": at, "touched": at})
+        })
+        .collect();
+    let mut r = repo("a", json!(items));
+    r.derive(NOW);
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let folds = |flipped: &std::collections::HashSet<String>| -> Vec<(String, bool)> {
+        let view = View::Column(Column::Issues);
+        lines(&space, Some("a"), view, Since::Today, &clock(), flipped)
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Section { key, open, .. } if key.starts_with("batch/") => Some((key, open)),
+                _ => None,
+            })
+            .collect()
+    };
+    let folded = folds(&Default::default());
+    assert_eq!(folded.len(), 2, "{folded:?}");
+    let one = folds(&[folded[0].0.clone()].into());
+    assert_eq!([one[0].1, one[1].1], [true, false], "{one:?}");
 }

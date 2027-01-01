@@ -287,3 +287,14 @@ fn one_copy_at_a_time_until_its_process_ends() {
     drop(lock);
     assert!(home.lock().unwrap().is_some());
 }
+
+#[test]
+fn a_board_dated_out_of_range_is_not_adopted() {
+    let folder = Folder::new("dated");
+    // Milliseconds where seconds go.
+    let dated = Snapshot { now: 1_800_000_000_000, ..board(&["app"]) };
+    folder.put("bundle/board.json", &serde_json::to_string(&dated).unwrap());
+    let home = Home { folder: folder.0.join("home") };
+    assert!(home.adopt(&folder.0.join("bundle/board.json")).is_err());
+    assert!(!folder.has("home"));
+}

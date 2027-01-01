@@ -425,8 +425,8 @@ impl<'a> Builder<'a> {
         for at in items {
             let id = &self.item(at).id;
             let batch = space.repos[at.0].batches.iter().find(|b| b.ids.contains(id));
-            let key = batch.map(|b| (at.0, b.at));
-            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, b.at)) == key) {
+            let key = batch.map(|b| (at.0, &b.ids));
+            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, &b.ids)) == key) {
                 Some(group) => group.1.push(at),
                 None => groups.push((batch.map(|b| (at.0, b)), vec![at])),
             }
@@ -441,7 +441,8 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let name = &space.repos[repo].name;
-            let key = format!("batch/{name}/{}", batch.at);
+            // Two authors can start a batch in the same second.
+            let key = format!("batch/{name}/{}/{}", batch.at, batch.ids[0]);
             let open = self.flipped.contains(&key);
             let mut kinds: BTreeMap<(usize, &str), Vec<(usize, usize)>> = BTreeMap::new();
             for at in items.iter().copied() {

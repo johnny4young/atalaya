@@ -2,6 +2,8 @@ use crate::{Lang, Period, Since, Snapshot};
 use jiff::{Timestamp, ToSpan, Zoned, tz::TimeZone};
 
 const DAY: i64 = 86_400;
+/// Room for the calendar steps taken around a moment, so none leaves jiff's range.
+const MARGIN: i64 = 366 * DAY;
 
 /// "Now", what each option of the period switch covers and the language dates are said in.
 #[derive(Clone)]
@@ -15,6 +17,7 @@ pub struct Clock {
 
 impl Clock {
     pub fn new(now: i64, last_visit: i64, tz: TimeZone, lang: Lang) -> Self {
+        let now = clamped(now);
         let today = local(now, &tz).start_of_day().expect("midnight exists");
         Self { now, lang, last_visit, today, tz }
     }
@@ -101,7 +104,7 @@ impl Clock {
     }
 
     pub fn age(&self, t: i64) -> String {
-        self.span(self.now - t)
+        self.span(self.now.saturating_sub(t))
     }
 
     /// A length of time in its largest unit.
@@ -117,9 +120,12 @@ impl Clock {
     }
 }
 
+fn clamped(t: i64) -> i64 {
+    t.clamp(Timestamp::MIN.as_second() + MARGIN, Timestamp::MAX.as_second() - MARGIN)
+}
+
 fn timestamp(t: i64) -> Timestamp {
-    let clamped = t.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
-    Timestamp::from_second(clamped).expect("clamped timestamp in range")
+    Timestamp::from_second(clamped(t)).expect("clamped timestamp in range")
 }
 
 fn local(t: i64, tz: &TimeZone) -> Zoned {

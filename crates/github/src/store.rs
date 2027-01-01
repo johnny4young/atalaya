@@ -1,5 +1,5 @@
 use crate::{Fault, Saved, picture_file};
-use atalaya_core::{Detail, Item, Snapshot, Space};
+use atalaya_core::{Detail, Item, Snapshot, Space, epoch, iso};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -249,6 +249,10 @@ impl Home {
         }
         let from = board.parent().unwrap_or(Path::new(""));
         let board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        // Every mark starts at `now`: one that is no date would hide all later changes.
+        if epoch(&iso(board.now)) != Some(board.now) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let own = Own { last_visit: board.last_visit, ..Own::of(&board) };
         let saved = Saved::adopted(board);
         let store = self.store(&saved.me).ok_or(io::ErrorKind::InvalidData)?;

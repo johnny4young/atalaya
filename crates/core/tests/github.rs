@@ -45,6 +45,11 @@ fn pictures_open_in_place() {
     assert_eq!(found("<img data-src=\"bad.png\" src=\"u/5.png\">"), ["u/5.png"]);
     assert_eq!(found("<IMG SRC=\"u/6.png\">"), ["u/6.png"]);
     assert_eq!(found("<img alt=\"a\"src=\"u/7.png\">"), ["u/7.png"]);
+    for tag in
+        ["<img/src=\"u/8.png\">", "<img alt=\"a\"/src=\"u/8.png\">", "<img\x0csrc=\"u/8.png\">"]
+    {
+        assert_eq!(found(tag), ["u/8.png"], "{tag:?}");
+    }
 }
 
 #[test]
