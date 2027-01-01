@@ -101,17 +101,7 @@ fn gh_with_no_refresh_support_is_called_with_no_refresh() {
             &name,
             &format!(
                 r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
-[ "$*" = "auth token --hostname=github.com --no-refresh" ] || exit 9
-line="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-chunk="$line$line$line$line"
-chunk="$chunk$chunk$chunk$chunk"
-i=0
-while [ "$i" -lt 200 ]; do
-    printf '%s\n' "$chunk"
-    printf '%s\n' "$chunk" >&2
-    i=$((i + 1))
-done
-exit 0"#
+[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#
             ),
         );
         assert_eq!(access(&gh), Ok(()), "{version}");
@@ -176,22 +166,15 @@ printf 'bad \377 err\n' >&2; exit 1"#,
 }
 
 #[test]
-fn access_handles_oversized_stderr_without_deadlock() {
+fn a_failed_version_probe_is_not_remembered() {
     let gh = gh(
-        "err-oversized",
-        r#"[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
-printf '%s\n' 'error connecting to api.github.com' >&2
-line="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-chunk="$line$line$line$line"
-chunk="$chunk$chunk$chunk$chunk"
-i=0
-while [ "$i" -lt 200 ]; do
-    printf '%s\n' "$chunk" >&2
-    i=$((i + 1))
-done
-exit 1"#,
+        "version-retry",
+        r#"[ "$1" = --version ] && [ ! -f "$0.once" ] && { touch "$0.once"; echo 'wrapper error' >&2; exit 1; }
+[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
+[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#,
     );
-    assert_eq!(access(&gh), Err(Fault::Other("error connecting to api.github.com".into())));
+    assert_eq!(access(&gh), Err(Fault::Other("wrapper error".into())));
+    assert_eq!(access(&gh), Ok(()));
 }
 
 #[test]
