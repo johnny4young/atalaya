@@ -386,8 +386,10 @@ impl<'a> Teller<'a> {
 
 impl Help {
     pub fn draw(&self, p: Palette) -> Div {
-        let note = |note: &Note| {
+        let note = |(i, note): (usize, &Note)| {
             div()
+                .id(("help-note", i))
+                .aria_label(note.text.clone())
                 .flex()
                 .gap(px(8.))
                 .children(note.mark.map(|(mark, tone)| {
@@ -399,6 +401,7 @@ impl Help {
                         .when(note.quiet, |d| d.text_color(p.mid))
                         .child(note.text.clone()),
                 )
+                .test_support()
         };
         div()
             .flex()
@@ -414,7 +417,7 @@ impl Help {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
-            .children(self.notes.iter().map(note))
+            .children(self.notes.iter().enumerate().map(note))
     }
 }
 

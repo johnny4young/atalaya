@@ -18,13 +18,34 @@ const FIELDS: &str =
 
 /// Who the user is, and every repo of theirs and of their organizations, the latest worked on first.
 pub fn list(source: &dyn Source) -> Result<(String, Vec<Listed>), Fault> {
-    let viewer = source.graphql("{viewer{login organizations(first:100){nodes{login}}}}")?;
-    let me = text(&viewer, "/viewer/login").to_string();
-    if me.is_empty() {
-        return Err(incomplete());
+    let mut me = String::new();
+    let mut owners = vec![];
+    let mut after = String::new();
+    loop {
+        let viewer = source.graphql(&format!(
+            "{{viewer{{login organizations(first:100{after}){{pageInfo{{hasNextPage endCursor}} nodes{{login}}}}}}}}"
+        ))?;
+        if me.is_empty() {
+            me = text(&viewer, "/viewer/login").to_string();
+            if me.is_empty() {
+                return Err(incomplete());
+            }
+            owners.push(me.clone());
+        }
+        let orgs = part(part(&viewer, "viewer")?, "organizations")?;
+        owners.extend(
+            nodes(orgs, "/nodes")
+                .map(|o| text(o, "/login"))
+                .filter(|l| !l.is_empty())
+                .map(Into::into),
+        );
+        if orgs.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+            break;
+        }
+        let cursor =
+            serde_json::to_string(text(orgs, "/pageInfo/endCursor")).expect("string serializes");
+        after = format!(",after:{cursor}");
     }
-    let mut owners = vec![me.clone()];
-    owners.extend(nodes(&viewer, "/viewer/organizations/nodes").map(|o| text(o, "/login").into()));
     // One question per owner, all at once: together GitHub takes too long and gives up.
     let lists: Vec<_> = std::thread::scope(|threads| {
         let asked: Vec<_> =
@@ -77,4 +98,81 @@ pub fn active(all: &[Listed], me: &str, now: i64) -> Vec<Pick> {
     };
     let repos = all.iter().filter(lively).take(MOST).map(|r| r.name.clone()).collect();
     vec![Pick { owner: me.into(), repos }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct FakeOrgs;
+
+    impl Source for FakeOrgs {
+        fn graphql(&self, query: &str) -> Result<Value, Fault> {
+            let repo = |name: &str| {
+                json!({
+                    "name": name,
+                    "isPrivate": false,
+                    "isArchived": false,
+                    "isFork": false,
+                    "pushedAt": "2026-12-20T00:00:00Z",
+                    "createdAt": "2026-12-01T00:00:00Z",
+                })
+            };
+            if query.contains("organizations(first:100,after:\"org-p2\")") {
+                return Ok(json!({
+                    "viewer": {
+                        "login": "me",
+                        "organizations": {
+                            "pageInfo": {"hasNextPage": false},
+                            "nodes": [{"login": "org-two"}],
+                        }
+                    }
+                }));
+            }
+            if query.contains("organizations(first:100)") {
+                return Ok(json!({
+                    "viewer": {
+                        "login": "me",
+                        "organizations": {
+                            "pageInfo": {"hasNextPage": true, "endCursor": "org-p2"},
+                            "nodes": [{"login": "org-one"}],
+                        }
+                    }
+                }));
+            }
+            let (owner, name) = if query.contains("login:\"org-one\"") {
+                ("org-one", "one")
+            } else if query.contains("login:\"org-two\"") {
+                ("org-two", "two")
+            } else {
+                ("me", "home")
+            };
+            Ok(json!({
+                "repositoryOwner": {
+                    "login": owner,
+                    "repositories": {
+                        "pageInfo": {"hasNextPage": false},
+                        "nodes": [repo(name)],
+                    }
+                }
+            }))
+        }
+
+        fn rest(&self, _: &str) -> Result<String, Fault> {
+            unreachable!()
+        }
+
+        fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn list_paginates_organizations_past_first_page() {
+        let (me, all) = list(&FakeOrgs).unwrap();
+        assert_eq!(me, "me");
+        let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
+        assert_eq!(names, [("me", "home"), ("org-one", "one"), ("org-two", "two")]);
+    }
 }
