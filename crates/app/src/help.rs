@@ -395,6 +395,7 @@ impl Help {
         let note = |(i, note): (usize, &Note)| {
             div()
                 .id(("help-note", i))
+                .role(Role::Label)
                 .aria_label(note.text.clone())
                 .flex()
                 .gap(px(8.))

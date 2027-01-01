@@ -657,15 +657,18 @@ fn a_text_brings_comments_changes_and_the_failure() {
 #[test]
 fn the_list_has_every_owner_and_page() {
     let repo = |name: &str| json!({"name": name, "isPrivate": true, "isArchived": false, "isFork": false, "pushedAt": iso(NOW), "createdAt": iso(NOW)});
+    let orgs = |login: &str, more: bool| json!({"viewer": {"login": "me", "organizations": {"pageInfo": {"hasNextPage": more, "endCursor": "o2"}, "nodes": [{"login": login}]}}});
     let fake = Fake::default()
-        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": [{"login": "team"}]}}}))
+        .says("after:\"o2\"", orgs("club", false))
+        .says("{viewer{", orgs("team", true))
+        .says("\"club\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("kit")]}}}))
         .says("after:\"p2\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("old")]}}}))
         .says("\"me\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": true, "endCursor": "p2"}, "nodes": [repo("app")]}}}))
         .says("\"team\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("web")]}}}));
     let (me, all) = list(&fake).unwrap();
     assert_eq!(me, "me");
     let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
-    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web")]);
+    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web"), ("club", "kit")]);
     // Taken as empty, the first run would start with no repos and never say why.
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));

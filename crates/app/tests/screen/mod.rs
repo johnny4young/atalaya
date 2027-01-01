@@ -278,18 +278,13 @@ impl Screen {
         })
     }
 
-    /// A tooltip with the given title whose body exposes `note` to accessibility.
+    /// Whether the card named `title` holds `note` as text a screen reader can read.
     pub fn explains_with(&mut self, title: &str, note: &str) -> bool {
         self.with(|window, _| {
             window.find_all_by_role(Role::Tooltip).iter().any(|tip| {
                 tip.label() == Some(title)
-                    && window.try_find_by_label(note).is_some_and(|child| {
-                        let outer = tip.bounds();
-                        let inner = child.bounds();
-                        inner.origin.x >= outer.origin.x
-                            && inner.origin.y >= outer.origin.y
-                            && inner.right() <= outer.right()
-                            && inner.bottom() <= outer.bottom()
+                    && window.try_find_by_label(note).is_some_and(|said| {
+                        said.role() == Some(Role::Label) && said.path().starts_with(tip.path())
                     })
             })
         })
