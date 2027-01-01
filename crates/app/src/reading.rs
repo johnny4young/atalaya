@@ -2,19 +2,18 @@ use crate::{
     dashboard::{Dashboard, Selected},
     icons::Icon,
     keys,
-    library::{DECODING, Library, Picture, Pictures, decode},
+    library::{DECODING, Picture, Pictures, decode},
     online::{Access, now},
     palette::{Palette, Tone},
     theme::{Lift, control, ease, icon, motion, radius, text},
     ui::{self, On, Pressable},
 };
-use async_lock::Semaphore;
 use atalaya_core::{
     Ci, Column, Detail, File, Item, Kind, Lang, Line, View, github, happened, issue_in, lifespan,
     list_markdown,
 };
 use atalaya_github::{Fault, Source, Store, fetch, picture_file, picture_source};
-use futures::StreamExt;
+use futures::{StreamExt, channel::mpsc::UnboundedSender};
 use gpui_kit::{
     base::TestSupportExt as _,
     component::{
@@ -28,10 +27,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -47,131 +43,6 @@ enum Piece {
     Fold { title: SharedString, open: bool, inner: Vec<Piece> },
 }
 
-struct CancelOnDrop {
-    cancel: Arc<AtomicBool>,
-    _task: Task<()>,
-}
-
-impl CancelOnDrop {
-    fn new(cancel: Arc<AtomicBool>, task: Task<()>) -> Self {
-        Self { cancel, _task: task }
-    }
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        // Flip synchronously because dropping a GPUI Task can defer dropping its future.
-        self.cancel.store(true, Ordering::Release);
-    }
-}
-
-struct RenewTarget<'a> {
-    owner: &'a str,
-    name: &'a str,
-    item: &'a Item,
-}
-
-fn retain_decodes(
-    decodes: &mut HashMap<String, CancelOnDrop>,
-    shots: &[String],
-    old_images: &HashMap<String, String>,
-    new_images: &HashMap<String, String>,
-) {
-    decodes.retain(|url, _| {
-        shots.iter().any(|shot| shot == url)
-            && new_images
-                .get(url)
-                .is_some_and(|file| !file.is_empty() && old_images.get(url) == Some(file))
-    });
-}
-
-async fn decode_if_live(
-    gate: &Semaphore,
-    library: Library,
-    file: String,
-    cancel: Arc<AtomicBool>,
-) -> Option<Picture> {
-    if cancel.load(Ordering::Acquire) {
-        return None;
-    }
-    let _turn = gate.acquire().await;
-    if cancel.load(Ordering::Acquire) {
-        return None;
-    }
-    Some(decode(&library, &file, false).unwrap_or(Picture::Missing))
-}
-
-fn renew_detail(
-    source: &dyn Source,
-    store: &Store,
-    target: &RenewTarget<'_>,
-    had: &HashMap<String, String>,
-    send: &futures::channel::mpsc::UnboundedSender<News>,
-    cancel: &AtomicBool,
-) -> Result<(), Fault> {
-    let cancelled = || cancel.load(Ordering::Acquire) || send.is_closed();
-    if cancelled() {
-        return Ok(());
-    }
-    let (detail, places) = fetch(source, target.owner, target.name, target.item, now())?;
-    if cancelled() {
-        return Ok(());
-    }
-    let mut parsed = parse(detail, &format!("{}/{}", target.owner, target.name), target.item.kind);
-    let mut missing = vec![];
-    for url in &parsed.shots {
-        let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
-        if !stored.is_empty() && store.has_picture(&stored) {
-            parsed.detail.images.insert(url.clone(), stored);
-        } else {
-            missing.push(url.clone());
-        }
-    }
-    let detail = Mutex::new(parsed.detail.clone());
-    if cancelled() || send.unbounded_send(News::Text(Box::new(parsed))).is_err() {
-        return Ok(());
-    }
-    if !missing.is_empty() {
-        let workers = missing.len().min(PICTURES_AT_ONCE);
-        let missing = Mutex::new(missing.into_iter());
-        std::thread::scope(|threads| {
-            for _ in 0..workers {
-                threads.spawn(|| {
-                    loop {
-                        if cancelled() {
-                            break;
-                        }
-                        let Some(url) = missing.lock().unwrap().next() else { break };
-                        let read = picture_source(&url, &places).map(|at| source.picture(at));
-                        if cancelled() {
-                            break;
-                        }
-                        let file = match read {
-                            Some(Ok(bytes)) => {
-                                store.save_picture(target.owner, target.name, &url, &bytes).ok()
-                            }
-                            Some(Err(Fault::Offline)) => {
-                                // Read again the next time it is opened.
-                                detail.lock().unwrap().as_of = 0;
-                                None
-                            }
-                            _ => None,
-                        };
-                        let file = file.unwrap_or_default();
-                        detail.lock().unwrap().images.insert(url.clone(), file.clone());
-                        send.unbounded_send(News::Picture(url, file)).ok();
-                    }
-                });
-            }
-        });
-    }
-    if cancelled() {
-        return Ok(());
-    }
-    store.save_detail(target.owner, target.name, target.item, &detail.into_inner().unwrap())?;
-    Ok(())
-}
-
 pub(crate) struct Page {
     pub detail: Detail,
     body: Vec<Piece>,
@@ -180,7 +51,8 @@ pub(crate) struct Page {
     pub shots: Vec<String>,
     patches: Vec<Rc<Vec<SharedString>>>,
     pub pictures: Pictures,
-    decodes: HashMap<String, CancelOnDrop>,
+    /// Dropping them cancels the pictures that are not decoded yet.
+    decodes: Vec<Task<()>>,
 }
 
 pub(crate) struct Reading {
@@ -201,7 +73,7 @@ pub(crate) struct Reading {
     looked: bool,
     /// How the item was the last time its text was asked to GitHub.
     asked: Option<(i64, Option<Ci>)>,
-    renewing: Option<CancelOnDrop>,
+    renewing: Option<Task<()>>,
     _load: Task<()>,
 }
 
@@ -249,6 +121,60 @@ fn only(why: &str) -> Parsed {
         comments: vec![],
         shots: vec![],
     }
+}
+
+/// Asks GitHub for a text, sends it and then its pictures, and keeps them all. Stops once nobody
+/// listens.
+fn bring(
+    source: &dyn Source,
+    store: &Store,
+    (owner, name): (&str, &str),
+    item: &Item,
+    had: &HashMap<String, String>,
+    send: &UnboundedSender<News>,
+) -> Result<(), Fault> {
+    let (detail, places) = fetch(source, owner, name, item, now())?;
+    let mut parsed = parse(detail, &format!("{owner}/{name}"), item.kind);
+    let mut missing = vec![];
+    for url in &parsed.shots {
+        let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
+        if !stored.is_empty() && store.has_picture(&stored) {
+            parsed.detail.images.insert(url.clone(), stored);
+        } else {
+            missing.push(url.clone());
+        }
+    }
+    let detail = Mutex::new(parsed.detail.clone());
+    send.unbounded_send(News::Text(Box::new(parsed))).ok();
+    let missing = Mutex::new(missing.into_iter());
+    std::thread::scope(|threads| {
+        for _ in 0..PICTURES_AT_ONCE {
+            threads.spawn(|| {
+                while !send.is_closed() {
+                    let Some(url) = missing.lock().unwrap().next() else { break };
+                    let read = picture_source(&url, &places).map(|at| source.picture(at));
+                    let file = match read {
+                        Some(Ok(bytes)) => store.save_picture(owner, name, &url, &bytes).ok(),
+                        Some(Err(Fault::Offline)) => {
+                            // Read again the next time it is opened.
+                            detail.lock().unwrap().as_of = 0;
+                            None
+                        }
+                        _ => None,
+                    };
+                    let file = file.unwrap_or_default();
+                    detail.lock().unwrap().images.insert(url.clone(), file.clone());
+                    send.unbounded_send(News::Picture(url, file)).ok();
+                }
+            });
+        }
+    });
+    // Without all its pictures it would pass for whole, and a newer one may be there already.
+    if send.is_closed() {
+        return Ok(());
+    }
+    store.save_detail(owner, name, item, &detail.into_inner().unwrap())?;
+    Ok(())
 }
 
 impl Dashboard {
@@ -317,19 +243,11 @@ impl Dashboard {
         let Some(reading) = &mut self.reading else { return };
         let Parsed { detail, body, comments, shots } = parsed;
         // A newer text keeps the pictures that are already on screen.
-        let (pictures, old_images, mut decodes) = reading
-            .page
-            .take()
-            .map(|page| (page.pictures, page.detail.images, page.decodes))
-            .unwrap_or_default();
-        retain_decodes(&mut decodes, &shots, &old_images, &detail.images);
+        let pictures = reading.page.take().map(|page| page.pictures).unwrap_or_default();
         let mut stored = vec![];
         for url in &shots {
             match detail.images.get(url) {
-                Some(file)
-                    if !matches!(pictures.get(url), Picture::Ready { .. })
-                        && !decodes.contains_key(url) =>
-                {
+                Some(file) if !matches!(pictures.get(url), Picture::Ready { .. }) => {
                     stored.push((url.clone(), file.clone()))
                 }
                 None if self.online.is_some() => pictures.set(url, Picture::Loading),
@@ -344,7 +262,7 @@ impl Dashboard {
             comments: comments.into_iter().map(pieces).collect(),
             shots,
             pictures,
-            decodes,
+            decodes: vec![],
         });
         for (url, file) in stored {
             self.load_picture(url, file, cx);
@@ -354,34 +272,21 @@ impl Dashboard {
 
     fn load_picture(&mut self, url: String, file: String, cx: &mut Context<Self>) {
         let Some(page) = self.reading.as_mut().and_then(|r| r.page.as_mut()) else { return };
-        let library = self.library.clone();
+        let (library, pictures) = (self.library.clone(), page.pictures.clone());
         page.detail.images.insert(url.clone(), file.clone());
         if file.is_empty() {
-            page.decodes.remove(&url);
-            page.pictures.set(&url, Picture::Missing);
+            pictures.set(&url, Picture::Missing);
             return cx.notify();
         }
-        page.pictures.set(&url, Picture::Loading);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
-        let target = url.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let ready = cx.background_spawn(decode_if_live(&DECODING, library, file, stop.clone()));
-            let Some(picture) = ready.await else { return };
-            this.update(cx, |this, cx| {
-                if stop.load(Ordering::Acquire) {
-                    return;
-                }
-                let Some(page) = this.reading.as_mut().and_then(|r| r.page.as_mut()) else {
-                    return;
-                };
-                page.pictures.set(&target, picture);
-                page.decodes.remove(&target);
-                cx.notify();
-            })
-            .ok();
-        });
-        page.decodes.insert(url, CancelOnDrop::new(cancel, task));
+        pictures.set(&url, Picture::Loading);
+        page.decodes.push(cx.spawn(async move |this, cx| {
+            let ready = cx.background_spawn(async move {
+                let _turn = DECODING.acquire().await;
+                decode(&library, &file, false)
+            });
+            pictures.set(&url, ready.await.unwrap_or(Picture::Missing));
+            this.update(cx, |_, cx| cx.notify()).ok();
+        }));
     }
 
     /// Asks GitHub for the open text when what is stored may be old.
@@ -408,13 +313,10 @@ impl Dashboard {
             (space.owner_of(reading.at.0).to_string(), repo.plain_name().to_string(), item.clone());
         let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
         let (send, mut news) = futures::channel::mpsc::unbounded();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let stop = cancel.clone();
         let done = cx.background_spawn(async move {
-            let target = RenewTarget { owner: &owner, name: &name, item: &item };
-            renew_detail(&*source, &store, &target, &had, &send, &stop)
+            bring(&*source, &store, (&owner, &name), &item, &had, &send)
         });
-        let task = cx.spawn(async move |this, cx| {
+        reading.renewing = Some(cx.spawn(async move |this, cx| {
             while let Some(news) = news.next().await {
                 this.update(cx, |this, cx| match news {
                     News::Text(parsed) => this.show(*parsed, cx),
@@ -444,14 +346,12 @@ impl Dashboard {
                 }
             })
             .ok();
-        });
-        reading.renewing = Some(CancelOnDrop::new(cancel, task));
+        }));
     }
 
     pub(crate) fn close_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_picture(window, cx);
         if let Some(page) = self.reading.take().and_then(|r| r.page) {
-            drop(page.decodes);
             page.pictures.release(window, cx);
         }
         self.focus_board(window, cx);
@@ -1286,425 +1186,110 @@ fn alerts(p: Palette, lang: Lang) -> MarkdownExtensions {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CancelOnDrop, Detail, Fault, Item, Kind, Library, PICTURES_AT_ONCE, Page, Pictures,
-        Reading, RenewTarget, ScrollHandle, Semaphore, Source, Store, Task, decode_if_live,
-        renew_detail, retain_decodes,
-    };
-    use atalaya_github::Home;
-    use futures::FutureExt;
+    use super::{DECODING, News, PICTURES_AT_ONCE, Picture, bring, parse};
+    use crate::{Dashboard, Library};
+    use atalaya_core::{Detail, Kind, Lang, Snapshot};
+    use atalaya_github::{Fault, Home, Source};
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
-        collections::{HashMap, HashSet},
-        path::PathBuf,
+        collections::HashMap,
         sync::{
-            Arc, Condvar, Mutex,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
         },
-        task::{Context as TaskContext, Poll, Waker},
     };
 
-    struct TempDir(PathBuf);
+    const PICTURES: usize = 3 * PICTURES_AT_ONCE;
 
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("atalaya-reading-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
+    fn board() -> Snapshot {
+        serde_json::from_str(include_str!("../../../fixtures/board.json")).unwrap()
+    }
+
+    /// A text full of pictures. The reader is closed while the first ones come.
+    struct Closing {
+        reader: Mutex<Option<UnboundedReceiver<News>>>,
+        asked: AtomicUsize,
+    }
+
+    impl Source for Closing {
+        fn graphql(&self, _: &str) -> Result<Value, Fault> {
+            let all = |say: fn(usize) -> String| (0..PICTURES).map(say).collect::<String>();
+            let body = all(|n| format!("![foto](https://example.com/{n}.png)\n\n"));
+            let html = all(|n| {
+                format!(
+                    "<img src=\"https://camo.githubusercontent.com/{n}\" data-canonical-src=\"https://example.com/{n}.png\">"
+                )
+            });
+            let none = json!({"pageInfo": {"hasNextPage": false}, "nodes": []});
+            Ok(json!({"repository": {"it": {"author": {"login": "ana"}, "body": body,
+                "bodyHTML": html, "updatedAt": "2026-01-01T00:00:00Z", "additions": 0,
+                "deletions": 0, "comments": none, "reviews": none, "reviewThreads": none}}}))
         }
 
-        fn store(&self) -> Store {
-            let store = Home { folder: self.0.clone() }.store("ana").unwrap();
-            std::fs::create_dir_all(store.board_file().parent().unwrap()).unwrap();
-            store
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn sample_item() -> Item {
-        Item {
-            kind: Kind::Pr,
-            id: "7".into(),
-            title: "Test PR".into(),
-            by: None,
-            opened: 1,
-            touched: 2,
-            updated: 2,
-            closed: None,
-            merged: false,
-            ci: None,
-            conflict: false,
-            labels: vec![],
-            size: 0,
-            files: vec![],
-            images: 0,
-            unchecked: 0,
-        }
-    }
-
-    fn tiny_png() -> Vec<u8> {
-        let mut bytes = std::io::Cursor::new(vec![]);
-        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([90, 140, 200]));
-        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        bytes.into_inner()
-    }
-
-    fn attachment_url(i: usize) -> String {
-        format!("https://github.com/user-attachments/assets/0b1c2d3e-0000-4000-8000-{i:012}")
-    }
-
-    fn pr_response(count: usize) -> Value {
-        let mut body = String::from("Body");
-        let mut html = String::new();
-        for i in 0..count {
-            let url = attachment_url(i);
-            let id = &url[url.len() - 36..];
-            body.push_str(&format!("\n\n![img-{i}]({url})"));
-            html.push_str(&format!(
-                "<img src=\"https://private-user-images.githubusercontent.com/1/2-{id}.png?jwt=a\">"
-            ));
-        }
-        let page = json!({"pageInfo": {"hasNextPage": false}, "nodes": []});
-        json!({
-            "repository": {
-                "it": {
-                    "author": {"login": "ana"},
-                    "body": body,
-                    "bodyHTML": html,
-                    "updatedAt": "2026-01-01T00:00:00Z",
-                    "additions": 1,
-                    "deletions": 0,
-                    "comments": page,
-                    "reviews": page,
-                    "reviewThreads": page,
-                }
-            }
-        })
-    }
-
-    fn images_count(store: &Store) -> usize {
-        let dir = store.board_file().parent().unwrap().join("images");
-        std::fs::read_dir(dir).map(|entries| entries.filter_map(Result::ok).count()).unwrap_or(0)
-    }
-
-    #[derive(Default)]
-    struct Gate {
-        state: Mutex<(usize, bool)>,
-        ready: Condvar,
-    }
-
-    impl Gate {
-        fn arrive(&self, trigger_at: usize, on_trigger: impl FnOnce()) {
-            let mut state = self.state.lock().unwrap();
-            state.0 += 1;
-            if state.0 == trigger_at {
-                on_trigger();
-                state.1 = true;
-                self.ready.notify_all();
-            }
-            while !state.1 {
-                state = self.ready.wait(state).unwrap();
-            }
-        }
-    }
-
-    struct FakeSource {
-        urls: usize,
-        graphql_calls: AtomicUsize,
-        picture_calls: AtomicUsize,
-        cancel: Arc<AtomicBool>,
-        block_pictures_at: Option<usize>,
-        picture_gate: Gate,
-        on_graphql: Option<Box<dyn Fn() + Send + Sync>>,
-    }
-
-    impl FakeSource {
-        fn new(urls: usize, cancel: Arc<AtomicBool>) -> Self {
-            Self {
-                urls,
-                graphql_calls: AtomicUsize::new(0),
-                picture_calls: AtomicUsize::new(0),
-                cancel,
-                block_pictures_at: None,
-                picture_gate: Gate::default(),
-                on_graphql: None,
-            }
-        }
-    }
-
-    impl Source for FakeSource {
-        fn graphql(&self, _query: &str) -> Result<Value, Fault> {
-            self.graphql_calls.fetch_add(1, Ordering::SeqCst);
-            if let Some(hook) = &self.on_graphql {
-                hook();
-            }
-            Ok(pr_response(self.urls))
-        }
-
-        fn rest(&self, _path: &str) -> Result<String, Fault> {
+        fn rest(&self, _: &str) -> Result<String, Fault> {
             Ok("[]".into())
         }
 
-        fn picture(&self, _url: &str) -> Result<Vec<u8>, Fault> {
-            self.picture_calls.fetch_add(1, Ordering::SeqCst);
-            if let Some(at) = self.block_pictures_at {
-                self.picture_gate.arrive(at, || self.cancel.store(true, Ordering::Release));
-            }
-            Ok(tiny_png())
-        }
-    }
-
-    fn empty_page() -> Page {
-        Page {
-            detail: Detail::default(),
-            body: vec![],
-            comments: vec![],
-            shots: vec![],
-            patches: vec![],
-            pictures: Pictures::default(),
-            decodes: HashMap::new(),
-        }
-    }
-
-    fn empty_reading(renewing: CancelOnDrop, page: Page) -> Reading {
-        Reading {
-            at: (0, 0),
-            page: Some(page),
-            place: None,
-            trail: vec![],
-            scroll: ScrollHandle::new(),
-            flipped: HashSet::new(),
-            from: (0., 0.),
-            looked: true,
-            asked: None,
-            renewing: Some(renewing),
-            _load: Task::ready(()),
+        fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+            self.reader.lock().unwrap().take();
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![0])
         }
     }
 
     #[test]
-    fn cancelling_renew_stops_remaining_downloads_and_skips_saves() {
-        let dir = TempDir::new("cancel-downloads");
-        let store = dir.store();
-        let item = sample_item();
-        let seed = Detail { as_of: 123, body: "fresh".into(), ..Detail::default() };
-        store.save_detail("ana", "faro", &item, &seed).unwrap();
-
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut source = FakeSource::new(8, cancel.clone());
-        source.block_pictures_at = Some(PICTURES_AT_ONCE);
-        let (send, _news) = futures::channel::mpsc::unbounded();
-        let target = RenewTarget { owner: "ana", name: "faro", item: &item };
-
-        let result = renew_detail(&source, &store, &target, &HashMap::new(), &send, &cancel);
-        assert!(result.is_ok());
-        assert_eq!(source.picture_calls.load(Ordering::SeqCst), PICTURES_AT_ONCE);
-        assert_eq!(images_count(&store), 0);
-
-        let stored =
-            Library::beside(&store.board_file()).read("ana", "faro", &item).unwrap().unwrap();
-        assert_eq!(stored.as_of, 123);
-        assert_eq!(stored.body, "fresh");
+    fn a_closed_reader_asks_for_no_more_pictures() {
+        let folder = std::env::temp_dir().join(format!("atalaya-closing-{}", std::process::id()));
+        let store = Home { folder: folder.clone() }.store("ana").unwrap();
+        let board = board();
+        let mut items = board.spaces[0].repos.iter().flat_map(|r| &r.items);
+        let item = items.find(|i| i.kind == Kind::Pr).unwrap();
+        let (send, reader) = unbounded();
+        let source = Closing { reader: Mutex::new(Some(reader)), asked: AtomicUsize::new(0) };
+        bring(&source, &store, ("ana", "faro"), item, &HashMap::new(), &send).unwrap();
+        let asked = source.asked.into_inner();
+        let kept = folder.join("accounts/ana/details").exists();
+        std::fs::remove_dir_all(folder).ok();
+        assert!((1..=PICTURES_AT_ONCE).contains(&asked), "asked for {asked} of {PICTURES}");
+        assert!(!kept, "a text without all its pictures is not taken for whole");
     }
 
-    #[test]
-    fn cancelling_renew_before_and_during_fetch_skips_pictures_and_save() {
-        // Sub-case A: cancelled before fetch begins.
-        {
-            let dir = TempDir::new("cancel-prefetch");
-            let store = dir.store();
-            let item = sample_item();
-            let cancel = Arc::new(AtomicBool::new(true));
-            let source = FakeSource::new(2, cancel.clone());
-            let (send, _news) = futures::channel::mpsc::unbounded();
-            let target = RenewTarget { owner: "ana", name: "faro", item: &item };
-
-            let result = renew_detail(&source, &store, &target, &HashMap::new(), &send, &cancel);
-            assert!(result.is_ok());
-            assert_eq!(source.graphql_calls.load(Ordering::SeqCst), 0);
-            assert_eq!(source.picture_calls.load(Ordering::SeqCst), 0);
-            assert!(
-                Library::beside(&store.board_file()).read("ana", "faro", &item).unwrap().is_none()
-            );
-        }
-
-        // Sub-case B: cancelled while graphql() is in flight.
-        {
-            let dir = TempDir::new("cancel-midfetch");
-            let store = dir.store();
-            let item = sample_item();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
-            let hook_gate = gate.clone();
-            let mut source = FakeSource::new(2, cancel.clone());
-            source.on_graphql = Some(Box::new(move || {
-                let mut state = hook_gate.0.lock().unwrap();
-                state.0 = true;
-                hook_gate.1.notify_all();
-                while !state.1 {
-                    state = hook_gate.1.wait(state).unwrap();
-                }
-            }));
-            let (send, mut news) = futures::channel::mpsc::unbounded();
-            let target = RenewTarget { owner: "ana", name: "faro", item: &item };
-
-            let result = std::thread::scope(|s| {
-                let handle = s.spawn(|| {
-                    renew_detail(&source, &store, &target, &HashMap::new(), &send, &cancel)
-                });
-                {
-                    let mut state = gate.0.lock().unwrap();
-                    while !state.0 {
-                        state = gate.1.wait(state).unwrap();
-                    }
-                    cancel.store(true, Ordering::Release);
-                    state.1 = true;
-                    gate.1.notify_all();
-                }
-                handle.join().unwrap()
-            });
-
-            assert!(result.is_ok());
-            assert_eq!(source.picture_calls.load(Ordering::SeqCst), 0);
-            assert!(news.try_recv().is_err());
-            assert!(
-                Library::beside(&store.board_file()).read("ana", "faro", &item).unwrap().is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn cancelled_decode_does_not_acquire_permit_or_run_decode() {
-        let dir = TempDir::new("cancel-decode");
-        let store = dir.store();
-        let images_dir = store.board_file().parent().unwrap().join("images");
-        std::fs::create_dir_all(&images_dir).unwrap();
-        std::fs::write(images_dir.join("tiny.png"), tiny_png()).unwrap();
-        let library = Library::beside(&store.board_file());
-        let gate = Semaphore::new(1);
-
-        // (a) Pre-cancelled future completes immediately without waiting on the held semaphore.
-        {
-            let held = gate.try_acquire().unwrap();
-            let cancel = Arc::new(AtomicBool::new(true));
-            let result =
-                decode_if_live(&gate, library.clone(), "tiny.png".into(), cancel).now_or_never();
-            assert!(matches!(result, Some(None)));
-            drop(held);
-        }
-
-        // (b) Dropping a pending decode releases the wait cleanly without taking the permit.
-        {
-            let held = gate.try_acquire().unwrap();
-            {
-                let cancel = Arc::new(AtomicBool::new(false));
-                let mut fut = std::pin::pin!(decode_if_live(
-                    &gate,
-                    library.clone(),
-                    "tiny.png".into(),
-                    cancel,
-                ));
-                let mut cx = TaskContext::from_waker(Waker::noop());
-                assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
-            }
-            drop(held);
-            assert!(gate.try_acquire().is_some());
-        }
-
-        // (c) Cancelling while parked returns None after wakeup without decoding or leaking permits.
-        {
-            let held = gate.try_acquire().unwrap();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let mut fut =
-                std::pin::pin!(decode_if_live(&gate, library, "tiny.png".into(), cancel.clone()));
-            let mut cx = TaskContext::from_waker(Waker::noop());
-            assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
-            cancel.store(true, Ordering::Release);
-            drop(held);
-            let result = futures::executor::block_on(fut);
-            assert!(result.is_none());
-            assert!(gate.try_acquire().is_some());
-        }
-    }
-
-    #[test]
-    fn reading_and_page_ownership_cancels_on_drop_replace_and_retain() {
-        let old_renew = Arc::new(AtomicBool::new(false));
-        let new_renew = Arc::new(AtomicBool::new(false));
-        let old_same = Arc::new(AtomicBool::new(false));
-        let keep_flag = Arc::new(AtomicBool::new(false));
-        let removed_flag = Arc::new(AtomicBool::new(false));
-        let changed_flag = Arc::new(AtomicBool::new(false));
-        let empty_flag = Arc::new(AtomicBool::new(false));
-
-        let mut reading =
-            empty_reading(CancelOnDrop::new(old_renew.clone(), Task::ready(())), empty_page());
-        reading.renewing = Some(CancelOnDrop::new(new_renew.clone(), Task::ready(())));
-        assert!(old_renew.load(Ordering::Acquire));
-        assert!(!new_renew.load(Ordering::Acquire));
-
-        let page = reading.page.as_mut().unwrap();
-        page.decodes.insert("keep".into(), CancelOnDrop::new(old_same.clone(), Task::ready(())));
-        page.decodes.insert("keep".into(), CancelOnDrop::new(keep_flag.clone(), Task::ready(())));
-        assert!(old_same.load(Ordering::Acquire));
-        assert!(!keep_flag.load(Ordering::Acquire));
-
-        page.decodes
-            .insert("removed".into(), CancelOnDrop::new(removed_flag.clone(), Task::ready(())));
-        page.decodes
-            .insert("changed".into(), CancelOnDrop::new(changed_flag.clone(), Task::ready(())));
-        page.decodes.insert("empty".into(), CancelOnDrop::new(empty_flag.clone(), Task::ready(())));
-
-        let shots = vec!["keep".into(), "changed".into(), "empty".into()];
-        let old_images = HashMap::from([
-            ("keep".into(), "f1".into()),
-            ("removed".into(), "f2".into()),
-            ("changed".into(), "f3".into()),
-            ("empty".into(), "f4".into()),
-        ]);
-        let new_images = HashMap::from([
-            ("keep".into(), "f1".into()),
-            ("changed".into(), "f3-new".into()),
-            ("empty".into(), String::new()),
-        ]);
-
-        retain_decodes(&mut page.decodes, &shots, &old_images, &new_images);
-        assert!(!keep_flag.load(Ordering::Acquire));
-        assert!(removed_flag.load(Ordering::Acquire));
-        assert!(changed_flag.load(Ordering::Acquire));
-        assert!(empty_flag.load(Ordering::Acquire));
-
-        drop(reading);
-        assert!(new_renew.load(Ordering::Acquire));
-        assert!(keep_flag.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn renew_detail_completes_when_open() {
-        let dir = TempDir::new("complete-open");
-        let store = dir.store();
-        let item = sample_item();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let source = FakeSource::new(2, cancel.clone());
-        let (send, _news) = futures::channel::mpsc::unbounded();
-        let target = RenewTarget { owner: "ana", name: "faro", item: &item };
-
-        let result = renew_detail(&source, &store, &target, &HashMap::new(), &send, &cancel);
-        assert!(result.is_ok());
-        assert_eq!(source.picture_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(images_count(&store), 2);
-
-        let stored =
-            Library::beside(&store.board_file()).read("ana", "faro", &item).unwrap().unwrap();
-        assert!(stored.as_of > 0);
-        assert_eq!(stored.images.len(), 2);
-        assert!(stored.images.values().all(|f| !f.is_empty()));
+    #[gpui_kit::test]
+    fn a_closed_reader_decodes_no_picture(cx: &mut TestAppContext) {
+        const SHOT: &str = "https://example.com/foto.png";
+        let folder = std::env::temp_dir().join(format!("atalaya-turns-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("images")).unwrap();
+        image::GrayImage::new(1, 1).save(folder.join("images/foto.png")).unwrap();
+        let library = Library::beside(&folder.join("board.json"));
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Dashboard::new(board(), library, Lang::Es, false, window, cx)
+        });
+        // Every picture waits for its turn until these end.
+        let turns: Vec<_> = std::iter::from_fn(|| DECODING.try_acquire()).collect();
+        let open = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.open_item((0, 0), window, cx));
+            cx.run_until_parked();
+            let detail = Detail {
+                body: format!("![foto]({SHOT})"),
+                images: [(SHOT.into(), "foto.png".into())].into(),
+                ..Detail::default()
+            };
+            view.update(cx, |this, cx| this.show(parse(detail, "ana/faro", Kind::Pr), cx));
+            cx.run_until_parked();
+            view.read_with(cx, |this, _| {
+                this.reading.as_ref().unwrap().page.as_ref().unwrap().pictures.clone()
+            })
+        };
+        let left = open(cx);
+        assert!(matches!(left.get(SHOT), Picture::Loading));
+        let shown = open(cx);
+        drop(turns);
+        cx.run_until_parked();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert!(matches!(shown.get(SHOT), Picture::Ready { .. }));
+        assert!(!matches!(left.get(SHOT), Picture::Ready { .. }), "nobody frees it any more");
     }
 }
