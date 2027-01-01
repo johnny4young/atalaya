@@ -1,6 +1,7 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
-    Alert, Ci, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown, unchecked_in,
+    Alert, Ci, Item, Kind, Repo, Review, Severity, Snapshot, Space, github, iso, oldest_shown,
+    unchecked_in,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +31,8 @@ pub(crate) const FILES: usize = 100;
 pub(crate) const MOST_FILES: usize = 500;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
+/// Open PRs in one question. With the checks and reviews of many more, GitHub also gives up.
+const MOST_OPEN: usize = 150;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
 /// the last one.
 const MOST_ALONE: usize = 5;
@@ -171,7 +174,7 @@ const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
-const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
@@ -215,7 +218,7 @@ pub fn refresh(
                 quote(&owner),
                 quote(&repo),
             );
-            (format!("{owner}/{repo}"), query)
+            (format!("{owner}/{repo}"), query, open.min(*CHECKED.end()))
         })
         .collect();
     let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
@@ -324,8 +327,8 @@ fn both(a: Result<(), Fault>, b: Result<(), Fault>) -> Result<(), Fault> {
     }
 }
 
-/// A repo and what is asked about it.
-type Ask = (String, String);
+/// A repo, what is asked about it and how many of its open PRs come with the answer.
+type Ask = (String, String, usize);
 type Parts = Vec<Result<Value, Fault>>;
 
 /// Who asks, and what came about each repo. A repo GitHub gives up on together with others is
@@ -366,7 +369,7 @@ fn pulse(
     let (well, ill) = order.split_at(order.partition_point(|&n| !stuck.contains_key(&asks[n].0)));
     let mut parts: Vec<Option<Result<Value, Fault>>> = vec![None; asks.len()];
     let (mut alone, mut answered, mut last) = (0, asks.is_empty(), incomplete());
-    for group in well.chunks(TOGETHER).chain(ill.chunks(1)) {
+    for group in together(well, asks).chain(ill.chunks(1)) {
         if alone >= MOST_ALONE && stuck.contains_key(&asks[group[0]].0) {
             break;
         }
@@ -418,6 +421,20 @@ fn pulse(
     }
     let parts = parts.into_iter().map(|p| p.unwrap_or_else(|| Err(last.clone()))).collect();
     Ok((me, report, parts))
+}
+
+/// The repos of each question: as many as fit without too many of them or of their open PRs.
+fn together<'a>(mut rest: &'a [usize], asks: &'a [Ask]) -> impl Iterator<Item = &'a [usize]> {
+    std::iter::from_fn(move || {
+        let mut open = 0;
+        let fits = rest.iter().take(TOGETHER).take_while(|&&n| {
+            open += asks[n].2;
+            open <= MOST_OPEN
+        });
+        let (group, left) = rest.split_at(fits.count());
+        rest = left;
+        (!group.is_empty()).then_some(group)
+    })
 }
 
 /// Each question says who asks, so what another account sees is never mixed in.
@@ -756,6 +773,12 @@ impl Reader<'_> {
                 continue;
             };
             item.ci = ci(&pr["statusCheckRollup"]);
+            if let Some(draft) = pr["isDraft"].as_bool() {
+                item.draft = draft;
+            }
+            item.review = review(text(pr, "/reviewDecision"));
+            item.review_requested = nodes(pr, "/reviewRequests/nodes")
+                .any(|n| text(n, "/requestedReviewer/login").eq_ignore_ascii_case(self.me));
             // Right after a push GitHub still does not know.
             match text(pr, "/mergeable") {
                 "CONFLICTING" => item.conflict = true,
@@ -851,7 +874,7 @@ fn elsewhere(
     );
     let search = |name: &str, only: &str| {
         format!(
-            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}",
+            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions isDraft reviewDecision}}}}}}",
             quote(&format!("{asked} {only}")),
         )
     };
@@ -891,13 +914,18 @@ fn put_listed(repo: &mut Repo, mut new: Item, cut: &mut BTreeSet<String>) {
 
 /// Adds an item, or changes the one that was there without losing what only the pulse knows.
 fn put(repo: &mut Repo, mut new: Item) {
+    // A refresh cut short would leave it ready to merge.
+    if new.draft {
+        repo.ready.retain(|id| *id != new.id);
+    }
     match repo.items.iter_mut().find(|i| i.kind == new.kind && i.id == new.id) {
         Some(old) => {
             if new.kind == Kind::Commit {
                 return;
             }
             if new.closed.is_none() {
-                (new.ci, new.conflict) = (old.ci, old.conflict);
+                (new.ci, new.conflict, new.review, new.review_requested) =
+                    (old.ci, old.conflict, old.review, old.review_requested);
             }
             *old = new;
         }
@@ -920,7 +948,10 @@ fn blank(kind: Kind, id: &str, title: &str, at: i64) -> Item {
         updated: 0,
         closed: None,
         merged: false,
+        draft: false,
         ci: None,
+        review: None,
+        review_requested: false,
         conflict: false,
         labels: vec![],
         size: 0,
@@ -954,6 +985,11 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     }
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
+        item.draft = node["isDraft"] == Value::Bool(true);
+        // Like on the board, nothing closed keeps a review.
+        if closed.is_none() {
+            item.review = review(text(node, "/reviewDecision"));
+        }
         item.unchecked = unchecked_in(body).len();
     }
     item
@@ -996,5 +1032,14 @@ fn ci(rollup: &Value) -> Option<Ci> {
         }
         _ if count(&["CANCELLED"]) > 0 => Some(Ci::Cancelled),
         _ => Some(Ci::Failure),
+    }
+}
+
+fn review(decision: &str) -> Option<Review> {
+    match decision {
+        "APPROVED" => Some(Review::Approved),
+        "CHANGES_REQUESTED" => Some(Review::ChangesRequested),
+        "REVIEW_REQUIRED" => Some(Review::ReviewRequired),
+        _ => None,
     }
 }

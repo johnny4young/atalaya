@@ -210,7 +210,7 @@ fn own_repos(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &Repo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Alert, Group, Item, Kind, Space};
+    use crate::{Alert, Group, Item, Kind, Review, Space};
 
     fn pr(id: &str, title: &str, ci: Option<Ci>) -> Item {
         Item {
@@ -223,7 +223,10 @@ mod tests {
             updated: 10,
             closed: None,
             merged: false,
+            draft: false,
             ci,
+            review: None,
+            review_requested: false,
             conflict: false,
             labels: vec![],
             size: 0,
@@ -323,6 +326,19 @@ mod tests {
         );
         base.advance(&next, &HashSet::new());
         assert!(detect(&base, &next).is_empty(), "repeat failure is suppressed");
+    }
+
+    #[test]
+    fn a_draft_or_a_review_does_not_notify() {
+        let of = |item: Item| alone(&Repo { items: vec![item], ..repo("api") });
+        let before = pr("1", "fix", Some(Ci::Failure));
+        let after = Item {
+            draft: true,
+            review: Some(Review::ChangesRequested),
+            review_requested: true,
+            ..before.clone()
+        };
+        assert!(detect(&baseline(&of(before)), &of(after)).is_empty());
     }
 
     #[test]
