@@ -1,10 +1,17 @@
-use crate::{Fault, Source, login, nodes, number, part, text, when};
+use crate::{Fault, Source, login, nodes, number, part, quote, text, when};
 use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, VecDeque},
+    io::{BufRead, Read},
+};
 
 /// Failed checks whose log is read. More than these fail for the same reason.
 const LOGS: usize = 3;
+/// How much of a log is searched, in bytes. Builds can print a lot before they fail.
+const LONGEST_LOG: u64 = 128 * 1024 * 1024;
+/// Only the start of a longer line is kept.
+const LONGEST_LINE: u64 = 64 * 1024;
 
 /// The full text of an item, and where each of its pictures can be read right now.
 pub fn fetch(
@@ -33,8 +40,10 @@ pub fn fetch(
         }
         Kind::Release => {
             let query = format!(
-                "{{repository(owner:\"{owner}\",name:\"{repo}\"){{release(tagName:{}){{description descriptionHTML author{{__typename login}}}}}}}}",
-                Value::String(item.id.clone())
+                "{{repository(owner:{},name:{}){{release(tagName:{}){{description descriptionHTML author{{__typename login}}}}}}}}",
+                quote(owner),
+                quote(repo),
+                quote(&item.id),
             );
             let answer = source.graphql(&query)?;
             let release = part(part(&answer, "repository")?, "release")?;
@@ -43,6 +52,9 @@ pub fn fetch(
             sources(text(release, "/descriptionHTML"), &mut pictures);
         }
         Kind::Pr | Kind::Issue => {
+            if item.id.is_empty() || !item.id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Fault::Gone);
+            }
             const SAID: &str = "author{__typename login} body bodyHTML";
             let (field, more) = match item.kind {
                 Kind::Pr => (
@@ -54,8 +66,10 @@ pub fn fetch(
                 _ => ("issue", String::new()),
             };
             let query = format!(
-                "{{repository(owner:\"{owner}\",name:\"{repo}\"){{it:{field}(number:{}){{{SAID} updatedAt comments(last:80){{nodes{{{SAID} createdAt}}}} {more}}}}}}}",
-                item.id
+                "{{repository(owner:{},name:{}){{it:{field}(number:{}){{{SAID} updatedAt comments(last:80){{nodes{{{SAID} createdAt}}}} {more}}}}}}}",
+                quote(owner),
+                quote(repo),
+                item.id,
             );
             let answer = source.graphql(&query)?;
             let it = part(part(&answer, "repository")?, "it")?;
@@ -126,8 +140,8 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
         if job > 0 && logs < LOGS {
             logs += 1;
             // Checks of other services have no log here, and what they noted is enough.
-            let log = source.rest(&format!("{place}/actions/jobs/{job}/logs"));
-            notes.extend(log.ok().and_then(|log| cause(&log)));
+            let found = source.rest_until(&format!("{place}/actions/jobs/{job}/logs"), cause);
+            notes.extend(found.ok().flatten());
         }
         if notes.is_empty() {
             let noted = nodes(check, "/annotations/nodes");
@@ -140,11 +154,32 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
 }
 
 /// The lines of a CI log around its first error, without dates or colours.
-fn cause(log: &str) -> Option<String> {
+fn cause(log: &mut dyn BufRead) -> Option<String> {
     const BEFORE: usize = 28;
-    let lines: Vec<&str> = log.lines().collect();
-    let at = lines.iter().position(|l| l.contains("##[error]"))?;
-    let clean = |line: &&str| {
+    let mut log = log.take(LONGEST_LOG);
+    let mut next = || {
+        let mut line = vec![];
+        let read = log.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut line).ok()?;
+        if !line.ends_with(b"\n") {
+            log.skip_until(b'\n').ok()?;
+        }
+        let line = String::from_utf8_lossy(&line);
+        (read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_string())
+    };
+    let mut lines = VecDeque::new();
+    loop {
+        let line = next()?;
+        let found = line.contains("##[error]");
+        lines.push_back(line);
+        if found {
+            break;
+        }
+        if lines.len() > BEFORE {
+            lines.pop_front();
+        }
+    }
+    lines.extend(std::iter::from_fn(next).take(2));
+    let clean = |line: &String| {
         let line = line.trim_start_matches('\u{feff}');
         let dated = line.len() > 28 && line.as_bytes()[10] == b'T' && line.as_bytes()[4] == b'-';
         let line = if dated { line.split_once(' ').map_or("", |(_, rest)| rest) } else { line };
@@ -156,7 +191,6 @@ fn cause(log: &str) -> Option<String> {
         }
         out + rest
     };
-    let lines = &lines[at.saturating_sub(BEFORE)..(at + 3).min(lines.len())];
     Some(lines.iter().map(clean).collect::<Vec<_>>().join("\n"))
 }
 
@@ -220,6 +254,7 @@ pub fn picture_file(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
 
     #[test]
     fn a_private_picture_is_found_by_its_id() {
@@ -284,8 +319,20 @@ mod tests {
         let mut log = "2026-12-22T10:00:00.0000000Z noise\n".repeat(50);
         log += "2026-12-22T10:00:01.0000000Z \u{1b}[31mexpected 4\u{1b}[0m\n";
         log += "2026-12-22T10:00:01.0000000Z ##[error]Process completed with exit code 1.\nafter\n";
-        let cause = cause(&log).unwrap();
+        let cause = cause(&mut log.as_bytes()).unwrap();
         assert_eq!(cause.lines().count(), 30);
         assert!(cause.contains("\nexpected 4\n##[error]Process"));
+    }
+
+    #[test]
+    fn a_log_is_never_held_whole() {
+        let long = || std::io::repeat(b'x').take(LONGEST_LINE + 1);
+        let log = long().chain(&b"\r\n##[error]boom\r\n"[..]).chain(long());
+        let mut log = BufReader::new((&b"expected 4\n"[..]).chain(log));
+        let found = cause(&mut log).unwrap();
+        let sizes: Vec<_> = found.lines().map(str::len).collect();
+        assert_eq!(sizes, [10, LONGEST_LINE as usize, 13, LONGEST_LINE as usize]);
+        // It never ends, and has no error.
+        assert_eq!(cause(&mut BufReader::new(std::io::repeat(b'x'))), None);
     }
 }

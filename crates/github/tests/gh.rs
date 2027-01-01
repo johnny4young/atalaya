@@ -1,6 +1,7 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
-use atalaya_github::{Fault, Gh, Source, access, first, log_in};
+use atalaya_core::{Ci, Item, Kind};
+use atalaya_github::{Fault, Gh, Source, access, fetch, first, log_in};
 use std::{path::PathBuf, process::Command, sync::Mutex};
 
 fn at(name: &str) -> PathBuf {
@@ -191,4 +192,58 @@ echo '{"data":{},"errors":[{"type":"FORBIDDEN","message":"Access denied","extens
         r#"echo 'gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)' >&2; exit 1"#,
     );
     assert_eq!(rest.rest("repos/acme/api"), Err(Fault::Sso));
+}
+
+/// What `fetch` says of a PR whose only check failed, when `gh` answers its log with `log`.
+fn notes(name: &str, log: &str) -> Vec<String> {
+    let pr = r#"{"data":{"repository":{"it":{"updatedAt":"2026-12-22T10:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"name":"test","conclusion":"FAILURE","databaseId":7}]}}}}}}"#;
+    let gh = gh(
+        name,
+        &format!(
+            r#"case "$*" in
+*graphql*) cat > /dev/null; echo '{pr}' ;;
+*/files*) echo '[]' ;;
+*) {log} ;;
+esac"#
+        ),
+    );
+    let item = Item {
+        kind: Kind::Pr,
+        id: "1".into(),
+        title: "PR".into(),
+        by: None,
+        opened: 0,
+        touched: 0,
+        updated: 0,
+        closed: None,
+        merged: false,
+        ci: Some(Ci::Failure),
+        conflict: false,
+        labels: vec![],
+        size: 1,
+        files: vec![],
+        images: 0,
+        unchecked: 0,
+    };
+    fetch(&gh, "me", "app", &item, 1_797_979_578).unwrap().0.failures.remove(0).notes
+}
+
+#[test]
+fn a_log_is_let_go_after_its_error() {
+    // It would outlast the patience for a `gh` that does not end, and bring nothing.
+    let log = r"printf '##[error]boom\none\ntwo\n'; exec sleep 120";
+    assert_eq!(notes("log-early", log), ["##[error]boom\none\ntwo"]);
+}
+
+#[test]
+fn a_coloured_log_is_read_with_a_new_gh_and_an_old_one() {
+    let red = r"printf '\033[31m##[error]boom\033[0m\n'";
+    let new = format!(
+        r#"case "$*" in *--allow-escape-sequences*) {red} ;; *) echo 'the response contains terminal escape sequences' >&2; exit 1 ;; esac"#
+    );
+    assert_eq!(notes("log-new", &new), ["##[error]boom"]);
+    let old = format!(
+        r#"case "$*" in *--allow-escape-sequences*) echo 'unknown flag: --allow-escape-sequences' >&2; exit 1 ;; *) {red} ;; esac"#
+    );
+    assert_eq!(notes("log-old", &old), ["##[error]boom"]);
 }
