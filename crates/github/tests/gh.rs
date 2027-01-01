@@ -79,102 +79,62 @@ echo 'Open this URL to continue in your web browser: https://github.com/login/de
 }
 
 #[test]
-fn older_gh_versions_work_without_no_refresh() {
-    for version in ["2.17.0", "2.48.0", "2.102.0", "DEV"] {
-        let name = format!("older-{version}");
-        let gh = gh(
-            &name,
-            &format!(
-                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
-[ "$*" = "auth token --hostname=github.com" ]"#
-            ),
-        );
-        assert_eq!(access(&gh), Ok(()), "{version}");
-    }
-}
-
-#[test]
-fn gh_with_no_refresh_support_is_called_with_no_refresh() {
-    for version in ["2.103.0", "2.108.0"] {
-        let name = format!("no-refresh-{version}");
-        let gh = gh(
-            &name,
-            &format!(
-                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
-[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#
-            ),
-        );
-        assert_eq!(access(&gh), Ok(()), "{version}");
-    }
-}
-
-#[test]
-fn gh_version_is_cached_across_access_and_blame() {
+fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
     let gh = gh(
-        "version-cached",
-        r#"[ "$1" = --version ] && { echo x >> "$0.count"; echo 'gh version 2.47.0'; exit 0; }
-echo 'no oauth token found for github.com' >&2; exit 1"#,
+        "old-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+echo 'unknown flag: --no-refresh' >&2; exit 1"#,
     );
-    assert_eq!(access(&gh), Err(Fault::Outdated(at("version-cached"))));
-    let count = std::fs::read_to_string(at("version-cached").with_extension("count")).unwrap();
-    assert_eq!(count.lines().count(), 1);
+    assert_eq!(access(&gh), Ok(()));
+    assert!(!at("old-session").with_extension("asked").exists());
 }
 
 #[test]
-fn access_classifies_stderr_errors() {
-    for (name, version, stderr, expected) in [
-        ("err-no-oauth", "2.108.0", "no oauth token found for github.com", Fault::LoggedOut),
-        (
-            "err-expired",
-            "2.108.0",
-            "the token for github.com has expired; please run 'gh auth login' to re-authenticate",
-            Fault::LoggedOut,
-        ),
+fn a_session_is_checked_without_renewing_and_without_asking_the_version() {
+    let gh = gh(
+        "new-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; exit 1; }
+[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#,
+    );
+    assert_eq!(access(&gh), Ok(()));
+    assert!(!at("new-session").with_extension("asked").exists());
+}
+
+#[test]
+fn a_failed_check_says_why_and_never_asks_again_with_renewal() {
+    for (name, said, expected) in [
+        ("err-no-oauth", "no oauth token found for github.com", Fault::LoggedOut),
+        ("err-keyring", "keyring is locked", Fault::Other("keyring is locked".into())),
         (
             "err-connect",
-            "2.108.0",
             "error connecting to api.github.com",
             Fault::Other("error connecting to api.github.com".into()),
         ),
-        (
-            "err-outdated",
-            "2.47.0",
-            "no oauth token found for github.com",
-            Fault::Outdated(at("err-outdated")),
-        ),
+        ("err-bytes", r"bad \377 err", Fault::Other("bad \u{FFFD} err".into())),
     ] {
-        let gh = gh(
-            name,
-            &format!(
-                r#"[ "$1" = --version ] && {{ echo 'gh version {version}'; exit 0; }}
-printf '%s\n' "{stderr}" >&2; exit 1"#
-            ),
+        let script = format!(
+            r#"[ "$1" = --version ] && {{ echo 'gh version 2.108.0'; exit 0; }}
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+printf '{said}\n' >&2; exit 1"#
         );
-        assert_eq!(access(&gh), Err(expected), "{name}");
+        assert_eq!(access(&gh(name, &script)), Err(expected), "{name}");
     }
 }
 
 #[test]
-fn access_preserves_non_utf8_stderr_errors() {
-    let gh = gh(
-        "err-non-utf8",
-        r#"[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
-printf 'bad \377 err\n' >&2; exit 1"#,
+fn what_gh_leaves_running_does_not_hold_the_check() {
+    let works = gh("left-working", "sleep 12 & exit 0");
+    let old = gh(
+        "left-old",
+        r#"[ "$1" = --version ] && exit 0
+[ "$*" = "auth token --hostname=github.com" ] && { sleep 12 & exit 0; }
+echo 'unknown flag: --no-refresh' >&2; sleep 12 & exit 1"#,
     );
-    let err = access(&gh);
-    assert!(matches!(err, Err(Fault::Other(ref s)) if s.contains("bad")), "got {err:?}");
-}
-
-#[test]
-fn a_failed_version_probe_is_not_remembered() {
-    let gh = gh(
-        "version-retry",
-        r#"[ "$1" = --version ] && [ ! -f "$0.once" ] && { touch "$0.once"; echo 'wrapper error' >&2; exit 1; }
-[ "$1" = --version ] && { echo 'gh version 2.108.0'; exit 0; }
-[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#,
-    );
-    assert_eq!(access(&gh), Err(Fault::Other("wrapper error".into())));
-    assert_eq!(access(&gh), Ok(()));
+    let start = std::time::Instant::now();
+    assert_eq!(access(&works), Ok(()));
+    assert_eq!(access(&old), Ok(()));
+    assert!(start.elapsed() < std::time::Duration::from_secs(8), "{:?}", start.elapsed());
 }
 
 #[test]

@@ -5,7 +5,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -13,10 +16,10 @@ const AGAIN: Duration = Duration::from_secs(1);
 const PATIENCE: Duration = Duration::from_secs(90);
 /// Covers `gh`'s 2-minute `refreshExchangeTimeout` plus a persist margin.
 const GRACE: Duration = Duration::from_secs(130);
-const PROBE_PATIENCE: Duration = Duration::from_secs(5);
-const PROBE_GRACE: Duration = Duration::from_secs(2);
-/// First `gh` release with `auth token --no-refresh`.
-const NO_REFRESH: (u32, u32) = (2, 103);
+/// How long what `gh` left running may still hold its errors open.
+const LINGER: Duration = Duration::from_secs(1);
+/// What `gh` says when asked to end during a token refresh, which is not why it failed.
+const ENDING: &str = "! Ignoring interrupts";
 const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
@@ -72,7 +75,6 @@ pub trait Source: Send + Sync {
 #[derive(Debug)]
 pub struct Gh {
     program: PathBuf,
-    version: OnceLock<Option<(u32, u32)>>,
 }
 
 /// An app opened from the Finder or the Start menu does not get the PATH of the terminal.
@@ -111,30 +113,18 @@ impl Gh {
     }
 
     pub fn at(program: PathBuf) -> Self {
-        Self { program, version: OnceLock::new() }
-    }
-
-    fn version(&self) -> Result<Option<(u32, u32)>, Fault> {
-        if let Some(&cached) = self.version.get() {
-            return Ok(cached);
-        }
-        let asks = self.command(&["--version"]);
-        let (done, out, err) = self.run_with(asks, None, PROBE_PATIENCE, PROBE_GRACE)?;
-        if !done {
-            return Err(fault(&err));
-        }
-        let found = version(&String::from_utf8_lossy(&out));
-        let _ = self.version.set(found);
-        Ok(found)
+        Self { program }
     }
 
     fn check_age(&self) -> Result<(), Fault> {
-        let old = self.version().ok().flatten().is_some_and(|version| version < NEEDED);
+        let said = self.run(&["--version"], None);
+        let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
+        let old = version.is_some_and(|version| version < NEEDED);
         if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
     }
 
-    /// An old `gh` fails without saying that its age is why. The version is read once per `Gh`
-    /// and reused here.
+    /// An old `gh` fails without saying that its age is why. Only asked then, so what works
+    /// costs nothing more.
     fn blame(&self, fault: Fault) -> Fault {
         self.check_age().err().unwrap_or(fault)
     }
@@ -169,17 +159,8 @@ impl Gh {
     }
 
     fn run(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
-        self.run_with(self.command(args), input, PATIENCE, GRACE)
-    }
-
-    fn run_with(
-        &self,
-        mut command: Command,
-        input: Option<&str>,
-        patience: Duration,
-        grace: Duration,
-    ) -> Result<(bool, Vec<u8>, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
+        let mut command = self.command(args);
         if input.is_some() {
             command.stdin(Stdio::piped());
         }
@@ -188,18 +169,18 @@ impl Gh {
             // A process that already ended explains itself in its own output.
             pipe.write_all(input.as_bytes()).ok();
         }
-        let (out, mut err) = (child.stdout.take(), child.stderr.take().unwrap());
+        let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         std::thread::scope(|threads| {
             let out = threads.spawn(move || {
                 let mut all = vec![];
-                out.map_or(Ok(0), |mut out| out.read_to_end(&mut all)).map(|_| all)
+                out.read_to_end(&mut all).map(|_| all)
             });
             let err = threads.spawn(move || {
-                let mut all = vec![];
-                err.read_to_end(&mut all).ok();
-                String::from_utf8_lossy(&all).into_owned()
+                let mut all = String::new();
+                err.read_to_string(&mut all).ok();
+                all
             });
-            let done = wait_with(&mut child, patience, grace).map_err(broken)?;
+            let done = wait(&mut child).map_err(broken)?;
             let out = out.join().unwrap().map_err(broken)?;
             Ok((done, out, err.join().unwrap()))
         })
@@ -215,6 +196,10 @@ fn send_term(child: &Child) {
     unsafe {
         libc::kill(pid, libc::SIGTERM);
     }
+}
+
+fn wait(child: &mut Child) -> std::io::Result<bool> {
+    wait_with(child, PATIENCE, GRACE)
 }
 
 fn wait_with(child: &mut Child, patience: Duration, grace: Duration) -> std::io::Result<bool> {
@@ -276,8 +261,13 @@ fn fault(said: &str) -> Fault {
     } else if has(&["http 404"]) {
         Fault::Gone
     } else {
-        Fault::Other(said.trim().lines().next().unwrap_or("gh failed").to_string())
+        Fault::Other(reason(said).unwrap_or("gh failed").to_string())
     }
+}
+
+/// The first line that says why.
+fn reason(said: &str) -> Option<&str> {
+    said.trim().lines().find(|line| !line.starts_with(ENDING))
 }
 
 /// Why a picture did not come. `Offline` is worth asking again, also when a server stumbled.
@@ -369,10 +359,7 @@ impl Door for GhDoor {
     }
 
     fn updated(&self) -> Result<(), Fault> {
-        first(Gh::all(), |gh| {
-            gh.version()?;
-            gh.check_age()
-        })
+        first(Gh::all(), |gh| gh.check_age())
     }
 }
 
@@ -392,29 +379,54 @@ pub fn first<T>(
     Err(old.unwrap_or(Fault::NoGh))
 }
 
-/// Whether `gh` has a session. On `gh >= 2.103`, `--no-refresh` keeps the check local so it
-/// never rotates an expiring token.
+/// Whether `gh` has a session. It asks nothing to GitHub, nor lets `gh` renew the token.
 pub fn access(gh: &Gh) -> Result<(), Fault> {
-    let args: &[&str] = if gh.version()?.is_some_and(|v| v >= NO_REFRESH) {
-        &["auth", "token", HOST, "--no-refresh"]
-    } else {
-        &["auth", "token", HOST]
-    };
-    let mut asks = gh.command(args);
-    // The token goes nowhere: only whether there is one matters.
-    asks.stdout(Stdio::null());
-    let (done, _, err) = gh.run_with(asks, None, PATIENCE, GRACE)?;
+    let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
+    let (mut done, mut err) =
+        check(gh, &["auth", "token", HOST, "--no-refresh"]).map_err(broken)?;
+    // A `gh` too old to know the flag does not renew tokens either.
+    if !done && err.contains("unknown flag") {
+        (done, err) = check(gh, &["auth", "token", HOST]).map_err(broken)?;
+    }
     if done {
         return Ok(());
     }
     Err(gh.blame(match fault(&err) {
         Fault::LoggedOut => Fault::LoggedOut,
         // Said as it is: the card to connect only shows this kind.
-        _ => {
-            let said = err.trim().lines().next();
-            said.map_or(Fault::LoggedOut, |line| Fault::Other(line.to_string()))
-        }
+        _ => reason(&err).map_or(Fault::LoggedOut, |line| Fault::Other(line.to_string())),
     }))
+}
+
+/// Whether the command worked and, if not, what it said.
+fn check(gh: &Gh, args: &[&str]) -> std::io::Result<(bool, String)> {
+    let mut command = gh.command(args);
+    // The token goes nowhere: only whether there is one matters.
+    let mut child = command.stdout(Stdio::null()).spawn()?;
+    let said = drain(child.stderr.take().unwrap());
+    if wait(&mut child)? {
+        return Ok((true, String::new()));
+    }
+    let until = Instant::now() + LINGER;
+    let mut all = vec![];
+    while let Ok(part) = said.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        all.extend(part);
+    }
+    Ok((false, String::from_utf8_lossy(&all).into_owned()))
+}
+
+/// Reads a pipe aside, in parts: what `gh` left running may never close it.
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut part = [0; 4096];
+        while let Ok(read @ 1..) = pipe.read(&mut part) {
+            if send.send(part[..read].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    receive
 }
 
 pub struct Install {
@@ -490,6 +502,8 @@ mod tests {
     fn faults_say_what_to_do_next() {
         assert_eq!(fault("gh: Bad credentials (HTTP 401)"), Fault::LoggedOut);
         assert_eq!(fault("no oauth token found for github.com"), Fault::LoggedOut);
+        let ending = "! Ignoring interrupts until a token refresh finishes.\nunexpected EOF";
+        assert_eq!(fault(ending), Fault::Other("unexpected EOF".into()));
         assert_eq!(fault("error connecting to api.github.com"), Fault::Offline);
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
         assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
