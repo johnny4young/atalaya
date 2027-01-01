@@ -353,7 +353,7 @@ fn issue_batches_require_five_open_issues_by_one_author_within_thirty_minutes() 
     r.derive(NOW);
     assert!(r.batches.is_empty());
 
-    // Five open issues within 30 minutes form one batch; closed issues and other authors split it.
+    // Five open issues within 30 minutes form one batch; closed issues and other authors do not split it.
     let mut items: Vec<_> =
         (0..5).map(|i| issue(i, NOW - 5000 + i as i64 * 600, None, None)).collect();
     items.push(issue(99, NOW - 4900, None, Some(NOW - 4800)));
@@ -384,14 +384,14 @@ fn release_pending_tracks_conventional_commits_and_usual_cadence() {
     r.derive(NOW);
     assert!(!r.release_pending);
 
-    // A scoped feat or breaking fix marks it pending once the usual cadence has elapsed.
+    // A scoped feat marks it pending once the usual cadence has elapsed.
     let mut r = repo(
         "a",
         json!([
             release("v1", 30),
             release("v2", 20),
             release("v3", 10),
-            commit("1", "feat(ui): keyboard nav", NOW - 5 * day),
+            commit("1", "feat(ui): keyboard nav", NOW - day),
         ]),
     );
     r.ahead = 1;

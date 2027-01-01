@@ -319,7 +319,9 @@ fn tag(text: &str, out: &mut String) -> Option<usize> {
         let (html, low) = (&html[at..], &low[at..]);
         let src = low
             .match_indices("src=")
-            .find(|&(i, _)| i > 0 && low.as_bytes()[i - 1].is_ascii_whitespace())
+            .find(|&(i, _)| {
+                matches!(low.as_bytes()[i - 1], b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n')
+            })
             .map(|(i, _)| i + 4)?;
         let quote = html[src..].chars().next().filter(|c| matches!(c, '"' | '\''))?;
         let url = &html[src + 1..];

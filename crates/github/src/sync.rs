@@ -1,6 +1,6 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, text, when};
 use atalaya_core::{
-    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
+    Alert, Ci, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown, unchecked_in,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -848,8 +848,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     }
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
-        let detail = Detail { body: body.into(), ..Detail::default() };
-        item.unchecked = detail.unchecked().len();
+        item.unchecked = unchecked_in(body).len();
     }
     item
 }
