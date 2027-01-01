@@ -31,10 +31,18 @@ fn main() {
     );
 
     s.point("almacen: 3 PRs");
+    assert!(
+        s.explains_with("3 PRs abiertos", "CI falló: #320, #321"),
+        "PR tooltip exposes its body notes to accessibility"
+    );
     s.capture("31-explained");
     s.point("almacen: 2 CI falló");
     s.capture("32-state-explained");
     s.point("almacen: 2 PRs fallando, 1 alerta alta, 2 PRs se cruzan, 1 issue de +30 días");
+    assert!(
+        s.explains_with("almacen", "2 PRs fallando: #320, #321"),
+        "status tooltip exposes its body notes to accessibility"
+    );
     s.capture("33-status-explained");
     s.point("huerto: Sin avisos");
     s.capture("34-no-warnings-explained");

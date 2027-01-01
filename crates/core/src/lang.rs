@@ -194,6 +194,11 @@ words! {
     author: "Author", "Autor";
     date_word: "Date", "Fecha";
     comments: "Comments", "Comentarios";
+    failing_checks: "Failing checks", "CI fallando";
+    description: "Description", "Descripción";
+    changed_files_heading: "Changed files", "Archivos cambiados";
+    resolved: "resolved", "resuelto";
+    outdated: "outdated", "desactualizado";
     published: "published", "publicado";
     merged: "merged", "mergeado";
     closed: "closed", "cerrado";
@@ -424,6 +429,13 @@ impl Lang {
         match self {
             Lang::En => format!("{n} of {total}"),
             Lang::Es => format!("{n} de {total}"),
+        }
+    }
+
+    pub fn changed_files_of(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("{shown} of {total} files"),
+            Lang::Es => format!("{shown} de {total} archivos"),
         }
     }
 

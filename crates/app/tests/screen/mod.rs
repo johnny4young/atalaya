@@ -278,6 +278,20 @@ impl Screen {
         })
     }
 
+    /// Whether the card named `title` holds `note` as text a screen reader can read.
+    pub fn explains_with(&mut self, title: &str, note: &str) -> bool {
+        self.with(|window, _| {
+            // Windows and Linux read the text of a label from its value alone.
+            let said = window.find_all_by_role(Role::Label);
+            window.find_all_by_role(Role::Tooltip).iter().any(|tip| {
+                tip.label() == Some(title)
+                    && said
+                        .iter()
+                        .any(|s| s.value() == Some(note) && s.path().starts_with(tip.path()))
+            })
+        })
+    }
+
     /// The menus of macOS, each item with the keys that run it.
     pub fn menus(&mut self) -> Vec<(String, Vec<String>)> {
         let (menus, keymap, os) = self.cx.update(|cx| {

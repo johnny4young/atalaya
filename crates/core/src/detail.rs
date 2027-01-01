@@ -13,6 +13,8 @@ pub struct Detail {
     pub removed: usize,
     pub comments: Vec<Comment>,
     pub files: Vec<File>,
+    /// Changed files on GitHub, which may be more than the ones loaded.
+    pub total_files: Option<usize>,
     pub failures: Vec<Failure>,
     /// Stored copies of the pictures in the text, by address.
     pub images: HashMap<String, String>,
@@ -28,6 +30,12 @@ pub struct Comment {
     /// File a review comment is about.
     #[serde(default)]
     pub path: Option<String>,
+    /// Whether its review thread is resolved; `None` outside one, or if stored without it.
+    #[serde(default)]
+    pub resolved: Option<bool>,
+    /// Whether a review thread is outdated.
+    #[serde(default)]
+    pub outdated: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -160,6 +168,11 @@ impl Detail {
         out
     }
 
+    /// Stored before review threads said whether they were resolved.
+    pub fn lacks_thread_state(&self) -> bool {
+        self.comments.iter().any(|c| c.path.is_some() && c.resolved.is_none())
+    }
+
     /// Boxes left unchecked in the description.
     pub fn unchecked(&self) -> Vec<&str> {
         unchecked_in(&self.body)
@@ -179,7 +192,25 @@ impl Detail {
             None => format!("- {}: {opened}\n", lang.date_word()),
         };
         out += &format!("- URL: {}\n", item.url(owner, repo.plain_name()));
+        if !self.failures.is_empty() {
+            out += &format!("\n## {}\n", lang.failing_checks());
+            for failure in &self.failures {
+                out += &format!("\n### {}\n", code(&failure.name));
+                for note in failure.shown() {
+                    let note = note.trim_end();
+                    if note.trim().is_empty() {
+                        continue;
+                    }
+                    let mark = backticks(note, 3);
+                    out += &format!("\n{mark}\n{note}\n{mark}\n");
+                }
+            }
+        }
+        // Bodies go after the logs: one left open must not swallow or unfence them.
         if !self.body.trim().is_empty() {
+            if !self.failures.is_empty() {
+                out += &format!("\n## {}\n", lang.description());
+            }
             out += &format!("\n{}\n", self.body.trim());
         }
         if !self.comments.is_empty() {
@@ -188,14 +219,58 @@ impl Detail {
                 out += &format!("\n{}", comment.markdown(clock));
             }
         }
+        // After the bodies: code spans stay inert anywhere, and a long list would bury them.
+        if !self.files.is_empty() {
+            out += &format!("\n## {}", lang.changed_files_heading());
+            let shown = self.files.len();
+            if let Some(total) = self.total_files.filter(|&total| shown < total) {
+                out += &format!(" ({})", lang.changed_files_of(shown, total));
+            }
+            out += "\n\n";
+            for file in &self.files {
+                let path = code(&file.path);
+                out += &format!("- {path} (+{} −{})\n", file.added, file.removed);
+            }
+        }
         out
+    }
+}
+
+/// Backticks that no run inside `text` can close, `least` or more.
+fn backticks(text: &str, least: usize) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat((longest + 1).max(least))
+}
+
+/// `text` from GitHub on one line, as code nothing inside can break out of.
+fn code(text: &str) -> String {
+    let text = text.replace(char::is_control, " ");
+    let mark = backticks(&text, 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+    format!("{mark}{pad}{text}{pad}{mark}")
+}
+
+impl Failure {
+    /// The notes that are shown; the reader and the copy keep to the same ones.
+    pub fn shown(&self) -> impl Iterator<Item = &String> {
+        self.notes.iter().take(3)
     }
 }
 
 impl Comment {
     pub fn markdown(&self, clock: &Clock) -> String {
-        let place = self.path.as_ref().map(|p| format!(", `{p}`")).unwrap_or_default();
-        format!("**{}**, {}{place}\n\n{}\n", self.author, clock.stamp(self.at), self.body.trim())
+        let lang = clock.lang;
+        let mut meta = format!("**{}**, {}", self.author, clock.stamp(self.at));
+        if let Some(p) = &self.path {
+            meta += &format!(", {}", code(p));
+        }
+        if self.resolved == Some(true) {
+            meta += &format!(", {}", lang.resolved());
+        }
+        if self.outdated == Some(true) {
+            meta += &format!(", {}", lang.outdated());
+        }
+        format!("{meta}\n\n{}\n", self.body.trim())
     }
 }
 

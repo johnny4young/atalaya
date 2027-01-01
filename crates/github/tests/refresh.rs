@@ -2,6 +2,7 @@ use atalaya_core::{Ci, Item, Kind, Review, Severity, Snapshot, iso, oldest_shown
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 const NOW: i64 = 1_797_979_578;
 
@@ -667,11 +668,17 @@ fn choosing_repos_keeps_what_the_others_had() {
 #[test]
 fn a_text_brings_comments_changes_and_the_failure() {
     let said = |body: &str| json!({"author": {"login": "you", "__typename": "User"}, "body": body, "bodyHTML": "", "createdAt": iso(NOW)});
+    let reviewed = |body: &str| json!({"author": {"login": "rev", "__typename": "User"}, "body": body, "bodyHTML": "", "submittedAt": iso(NOW)});
     let fake = Fake::default()
         .says("it:pullRequest", json!({"repository": {"it": {
             "author": {"login": "me"}, "body": "Text", "bodyHTML": "", "updatedAt": iso(NOW), "additions": 1, "deletions": 0,
-            "comments": {"nodes": [said("Nice"), said("  ")]}, "reviews": {"nodes": []},
-            "reviewThreads": {"nodes": [{"path": "a.rs", "comments": {"nodes": [said("Here")]}}]},
+            "comments": {"nodes": [said("Nice"), said("  ")]},
+            "reviews": {"nodes": [reviewed("LGTM")]},
+            "reviewThreads": {"nodes": [
+                {"path": "a.rs", "isResolved": false, "isOutdated": false, "comments": {"nodes": [said("Here")]}},
+                {"path": "b.rs", "isResolved": true, "isOutdated": true, "comments": {"nodes": [said("Old")]}},
+                {"path": "c.rs", "comments": {"nodes": [said("Legacy")]}}
+            ]},
             "statusCheckRollup": {"contexts": {"nodes": [{"name": "test", "conclusion": "FAILURE", "databaseId": 7, "annotations": {"nodes": []}}]}},
         }}}))
         .says("/pulls/1/files", json!([{"filename": "a.rs", "additions": 1, "deletions": 0, "patch": "+a"}]))
@@ -679,13 +686,30 @@ fn a_text_brings_comments_changes_and_the_failure() {
     let (_, saved) = first();
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW + 9).unwrap();
     assert_eq!((detail.author.as_str(), detail.as_of), ("me", NOW));
-    let comments: Vec<_> =
-        detail.comments.iter().map(|c| (c.body.as_str(), c.path.as_deref())).collect();
-    assert_eq!(comments, [("Nice", None), ("Here", Some("a.rs"))]);
+    let comments: Vec<_> = detail
+        .comments
+        .iter()
+        .map(|c| (c.body.as_str(), c.path.as_deref(), c.resolved, c.outdated))
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            ("Nice", None, None, None),
+            ("LGTM", None, None, None),
+            ("Here", Some("a.rs"), Some(false), Some(false)),
+            ("Old", Some("b.rs"), Some(true), Some(true)),
+            ("Legacy", Some("c.rs"), Some(false), Some(false)),
+        ]
+    );
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);
     assert_eq!(detail.files[0].patch, "+a");
     let asked = fake.asked().remove(0);
-    assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
+    assert!(
+        asked.contains("reviews(last:")
+            && asked.contains("reviewThreads(last:")
+            && asked.contains("isResolved")
+            && asked.contains("isOutdated")
+    );
     // It would take the place of the text that was stored.
     let fake = fake.says("release(", json!({"repository": {"release": null}}));
     let release = find(&saved, Kind::Release, "v1");
@@ -695,18 +719,249 @@ fn a_text_brings_comments_changes_and_the_failure() {
 #[test]
 fn the_list_has_every_owner_and_page() {
     let repo = |name: &str| json!({"name": name, "isPrivate": true, "isArchived": false, "isFork": false, "pushedAt": iso(NOW), "createdAt": iso(NOW)});
+    let orgs = |login: &str, more: bool| json!({"viewer": {"login": "me", "organizations": {"pageInfo": {"hasNextPage": more, "endCursor": "o2"}, "nodes": [{"login": login}]}}});
     let fake = Fake::default()
-        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": [{"login": "team"}]}}}))
+        .says("after:\"o2\"", orgs("club", false))
+        .says("{viewer{", orgs("team", true))
+        .says("\"club\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("kit")]}}}))
         .says("after:\"p2\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("old")]}}}))
         .says("\"me\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": true, "endCursor": "p2"}, "nodes": [repo("app")]}}}))
         .says("\"team\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("web")]}}}));
     let (me, all) = list(&fake).unwrap();
     assert_eq!(me, "me");
     let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
-    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web")]);
+    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web"), ("club", "kit")]);
+    // A later page of organizations that does not come keeps what was found.
+    let fake = fake.fails("after:\"o2\"", Fault::Offline);
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
+    let fake = fake.says("after:\"o2\"", json!({"viewer": "a stumble"}));
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
     // Taken as empty, the first run would start with no repos and never say why.
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
+}
+
+/// A page of the files of a PR, and whether there are more.
+fn file_page(names: std::ops::Range<usize>, more: bool) -> Value {
+    let end = names.end;
+    let nodes: Vec<_> = names.map(|n| json!({"path": format!("{n}.rs")})).collect();
+    json!({"repository": {"pullRequest": {"files": {
+        "pageInfo": {"hasNextPage": more, "endCursor": format!("f{end}")}, "nodes": nodes,
+    }}}})
+}
+
+/// As the list of PRs has it, with its first page of files.
+fn large_pull() -> Value {
+    let mut pull = pull(2, NOW - 100, None, "you");
+    pull["files"] = file_page(0..100, true)["repository"]["pullRequest"]["files"].clone();
+    pull
+}
+
+/// A repo with an open PR that touches only `150.rs`, and one that touches more than a page.
+fn large() -> (Fake, Saved) {
+    let (fake, _) = first();
+    let mut small = pull(1, NOW - 100, None, "you");
+    small["files"] = json!({"nodes": [{"path": "150.rs"}]});
+    let large = large_pull();
+    let mut closed = large.clone();
+    closed["number"] = json!(3);
+    closed["closedAt"] = json!(iso(NOW - 100));
+    let open = vec![checks(1, "SUCCESS", "SUCCESS"), checks(2, "SUCCESS", "SUCCESS")];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![small.clone(), large.clone()]))
+        .says("pullRequests(first:40", page("pullRequests", vec![small, large, closed]));
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    (fake, saved)
+}
+
+#[test]
+fn an_overlap_past_the_first_page_of_files_is_found() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 180);
+    let clashes = saved.board.spaces[0].repos[0].clashes();
+    assert_eq!(clashes.iter().map(|c| &c.files[..]).collect::<Vec<_>>(), [["150.rs"]]);
+    let pages = |fake: &Fake| fake.asked().iter().filter(|q| q.contains("pullRequest(")).count();
+    assert_eq!(pages(&fake), 2, "each page is read once, and only of open PRs");
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(pages(&fake), 0);
+}
+
+#[test]
+fn files_that_cannot_be_read_do_not_hold_back_the_rest() {
+    // What breaks one PR lets the others be read; what stops them all is not asked again.
+    for (fault, asked, left) in
+        [(Fault::Other("too slow".into()), 4, 1), (Fault::Sso, 4, 1), (Fault::Offline, 2, 2)]
+    {
+        let (mut fake, mut saved) = large();
+        fake.answers.insert(0, ("number:2){files(first:100,after", Err(fault)));
+        let mut other = large_pull();
+        other["number"] = json!(4);
+        let open = vec![checks(2, "SUCCESS", "SUCCESS"), checks(4, "SUCCESS", "SUCCESS")];
+        let list = page("pullRequests", vec![large_pull(), other]);
+        let fake = fake
+            .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
+            .says("pullRequests(states:OPEN", list.clone())
+            .says("pullRequests(first:40", list)
+            .says("after:\"f100\"", file_page(100..180, false))
+            .says("){files(first:100", file_page(0..100, true));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        let count = |asked: &[String], about| asked.iter().filter(|q| q.contains(about)).count();
+        assert_eq!(count(&fake.asked(), "pullRequest("), asked);
+        assert!(!saved.board.spaces[0].repos[0].unread);
+        assert_eq!(find(&saved, Kind::Commit, "aaaaaaa").title, "feat: one");
+
+        let fake = fake.says("number:2){files(first:100,after", file_page(100..180, false));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        let again = fake.asked();
+        assert_eq!(count(&again, "pullRequest("), 2 * left, "only what was left is read");
+        assert_eq!(count(&again, "pullRequests(first:40"), 0);
+        for id in ["2", "4"] {
+            assert_eq!(find(&saved, Kind::Pr, id).files.len(), 180);
+        }
+    }
+}
+
+#[test]
+fn files_known_before_stay_until_all_are_read_again() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    let mut open = vec![checks(1, "SUCCESS", "SUCCESS"), checks(2, "SUCCESS", "SUCCESS")];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW, open.clone()))
+        .fails("after:\"f100\"", Fault::Offline);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(saved.board.spaces[0].repos[0].clashes().len(), 1);
+
+    // The PR gets smaller, and the other one leaves without a trace.
+    open.remove(0);
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW, open))
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![large_pull()]))
+        .says("after:\"f100\"", file_page(100..120, false));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 120);
+}
+
+#[test]
+fn a_board_stored_with_cut_files_gets_the_rest() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    let repo = &mut saved.board.spaces[0].repos[0];
+    repo.items.iter_mut().for_each(|i| i.files.truncate(100));
+    let mut stored = serde_json::to_value(&saved).unwrap();
+    stored["marks"]["me/app"].as_object_mut().unwrap().remove("files");
+    let mut saved: Saved = serde_json::from_value(stored).unwrap();
+    fake.asked();
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 180);
+    assert_eq!(fake.asked().len(), 3, "the PRs are not listed again");
+}
+
+#[test]
+fn a_full_page_of_files_is_not_read_at_every_refresh() {
+    let (fake, mut saved) = large();
+    let fake = fake.says("pullRequest(number:2){files(first:100", file_page(0..100, false));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 100);
+    fake.asked();
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(fake.asked().len(), 1);
+}
+
+#[test]
+fn files_past_the_most_read_are_left_out() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .fails("after:\"f500\"", Fault::Offline)
+        .says("after:\"f400\"", file_page(400..500, true))
+        .says("after:\"f300\"", file_page(300..400, true))
+        .says("after:\"f200\"", file_page(200..300, true))
+        .says("after:\"f100\"", file_page(100..200, true))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 500);
+}
+
+#[test]
+fn a_text_brings_the_files_past_the_first_page() {
+    let (_, saved) = first();
+    let read = |total: usize| {
+        let files = |n| json!(vec![json!({"filename": "a.rs", "patch": "+a"}); n]);
+        let fake = Fake::default()
+            .says(
+                "changedFiles",
+                json!({"repository": {"it": {"updatedAt": iso(NOW), "changedFiles": total}}}),
+            )
+            .fails("&page=6", Fault::Offline)
+            .says("&page=2", files(total.saturating_sub(100).min(100)))
+            .says("/pulls/1/files", files(total.min(100)));
+        let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
+        (detail.files.len(), detail.total_files, fake.asked().len() - 1)
+    };
+    assert_eq!(read(100), (100, Some(100), 1));
+    assert_eq!(read(180), (180, Some(180), 2));
+    assert_eq!(read(650), (500, Some(650), 5));
+}
+
+#[test]
+fn a_page_of_files_that_fails_keeps_the_text() {
+    let (_, saved) = first();
+    let it = json!({"body": "Text", "updatedAt": iso(NOW), "changedFiles": 450});
+    let fake = Fake::default()
+        .says("changedFiles", json!({"repository": {"it": it}}))
+        .fails("&page=2", Fault::Offline)
+        .says("/pulls/1/files", json!(vec![json!({"filename": "a.rs", "patch": "+a"}); 100]));
+    let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
+    assert_eq!((detail.body.as_str(), detail.files.len()), ("Text", 100));
+    assert_eq!((detail.total_files, detail.as_of), (Some(450), 0), "it is read again");
+}
+
+/// Answers slowly enough for the questions to pile up, and keeps the most there were.
+struct Slow(Fake, AtomicUsize, AtomicUsize);
+
+impl Source for Slow {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        self.2.fetch_max(self.1.fetch_add(1, SeqCst) + 1, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let answer = self.0.graphql(query);
+        self.1.fetch_sub(1, SeqCst);
+        answer
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        unreachable!()
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn the_list_asks_about_few_owners_at_once() {
+    let orgs: Vec<_> = (0..12).map(|n| json!({"login": format!("org{n}")})).collect();
+    let fake = Fake::default()
+        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": orgs}}}))
+        .says("repositoryOwner", json!({"repositoryOwner": {"repositories": {"nodes": []}}}));
+    let slow = Slow(fake, AtomicUsize::new(0), AtomicUsize::new(0));
+    list(&slow).unwrap();
+    assert_eq!(slow.0.asked().len(), 14);
+    assert!(slow.2.load(SeqCst) <= 5, "{} at once", slow.2.load(SeqCst));
 }
 
 #[test]

@@ -567,6 +567,26 @@ fn main() {
     world.lock().unwrap().open.push(other);
     drop(s);
 
+    // A closed PR kept before threads said whether they were resolved is read again.
+    for number in [7, 8] {
+        let file = folder.join(format!("accounts/ana/details/ana/faro/pr-{number}.json"));
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept["as_of"] = json!(i64::MAX);
+        kept["comments"] = json!([{"author": "ana", "at": start, "body": "Hilo", "path": "a.rs"}]);
+        std::fs::write(&file, kept.to_string()).unwrap();
+    }
+    world.lock().unwrap().open.clear();
+    let mut s = open(&fake);
+    s.load();
+    world.lock().unwrap().asked.clear();
+    s.click("faro: Histórico");
+    s.settle();
+    s.press("enter");
+    s.load();
+    assert!(world.lock().unwrap().asked.iter().any(|q| q.contains("it:pullRequest")), "read again");
+    drop(s);
+    world.lock().unwrap().open.push(other);
+
     // Repos of an organization only, one of them gone: it is said once and both can be taken off.
     std::fs::remove_dir_all(&folder).unwrap();
     let picks =
@@ -699,7 +719,9 @@ fn main() {
             repos: repos.iter().map(|r| r.to_string()).collect(),
         };
         let picks = vec![pick(own, &[]), pick("taller", &["faro"])];
-        store.save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0 }).unwrap();
+        store
+            .save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0, ..Own::default() })
+            .unwrap();
     }
     let mut s = open(&fake);
     // Each one reads it once before the changes that count.
