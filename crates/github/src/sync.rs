@@ -805,6 +805,8 @@ fn put(repo: &mut Repo, mut new: Item) {
             }
             if new.closed.is_none() {
                 (new.ci, new.conflict) = (old.ci, old.conflict);
+                (new.base_ref, new.head_ref) = (old.base_ref.take(), old.head_ref.take());
+                new.stack = old.stack;
             }
             *old = new;
         }

@@ -1022,6 +1022,40 @@ fn only_what_goes_straight_to_the_default_branch_is_ready() {
 }
 
 #[test]
+fn the_bottom_of_a_stack_is_ready_whatever_it_targets() {
+    let (_, mut saved) = first();
+    for (later, position, ready) in [(60, Some(1), 1), (120, Some(2), 0), (180, None, 0)] {
+        let open = vec![on(1, "release/v2", "a", position)];
+        let fake = Fake::default().says("rateLimit", pulse("aaaaaaa1", NOW - 100, open));
+        refresh(&fake, &mut saved, NOW + later, &mut |_, _| {}).unwrap();
+        assert_eq!(saved.board.spaces[0].repos[0].ready.len(), ready, "{position:?}");
+    }
+}
+
+#[test]
+fn a_refresh_that_fails_halfway_keeps_what_a_pr_is_built_on() {
+    let (fake, mut saved) = first();
+    let fake = fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, vec![on(1, "a", "b", Some(2))]));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let known = find(&saved, Kind::Pr, "1").clone();
+    assert!(known.stack.is_some() && known.base_ref.is_some() && known.head_ref.is_some());
+    let mut moved = pulse("aaaaaaa1", NOW - 50, vec![on(1, "a", "b", Some(2))]);
+    moved["r0"]["issues"]["totalCount"] = json!(1);
+    let fake = fake
+        .says("rateLimit", moved)
+        .says("pullRequests(first:40", page("pullRequests", vec![pull(1, NOW - 50, None, "you")]))
+        .fails("issues(", Fault::Offline);
+    let report = refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    let now = find(&saved, Kind::Pr, "1");
+    assert_ne!(now.updated, known.updated, "the PR was read again");
+    assert_eq!(
+        (&now.base_ref, &now.head_ref, now.stack),
+        (&known.base_ref, &known.head_ref, known.stack)
+    );
+}
+
+#[test]
 fn a_stack_that_changes_is_noticed_without_a_new_date() {
     let (fake, mut saved) = first();
     let mut fake =

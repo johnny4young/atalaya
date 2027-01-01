@@ -111,6 +111,16 @@ fn branches_that_target_each_other_are_all_listed() {
 }
 
 #[test]
+fn what_is_built_on_branches_that_target_each_other_goes_after_them() {
+    let ids = order(json!([
+        on(pr("c", "success", 1, &["x.rs"]), "b", "c", None),
+        on(pr("a", "failure", 90, &["x.rs"]), "b", "a", None),
+        on(pr("b", "success", 5, &["x.rs"]), "a", "b", None),
+    ]));
+    assert_eq!(ids, ["b", "c", "a"]);
+}
+
+#[test]
 fn clashes_and_merge_order_return_sorted_unique_non_noise_files() {
     let r = repo(
         "a",

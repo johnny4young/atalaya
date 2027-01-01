@@ -71,10 +71,11 @@ impl Repo {
         stacked || chained
     }
 
-    /// Whether it goes straight to the default branch, with no open PR under it.
+    /// Whether it targets the default branch or starts a stack, with no open PR under it.
     pub fn is_stack_ready(&self, pr: &Item) -> bool {
         let known = self.default_branch.is_some() && pr.base_ref.is_some();
-        (!known || pr.base_ref == self.default_branch)
+        let first = pr.stack.is_some_and(|s| s.position == 1);
+        (!known || first || pr.base_ref == self.default_branch)
             && !self.open_prs().any(|other| self.builds_on(pr, other))
     }
 
@@ -84,9 +85,13 @@ impl Repo {
         left.sort_by_key(|pr| merge_rank(pr));
         let mut out = vec![];
         while !left.is_empty() {
-            let free = |pr: &&Item| !left.iter().any(|other| self.builds_on(pr, other));
-            // Branches that target each other are never free.
-            let next = left.iter().position(free).unwrap_or(0);
+            let below = |n: usize| left.iter().position(|other| self.builds_on(left[n], other));
+            let free = (0..left.len()).find(|&n| below(n).is_none());
+            let next = free.unwrap_or_else(|| {
+                // Going down without end leads to branches that target each other: the easiest one.
+                let down = std::iter::successors(Some(0), |&n| below(n));
+                down.skip(left.len()).take(left.len()).min().unwrap_or(0)
+            });
             out.push(left.remove(next));
         }
         out
