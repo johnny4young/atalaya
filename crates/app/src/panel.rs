@@ -199,7 +199,13 @@ impl Dashboard {
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(package.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_color(p.mid).child(detail.clone()))
                 .into_any_element(),
-            Line::Note(text) => base.text_color(p.mid).child(text.clone()).into_any_element(),
+            Line::Note(text) => base
+                .id(("note", index))
+                .aria_label(text.clone())
+                .text_color(p.mid)
+                .child(text.clone())
+                .test_support()
+                .into_any_element(),
         }
     }
 

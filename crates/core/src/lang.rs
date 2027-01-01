@@ -130,6 +130,7 @@ words! {
     no_alerts: "no security alerts", "sin alertas de seguridad";
     security_off: "Security alerts are off", "Alertas de seguridad apagadas";
     alerts_hidden: "Security alerts not visible", "Alertas de seguridad no visibles";
+    alerts_incomplete: "Incomplete security alerts", "Alertas de seguridad incompletas";
     not_read: "Not read yet", "Aún sin leer";
     not_checked: "not checked", "no se revisan";
     no_changes: "no changes", "sin cambios";
@@ -411,6 +412,20 @@ impl Lang {
         match self {
             Lang::En => format!("{n} of {total}"),
             Lang::Es => format!("{n} de {total}"),
+        }
+    }
+
+    pub fn alerts_of(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("{shown} of {total} alerts"),
+            Lang::Es => format!("{shown} de {total} alertas"),
+        }
+    }
+
+    pub fn alerts_showing(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("Showing {shown} of {total} open alerts"),
+            Lang::Es => format!("Mostrando {shown} de {total} alertas abiertas"),
         }
     }
 

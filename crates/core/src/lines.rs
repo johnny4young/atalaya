@@ -81,8 +81,11 @@ pub fn lines(
         View::Column(c) => b.column(&repos, c, period),
         View::Shared => b.shared(&repos, period),
     }
-    if b.out.is_empty() && view == View::Status {
+    // A note about the alerts must not stand in for what needs a look.
+    if view == View::Status && b.out.iter().all(|l| matches!(l, Line::Note(_))) {
+        let notes = std::mem::take(&mut b.out);
         b.signals(&repos);
+        b.out.extend(notes);
     }
     if b.out.is_empty() {
         let text =
@@ -258,6 +261,16 @@ impl<'a> Builder<'a> {
                     format!("{what}: {}", names.join(", "))
                 } else {
                     what.into()
+                }));
+            }
+        }
+        for repo in repos.iter().map(|&r| &space.repos[r]) {
+            if let Some(total) = repo.alerts_total {
+                let note = lang.alerts_showing(repo.alerts.len(), total);
+                self.out.push(Line::Note(if self.all {
+                    format!("{}: {note}", repo.name)
+                } else {
+                    note
                 }));
             }
         }

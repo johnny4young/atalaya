@@ -181,3 +181,100 @@ fn the_last_visit_says_its_day() {
     let older = at(24 * 5, Lang::Es);
     assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
 }
+
+#[test]
+fn truncated_alerts_show_in_signals_and_folded_security() {
+    let alert = |n: usize, severity| Alert {
+        number: Some(n),
+        package: format!("pkg-{n}"),
+        severity,
+        fixed_in: Some("2.0.0".into()),
+        title: format!("Advisory {n}"),
+    };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let es = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::Es);
+
+    // High alerts present + truncated.
+    let mut alerts: Vec<_> = (1..=199).map(|n| alert(n, Severity::Low)).collect();
+    alerts.push(alert(200, Severity::High));
+    let with_high = Repo {
+        alerts,
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let high_en = with_high.signals(&en);
+    assert_eq!(high_en.len(), 1);
+    assert_eq!(high_en[0].level, Level::Attention);
+    assert!(high_en[0].text.contains("1 high alert (200 of 240)"), "{high_en:?}");
+    let high_es = with_high.signals(&es);
+    assert!(high_es[0].text.contains("1 alerta alta (200 de 240)"), "{high_es:?}");
+
+    // Folded security section (>12 alerts) still shows truncation note.
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![with_high.clone()] };
+    let panel_en =
+        lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert!(
+        panel_en
+            .iter()
+            .any(|l| matches!(l, Line::Section { key, open: false, .. } if key == "security")),
+        "security section should start folded: {panel_en:?}"
+    );
+    assert!(
+        panel_en.contains(&Line::Note("Showing 200 of 240 open alerts".into())),
+        "truncation note must be visible while folded: {panel_en:?}"
+    );
+    let panel_all_es =
+        lines(&space, None, View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(
+        panel_all_es.contains(&Line::Note("a: Mostrando 200 de 240 alertas abiertas".into())),
+        "All view prefixes repo name: {panel_all_es:?}"
+    );
+
+    // Only low alerts + truncated -> Attention with partial count.
+    let low_only = Repo {
+        alerts: (1..=200).map(|n| alert(n, Severity::Low)).collect(),
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let low_signals = low_only.signals(&en);
+    assert_eq!(Level::of(&low_signals), Level::Attention);
+    assert_eq!(low_signals[0].text, "200 of 240 alerts");
+
+    // 0 loaded but total > 0 -> never green "No warnings".
+    let empty_truncated = Repo {
+        alerts: vec![],
+        alerts_total: Some(5),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let empty_signals = empty_truncated.signals(&es);
+    assert_eq!(Level::of(&empty_signals), Level::Attention);
+    assert_eq!(empty_signals[0].text, "0 de 5 alertas");
+    let failing = Repo { main_failing: true, ..empty_truncated.clone() };
+    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing] };
+    let panel =
+        lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
+    assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
+    let empty_space = Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated] };
+    let empty_panel =
+        lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
+    assert!(!empty_panel.contains(&Line::Note("Sin avisos".into())));
+
+    // Legacy JSON without alerts_total or Alert.number still deserializes cleanly.
+    let legacy: Repo = serde_json::from_value(json!({
+        "name": "legacy", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
+        "release_pending": false, "last_commit": null, "ready": [], "alerts_on": true,
+        "alerts": [{"package": "foo", "severity": "low", "fixed_in": null, "title": "t"}],
+        "batches": [], "items": [],
+    }))
+    .unwrap();
+    assert_eq!(legacy.alerts_total, None);
+    assert_eq!(legacy.alerts[0].number, None);
+}

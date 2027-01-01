@@ -1,4 +1,4 @@
-use atalaya_core::{Ci, Item, Kind, Snapshot, iso, oldest_shown};
+use atalaya_core::{Ci, Item, Kind, Severity, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -669,4 +669,140 @@ fn the_list_has_every_owner_and_page() {
     // Taken as empty, the first run would start with no repos and never say why.
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
+}
+
+fn vuln(number: usize, severity: &str) -> Value {
+    json!({
+        "number": number,
+        "securityAdvisory": {"summary": format!("Advisory {number}")},
+        "securityVulnerability": {
+            "severity": severity,
+            "package": {"name": format!("pkg-{number}")},
+            "firstPatchedVersion": {"identifier": "1.2.3"},
+        },
+    })
+}
+
+fn low(numbers: std::ops::RangeInclusive<usize>) -> Vec<Value> {
+    numbers.map(|n| vuln(n, "LOW")).collect()
+}
+
+/// The first 30 alerts of a repo that says it has more.
+fn alerts(total: usize) -> Value {
+    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
+    answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": total, "nodes": low(1..=30)});
+    answer
+}
+
+fn more_alerts(nodes: Vec<Value>, cursor: &str) -> Value {
+    let mut page = page("vulnerabilityAlerts", nodes);
+    page["repository"]["vulnerabilityAlerts"]["pageInfo"] =
+        json!({"hasNextPage": true, "endCursor": cursor});
+    page
+}
+
+const ALERT_PAGES: &str = "vulnerabilityAlerts(states:OPEN,first:100";
+
+#[test]
+fn alerts_past_the_first_page_are_read_and_sorted() {
+    let (fake, mut saved) = first();
+    let mut all = low(1..=34);
+    all.push(vuln(35, "CRITICAL"));
+    // One that GitHub leaves out still counts.
+    all.push(Value::Null);
+    let fake =
+        fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, page("vulnerabilityAlerts", all));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, Some(36)));
+    assert_eq!((repo.alerts[0].severity, repo.alerts[0].number), (Severity::Critical, Some(35)));
+}
+
+#[test]
+fn alerts_past_the_most_read_are_counted() {
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", alerts(240))
+        .fails("after:\"c200\"", Fault::Offline)
+        .says("after:\"c100\"", more_alerts(low(101..=200), "c200"))
+        .says(ALERT_PAGES, more_alerts(low(1..=100), "c100"));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(240)));
+    assert_eq!(fake.asked().iter().filter(|q| q.contains(ALERT_PAGES)).count(), 2);
+
+    // More opened after they were counted.
+    let rest = page("vulnerabilityAlerts", low(201..=210));
+    let fake = fake.says("rateLimit", alerts(190)).says("after:\"c200\"", rest);
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(201)));
+}
+
+#[test]
+fn alerts_that_fail_halfway_keep_the_ones_there_were() {
+    let (fake, mut saved) = first();
+    let fake = fake.says("rateLimit", alerts(50)).fails(ALERT_PAGES, Fault::Offline);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.iter().any(|(_, f)| *f == Fault::Offline), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (30, Some(50)));
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure), "checks are still read");
+
+    let mut all = low(1..=50);
+    all[34] = vuln(35, "CRITICAL");
+    let fake = fake.says(ALERT_PAGES, page("vulnerabilityAlerts", all));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (50, None));
+
+    // A new one comes first, and the pages after it do not.
+    let mut answer = alerts(51);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"][29] = vuln(51, "HIGH");
+    let fake = fake.says("rateLimit", answer).fails(ALERT_PAGES, Fault::Offline);
+    refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    let worst: Vec<_> = repo.alerts.iter().take(2).map(|a| a.number).collect();
+    assert_eq!(worst, [Some(35), Some(51)]);
+    // Some of the old ones may be fixed by now, so they never add up to the whole list.
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (50, Some(51)));
+}
+
+#[test]
+fn alerts_read_before_a_page_fails_are_kept() {
+    let (fake, mut saved) = first();
+    let mut read = low(1..=100);
+    read[59] = vuln(60, "CRITICAL");
+    let fake = fake
+        .says("rateLimit", alerts(150))
+        .fails("after:\"c100\"", Fault::Offline)
+        .says(ALERT_PAGES, more_alerts(read, "c100"));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (100, Some(150)));
+    assert_eq!(repo.alerts[0].number, Some(60));
+
+    // All that were counted came, and the page that did not come has more.
+    let fake = fake.says("rateLimit", alerts(100));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (100, Some(101)));
+}
+
+#[test]
+fn old_alerts_do_not_push_out_the_ones_just_read() {
+    let (fake, mut saved) = first();
+    let old: Vec<_> = (101..=300).map(|n| vuln(n, "HIGH")).collect();
+    let fake =
+        fake.says("rateLimit", alerts(200)).says(ALERT_PAGES, page("vulnerabilityAlerts", old));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(saved.board.spaces[0].repos[0].alerts.len(), 200);
+
+    let fake = fake.says("rateLimit", alerts(35)).fails(ALERT_PAGES, Fault::Offline);
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    let read = repo.alerts.iter().filter(|a| a.number <= Some(30)).count();
+    assert_eq!((read, repo.alerts.len(), repo.alerts_total), (30, 34, Some(35)));
 }
