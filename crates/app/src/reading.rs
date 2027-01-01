@@ -12,8 +12,8 @@ use atalaya_core::{
     Ci, Column, Detail, File, Item, Kind, Lang, Line, View, github, happened, issue_in, lifespan,
     list_markdown,
 };
-use atalaya_github::{Fault, fetch, picture_file, picture_source};
-use futures::StreamExt;
+use atalaya_github::{Fault, Source, Store, fetch, picture_file, picture_source};
+use futures::{StreamExt, channel::mpsc::UnboundedSender};
 use gpui_kit::{
     base::TestSupportExt as _,
     component::{
@@ -24,11 +24,11 @@ use gpui_kit::{
     *,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// About 75 characters, the widest a text reads well.
@@ -51,6 +51,8 @@ pub(crate) struct Page {
     pub shots: Vec<String>,
     patches: Vec<Rc<Vec<SharedString>>>,
     pub pictures: Pictures,
+    /// Dropping them cancels the pictures that are not decoded yet.
+    decodes: Vec<Task<()>>,
 }
 
 pub(crate) struct Reading {
@@ -119,6 +121,62 @@ fn only(why: &str) -> Parsed {
         comments: vec![],
         shots: vec![],
     }
+}
+
+/// Asks GitHub for a text, sends it and then its pictures, and keeps them all. It asks for no more
+/// pictures once nobody listens.
+fn bring(
+    source: &dyn Source,
+    store: &Store,
+    (owner, name): (&str, &str),
+    item: &Item,
+    had: &HashMap<String, String>,
+    send: &UnboundedSender<News>,
+) -> Result<(), Fault> {
+    let asked = Instant::now();
+    let (detail, places) = fetch(source, owner, name, item, now())?;
+    let mut parsed = parse(detail, &format!("{owner}/{name}"), item.kind);
+    let mut missing = vec![];
+    for url in &parsed.shots {
+        let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
+        if !stored.is_empty() && store.has_picture(&stored) {
+            parsed.detail.images.insert(url.clone(), stored);
+        } else {
+            missing.push(url.clone());
+        }
+    }
+    let detail = Mutex::new(parsed.detail.clone());
+    send.unbounded_send(News::Text(Box::new(parsed))).ok();
+    let missing = Mutex::new(missing.into_iter());
+    std::thread::scope(|threads| {
+        for _ in 0..PICTURES_AT_ONCE {
+            threads.spawn(|| {
+                while !send.is_closed() {
+                    let Some(url) = missing.lock().unwrap().next() else { break };
+                    let read = picture_source(&url, &places).map(|at| source.picture(at));
+                    let file = match read {
+                        Some(Ok(bytes)) => store.save_picture(owner, name, &url, &bytes).ok(),
+                        Some(Err(Fault::Offline)) => {
+                            // Read again the next time it is opened.
+                            detail.lock().unwrap().as_of = 0;
+                            None
+                        }
+                        _ => None,
+                    };
+                    let file = file.unwrap_or_default();
+                    detail.lock().unwrap().images.insert(url.clone(), file.clone());
+                    send.unbounded_send(News::Picture(url, file)).ok();
+                }
+            });
+        }
+    });
+    let mut detail = detail.into_inner().unwrap();
+    if missing.into_inner().unwrap().len() > 0 {
+        // The rest are read the next time it is opened.
+        detail.as_of = 0;
+    }
+    store.save_detail(owner, name, item, &detail, asked)?;
+    Ok(())
 }
 
 impl Dashboard {
@@ -206,6 +264,7 @@ impl Dashboard {
             comments: comments.into_iter().map(pieces).collect(),
             shots,
             pictures,
+            decodes: vec![],
         });
         for (url, file) in stored {
             self.load_picture(url, file, cx);
@@ -222,15 +281,14 @@ impl Dashboard {
             return cx.notify();
         }
         pictures.set(&url, Picture::Loading);
-        cx.spawn(async move |this, cx| {
+        page.decodes.push(cx.spawn(async move |this, cx| {
             let ready = cx.background_spawn(async move {
                 let _turn = DECODING.acquire().await;
                 decode(&library, &file, false)
             });
             pictures.set(&url, ready.await.unwrap_or(Picture::Missing));
             this.update(cx, |_, cx| cx.notify()).ok();
-        })
-        .detach();
+        }));
     }
 
     /// Asks GitHub for the open text when what is stored may be old.
@@ -258,46 +316,7 @@ impl Dashboard {
         let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
         let (send, mut news) = futures::channel::mpsc::unbounded();
         let done = cx.background_spawn(async move {
-            let (detail, places) = fetch(&*source, &owner, &name, &item, now())?;
-            let mut parsed = parse(detail, &format!("{owner}/{name}"), item.kind);
-            let mut missing = vec![];
-            for url in &parsed.shots {
-                let stored = had.get(url).cloned().unwrap_or_else(|| picture_file(url));
-                if !stored.is_empty() && store.has_picture(&stored) {
-                    parsed.detail.images.insert(url.clone(), stored);
-                } else {
-                    missing.push(url.clone());
-                }
-            }
-            let detail = Mutex::new(parsed.detail.clone());
-            send.unbounded_send(News::Text(Box::new(parsed))).ok();
-            let missing = Mutex::new(missing.into_iter());
-            std::thread::scope(|threads| {
-                for _ in 0..PICTURES_AT_ONCE {
-                    threads.spawn(|| {
-                        loop {
-                            let Some(url) = missing.lock().unwrap().next() else { break };
-                            let read = picture_source(&url, &places).map(|at| source.picture(at));
-                            let file = match read {
-                                Some(Ok(bytes)) => {
-                                    store.save_picture(&owner, &name, &url, &bytes).ok()
-                                }
-                                Some(Err(Fault::Offline)) => {
-                                    // Read again the next time it is opened.
-                                    detail.lock().unwrap().as_of = 0;
-                                    None
-                                }
-                                _ => None,
-                            };
-                            let file = file.unwrap_or_default();
-                            detail.lock().unwrap().images.insert(url.clone(), file.clone());
-                            send.unbounded_send(News::Picture(url, file)).ok();
-                        }
-                    });
-                }
-            });
-            store.save_detail(&owner, &name, &item, &detail.into_inner().unwrap())?;
-            Ok::<_, Fault>(())
+            bring(&*source, &store, (&owner, &name), &item, &had, &send)
         });
         reading.renewing = Some(cx.spawn(async move |this, cx| {
             while let Some(news) = news.next().await {
@@ -325,6 +344,9 @@ impl Dashboard {
                         cx.notify();
                     }
                     None if fault == Fault::Offline => this.show(only(lang.offline()), cx),
+                    None if fault == Fault::Sso => {
+                        this.show(only(&format!("{}. {}", lang.sso(), lang.sso_help())), cx)
+                    }
                     None => this.show(only(&format!("{}. {fault}", lang.trouble())), cx),
                 }
             })
@@ -892,6 +914,8 @@ impl Dashboard {
             out.push(self.card().child(heading(said)).child(jump).into_any_element());
         }
 
+        let mono = cx.theme().mono_font_family.clone();
+        const SHOWN_SHARED: usize = 4;
         let clashes = repo.clashes().into_iter().enumerate().filter_map(|(n, clash)| {
             let own = clash.prs.iter().position(|pr| std::ptr::eq(*pr, item))?;
             let order = clash.prs.iter().enumerate();
@@ -899,9 +923,48 @@ impl Dashboard {
             let at = repo.items.iter().position(|i| std::ptr::eq(i, *other))?;
             let text = format!("{} {}", other.reference(), other.title);
             let first = if place < own { lang.merge_before() } else { lang.merge_after() };
-            let note = format!("{}, {first}", lang.changed_files(clash.files));
-            let jump = self.jump(format!("clash/{n}"), (reading.at.0, at), text, cx);
-            Some(jump.child(div().flex_none().text_color(p.mid).child(note)).test_support())
+            let note = if clash.files.len() > 1 {
+                format!("{}, {first}", lang.changed_files(clash.files.len()))
+            } else {
+                first.to_string()
+            };
+            let jump = self
+                .jump(format!("clash/{n}"), (reading.at.0, at), text.clone(), cx)
+                .aria_label(format!("{text}, {note}, {}", clash.files.join(", ")))
+                .child(div().flex_none().text_color(p.mid).child(note))
+                .tooltip(ui::tip_files(p, lang, &clash.files))
+                .test_support();
+            let extra = clash.files.len().saturating_sub(SHOWN_SHARED);
+            let chips = div()
+                .id(("clash-files", n))
+                .pl(px(30.))
+                .pt(px(2.))
+                .pb(px(4.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .children(
+                    clash
+                        .files
+                        .iter()
+                        .take(SHOWN_SHARED)
+                        .map(|path| ui::file_chip(p, mono.clone(), *path, 0)),
+                )
+                .when(extra > 0, |d| {
+                    let more = lang.more(extra);
+                    d.child(
+                        div()
+                            .id(("clash-more", n))
+                            .aria_label(more.clone())
+                            .text_size(px(text::XS))
+                            .text_color(p.mid)
+                            .child(more)
+                            .test_support(),
+                    )
+                })
+                .tooltip(ui::tip_files(p, lang, &clash.files));
+            Some(div().flex().flex_col().child(jump).child(chips))
         });
         let clashes: Vec<_> = clashes.collect();
         if !clashes.is_empty() {
@@ -923,7 +986,6 @@ impl Dashboard {
             out.push(card.into_any_element());
         }
 
-        let mono = cx.theme().mono_font_family.clone();
         for (n, failure) in page.detail.failures.iter().enumerate() {
             let notes = failure.notes.iter().take(3).enumerate().map(|(i, note)| {
                 div()
@@ -1166,4 +1228,135 @@ fn alerts(p: Palette, lang: Lang) -> MarkdownExtensions {
                 )
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DECODING, News, PICTURES_AT_ONCE, Picture, bring, parse};
+    use crate::{Dashboard, Library};
+    use atalaya_core::{Detail, Kind, Lang, Snapshot};
+    use atalaya_github::{Fault, Home, Source};
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
+    use std::{
+        collections::HashMap,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    fn board() -> Snapshot {
+        serde_json::from_str(include_str!("../../../fixtures/board.json")).unwrap()
+    }
+
+    /// The reader is closed while the first pictures of a text come, or its words if it has none.
+    struct Closing {
+        pictures: usize,
+        reader: Mutex<Option<UnboundedReceiver<News>>>,
+        asked: AtomicUsize,
+    }
+
+    impl Source for Closing {
+        fn graphql(&self, _: &str) -> Result<Value, Fault> {
+            if self.pictures == 0 {
+                self.reader.lock().unwrap().take();
+            }
+            let all = |say: fn(usize) -> String| (0..self.pictures).map(say).collect::<String>();
+            let body = all(|n| format!("![foto](https://example.com/{n}.png)\n\n"));
+            let html = all(|n| {
+                format!(
+                    "<img src=\"https://camo.githubusercontent.com/{n}\" data-canonical-src=\"https://example.com/{n}.png\">"
+                )
+            });
+            let none = json!({"pageInfo": {"hasNextPage": false}, "nodes": []});
+            Ok(json!({"repository": {"it": {"author": {"login": "ana"}, "body": body,
+                "bodyHTML": html, "updatedAt": "2026-01-01T00:00:00Z", "additions": 0,
+                "deletions": 0, "comments": none, "reviews": none, "reviewThreads": none}}}))
+        }
+
+        fn rest(&self, _: &str) -> Result<String, Fault> {
+            Ok("[]".into())
+        }
+
+        fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+            self.reader.lock().unwrap().take();
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![0])
+        }
+    }
+
+    /// Closes the reader of a text and gives how many pictures it asked for, the text that was kept
+    /// and how many pictures stay when its repo leaves the board.
+    fn close(pictures: usize) -> (usize, Detail, usize) {
+        let folder =
+            std::env::temp_dir().join(format!("atalaya-closing-{pictures}-{}", std::process::id()));
+        let store = Home { folder: folder.clone() }.store("ana").unwrap();
+        let board = board();
+        let mut items = board.spaces[0].repos.iter().flat_map(|r| &r.items);
+        let item = items.find(|i| i.kind == Kind::Pr).unwrap();
+        let (send, reader) = unbounded();
+        let source =
+            Closing { pictures, reader: Mutex::new(Some(reader)), asked: AtomicUsize::new(0) };
+        bring(&source, &store, ("ana", "faro"), item, &HashMap::new(), &send).unwrap();
+        let library = Library::beside(&store.board_file());
+        let kept = library.read("ana", "faro", item).unwrap();
+        store.clean(&board).unwrap();
+        let images = std::fs::read_dir(folder.join("accounts/ana/images"));
+        let stay = images.map_or(0, |files| files.count());
+        std::fs::remove_dir_all(folder).ok();
+        (source.asked.into_inner(), kept.expect("the text is kept"), stay)
+    }
+
+    #[test]
+    fn a_closed_reader_asks_for_no_more_pictures() {
+        let (asked, kept, stay) = close(3 * PICTURES_AT_ONCE);
+        assert!((1..=PICTURES_AT_ONCE).contains(&asked), "asked for {asked}");
+        assert_eq!((kept.as_of, kept.images.len()), (0, asked), "the rest are read next time");
+        assert_eq!(stay, 0, "its pictures leave with its repo");
+    }
+
+    #[test]
+    fn a_closed_reader_keeps_a_whole_text() {
+        let (_, kept, _) = close(0);
+        assert!(kept.as_of > 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_reader_decodes_no_picture(cx: &mut TestAppContext) {
+        const SHOT: &str = "https://example.com/foto.png";
+        let folder = std::env::temp_dir().join(format!("atalaya-turns-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("images")).unwrap();
+        image::GrayImage::new(1, 1).save(folder.join("images/foto.png")).unwrap();
+        let library = Library::beside(&folder.join("board.json"));
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Dashboard::new(board(), library, Lang::Es, false, window, cx)
+        });
+        // Every picture waits for its turn until these end.
+        let turns: Vec<_> = std::iter::from_fn(|| DECODING.try_acquire()).collect();
+        let open = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.open_item((0, 0), window, cx));
+            cx.run_until_parked();
+            let detail = Detail {
+                body: format!("![foto]({SHOT})"),
+                images: [(SHOT.into(), "foto.png".into())].into(),
+                ..Detail::default()
+            };
+            view.update(cx, |this, cx| this.show(parse(detail, "ana/faro", Kind::Pr), cx));
+            cx.run_until_parked();
+            view.read_with(cx, |this, _| {
+                this.reading.as_ref().unwrap().page.as_ref().unwrap().pictures.clone()
+            })
+        };
+        let left = open(cx);
+        assert!(matches!(left.get(SHOT), Picture::Loading));
+        let shown = open(cx);
+        drop(turns);
+        cx.run_until_parked();
+        std::fs::remove_dir_all(folder).unwrap();
+        assert!(matches!(shown.get(SHOT), Picture::Ready { .. }));
+        assert!(!matches!(left.get(SHOT), Picture::Ready { .. }), "nobody frees it any more");
+    }
 }

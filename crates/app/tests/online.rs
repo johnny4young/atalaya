@@ -25,6 +25,8 @@ struct World {
     down: Option<Fault>,
     /// The issues of faro do not come, so its read breaks halfway.
     half: bool,
+    /// Fails the search for work elsewhere.
+    search: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -151,6 +153,9 @@ impl Source for Fake {
         } else if query.contains("rateLimit") {
             self.pulse(query, &world)
         } else if query.contains("search(") {
+            if let Some(fault) = world.search.clone() {
+                return Err(fault);
+            }
             json!({"recent": {"nodes": []}, "open": {"nodes": []}})
         } else if query.contains("it:") {
             let html = format!(
@@ -447,6 +452,28 @@ fn main() {
     s.load();
     s.capture("29-offline");
     assert!(s.shows("faro: 1 PR fallando"));
+
+    // SAML SSO shows localized remediation without closing the session or blocking refreshes.
+    world.lock().unwrap().down = Some(Fault::Sso);
+    s.click("Actualizar");
+    s.load();
+    let chip = |s: &mut Screen| {
+        s.with(|window, _| {
+            use gpui_kit::test::TestQueryExt;
+            window.find_by_label("Actualizar").description().map(str::to_string)
+        })
+    };
+    assert_eq!(chip(&mut s).as_deref(), Some("Requiere SSO"));
+    assert!(!s.shows("Conectar GitHub"));
+    s.point("Hoy");
+    s.point("Actualizar");
+    s.capture("37-sso");
+    world.lock().unwrap().down = None;
+    world.lock().unwrap().asked.clear();
+    s.click("Actualizar");
+    s.load();
+    assert!(asked("rateLimit"));
+    assert_ne!(chip(&mut s).as_deref(), Some("Requiere SSO"));
 
     // A session GitHub turns down is asked for again over the board, without insisting.
     world.lock().unwrap().down = Some(Fault::LoggedOut);
@@ -820,5 +847,44 @@ fn main() {
     assert!(s.shows("Espacio: Personal") && s.is_on("faro: 1 PRs"), "it outlives the space of all");
     assert!(s.shows("Imagen 1"), "and so does what was open");
     drop(s);
+
+    // A per-repo error must not hide a session or backoff fault in the same refresh.
+    let fresh_faro = |world: &Arc<Mutex<World>>, search: Fault| {
+        std::fs::remove_dir_all(&folder).unwrap();
+        let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
+        let ana = Home { folder: folder.clone() }.store("ana").unwrap();
+        ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+        let mut w = world.lock().unwrap();
+        w.me = "ana";
+        w.down = None;
+        w.half = true;
+        w.search = Some(search);
+        w.login = None;
+        w.asked.clear();
+    };
+    fresh_faro(&world, Fault::LoggedOut);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-logged-out");
+    assert!(s.shows("Conectar GitHub"));
+    world.lock().unwrap().asked.clear();
+    s.after(10 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must stop polling after LoggedOut");
+    s.click("Conectar GitHub");
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    drop(s);
+
+    fresh_faro(&world, Fault::Limited);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-limited");
+    world.lock().unwrap().asked.clear();
+    s.after(6 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must wait 10 min after Limited");
+    drop(s);
+
     std::fs::remove_dir_all(folder).unwrap();
 }
