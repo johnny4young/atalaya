@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 const DAY: i64 = 86_400;
@@ -24,6 +24,10 @@ const EARLIER_RELEASES: i64 = 60 * DAY;
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
 /// Open Dependabot alerts loaded per repo before reporting truncation.
 const MOST_ALERTS: usize = 200;
+/// Files of a PR that come in one page, the most GitHub gives.
+pub(crate) const FILES: usize = 100;
+/// Files read of one PR, both for the overlaps and for its text.
+pub(crate) const MOST_FILES: usize = 500;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
@@ -46,6 +50,11 @@ pub struct Mark {
     pub alerts_at: i64,
     /// The first alerts there were then. One that closes lets another in.
     pub alerts: BTreeSet<usize>,
+    /// PRs whose first page of files came full, until all are read. None in what was stored
+    /// before the other pages were read.
+    pub files: Option<BTreeSet<String>>,
+    /// When reading it stopped a refresh. Until it reads well, it goes after the rest.
+    pub halted: i64,
 }
 
 /// The board with what it takes to continue it.
@@ -168,9 +177,9 @@ const ACTOR: &str = "author{__typename login}";
 
 fn listing(kind: Kind) -> String {
     let own = match kind {
-        Kind::Pr => {
-            "mergedAt additions deletions isDraft files(first:100){nodes{path}} labels(first:10){nodes{name}}"
-        }
+        Kind::Pr => &format!(
+            "mergedAt additions deletions isDraft files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
+        ),
         _ => "labels(first:10){nodes{name}}",
     };
     format!(
@@ -211,7 +220,7 @@ pub fn refresh(
         .collect();
     let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
 
-    let jobs: Vec<_> = places
+    let mut jobs: Vec<_> = places
         .iter()
         .zip(parts)
         .map(|(&at, from)| {
@@ -220,12 +229,15 @@ pub fn refresh(
             (at, owner, saved.board.spaces[at.0].repos[at.1].clone(), mark, from)
         })
         .collect();
+    // Or the same one could keep the others from ever being read.
+    jobs.sort_by_key(|job| job.3.halted);
     let mut new = jobs.iter().filter(|job| !job.3.whole).count();
     let jobs = Mutex::new(jobs.into_iter());
+    let halt = OnceLock::new();
     let (send, done) = std::sync::mpsc::channel();
     std::thread::scope(|threads| {
         for _ in 0..AT_ONCE {
-            let (send, jobs, me) = (send.clone(), &jobs, &me);
+            let (send, jobs, halt, me) = (send.clone(), &jobs, &halt, &me);
             threads.spawn(move || {
                 loop {
                     let Some((at, owner, mut repo, mut mark, pulse)) = jobs.lock().unwrap().next()
@@ -233,9 +245,19 @@ pub fn refresh(
                         break;
                     };
                     let first = !mark.whole;
+                    // After a halt each repo still takes what the pulse brought, and asks nothing.
+                    let halted = halt.get().map(Halted);
+                    let source = halted.as_ref().map_or(source, |halted| halted as &dyn Source);
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
                     mark.halfway = result.is_err() && (first || mark.halfway);
+                    match &result {
+                        Ok(()) => mark.halted = 0,
+                        Err(fault) if fault.reach() > 0 && halt.set(fault.clone()).is_ok() => {
+                            mark.halted = now;
+                        }
+                        Err(_) => {}
+                    }
                     send.send((at, owner, repo, mark, first, result)).ok();
                 }
             });
@@ -259,8 +281,7 @@ pub fn refresh(
     });
 
     // What is wrong with one repo must not stop the rest.
-    let answers =
-        report.failed.iter().all(|(_, fault)| matches!(fault, Fault::Gone | Fault::Other(_)));
+    let answers = report.failed.iter().all(|(_, fault)| fault.reach() == 0);
     if now - saved.mine_at >= MINE_EVERY && answers {
         match elsewhere(source, &saved.board.spaces, &me, since) {
             Ok(repos) => {
@@ -278,6 +299,29 @@ pub fn refresh(
     saved.me = me;
     saved.board.now = now;
     Ok(report)
+}
+
+/// Answers every question with the fault that halted the refresh.
+struct Halted<'a>(&'a Fault);
+
+impl Source for Halted<'_> {
+    fn graphql(&self, _: &str) -> Result<Value, Fault> {
+        Err(self.0.clone())
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        Err(self.0.clone())
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        Err(self.0.clone())
+    }
+}
+
+/// Of two reads that both ran, tells the fault that reaches further, or else the first.
+fn both(a: Result<(), Fault>, b: Result<(), Fault>) -> Result<(), Fault> {
+    match (a, b) {
+        (Err(a), Err(b)) if b.reach() > a.reach() => Err(b),
+        (a, b) => a.and(b),
+    }
 }
 
 /// A repo and what is asked about it.
@@ -327,7 +371,7 @@ fn pulse(
             break;
         }
         let found = match ask(group) {
-            Err(fault @ Fault::Other(_)) => {
+            Err(fault @ (Fault::Other(_) | Fault::Sso)) => {
                 last = fault.clone();
                 if alone >= MOST_ALONE {
                     break;
@@ -345,9 +389,9 @@ fn pulse(
         };
         for (&n, mut found) in group.iter().zip(found) {
             let again = group.len() > 1 && alone < MOST_ALONE;
-            if again && matches!(found, Err(Fault::Other(_))) {
+            if again && matches!(found, Err(Fault::Other(_) | Fault::Sso)) {
                 found = match ask(&[n]) {
-                    Err(fault @ Fault::Other(_)) => Err(fault),
+                    Err(fault @ (Fault::Other(_) | Fault::Sso)) => Err(fault),
                     one => {
                         answered = true;
                         one?.remove(0)
@@ -356,12 +400,12 @@ fn pulse(
             }
             let key = &asks[n].0;
             match &found {
-                Err(fault @ Fault::Other(_)) if again || group.len() == 1 => {
+                Err(fault @ (Fault::Other(_) | Fault::Sso)) if again || group.len() == 1 => {
                     alone += 1;
                     last = fault.clone();
                     stuck.insert(key.clone(), now);
                 }
-                Err(Fault::Other(_)) => {}
+                Err(Fault::Other(_) | Fault::Sso) => {}
                 _ => {
                     stuck.remove(key);
                 }
@@ -400,6 +444,8 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn read(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
+        let full = repo.items.iter().filter(|i| i.files.len() == FILES).map(|i| i.id.clone());
+        let cut = mark.files.get_or_insert_with(|| full.collect());
         let first = |path: &str| nodes(pulse, path).next().map(|n| text(n, "/updatedAt"));
         for (kind, last, open) in [
             (Kind::Pr, first("/lastPull/nodes"), number(pulse, "/pullRequests/totalCount")),
@@ -408,12 +454,12 @@ impl Reader<'_> {
             let known = if kind == Kind::Pr { &mark.prs } else { &mark.issues };
             let last = last.unwrap_or_default().to_string();
             if last != *known {
-                self.moved(repo, kind, known)?;
+                self.moved(repo, kind, known, cut)?;
             }
             let count = |repo: &Repo| repo.items.iter().filter(|i| i.is_open(kind)).count();
             // Transferred and deleted ones leave without a trace, so the total gives them away.
             if !mark.whole || count(repo) != open {
-                self.open(repo, kind)?;
+                self.open(repo, kind, cut)?;
             }
             *(if kind == Kind::Pr { &mut mark.prs } else { &mut mark.issues }) = last;
         }
@@ -451,12 +497,13 @@ impl Reader<'_> {
         }
 
         let checked = self.pulse(repo, mark, pulse);
+        let files = mark.files.as_mut().map_or(Ok(()), |cut| self.more_files(repo, cut));
         self.forget(repo);
         repo.derive(self.now);
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        counted.and(checked)
+        both(both(counted, checked), files)
     }
 
     fn pages(
@@ -500,7 +547,13 @@ impl Reader<'_> {
     }
 
     /// PRs or issues that changed after `known`, or since the oldest day shown.
-    fn moved(&self, repo: &mut Repo, kind: Kind, known: &str) -> Result<(), Fault> {
+    fn moved(
+        &self,
+        repo: &mut Repo,
+        kind: Kind,
+        known: &str,
+        cut: &mut BTreeSet<String>,
+    ) -> Result<(), Fault> {
         let name = repo.name.clone();
         let oldest = iso(self.since);
         let known = if known.is_empty() { &oldest } else { known };
@@ -511,13 +564,13 @@ impl Reader<'_> {
             // The same second is read again: another change may share it.
             let new = text(node, "/updatedAt") >= known;
             if new {
-                put(repo, item(node, kind, self.me));
+                put_listed(repo, item(node, kind, self.me), cut);
             }
             new
         })
     }
 
-    fn open(&self, repo: &mut Repo, kind: Kind) -> Result<(), Fault> {
+    fn open(&self, repo: &mut Repo, kind: Kind, cut: &mut BTreeSet<String>) -> Result<(), Fault> {
         let name = repo.name.clone();
         let mut open = HashSet::new();
         let (field, size) = if kind == Kind::Pr { ("pullRequests", 40) } else { ("issues", 100) };
@@ -528,12 +581,47 @@ impl Reader<'_> {
             |n| {
                 let item = item(n, kind, self.me);
                 open.insert(item.id.clone());
-                put(repo, item);
+                put_listed(repo, item, cut);
                 true
             },
         )?;
         repo.items.retain(|i| !i.is_open(kind) || open.contains(&i.id));
         Ok(())
+    }
+
+    /// Reads all the files of the PRs in `cut`, and leaves there the ones that fail.
+    fn more_files(&self, repo: &mut Repo, cut: &mut BTreeSet<String>) -> Result<(), Fault> {
+        let mut result = Ok(());
+        cut.retain(|id| {
+            // Only what is wrong with one PR lets the others be read.
+            if result.as_ref().is_err_and(|fault: &Fault| fault.reach() > 0) {
+                return true;
+            }
+            let Some(pr) = repo.items.iter_mut().find(|i| i.is_open(Kind::Pr) && i.id == *id)
+            else {
+                return false;
+            };
+            let field = format!("pullRequest(number:{id}){{files(first:{FILES}AFTER)");
+            let mut files = vec![];
+            let read = self.pages(
+                &repo.name,
+                &field,
+                "pageInfo{hasNextPage endCursor} nodes{path}",
+                |f| {
+                    files.push(text(f, "/path").into());
+                    files.len() < MOST_FILES
+                },
+            );
+            match read {
+                Ok(()) => pr.files = files,
+                Err(fault) => {
+                    result = Err(fault);
+                    return true;
+                }
+            }
+            false
+        });
+        result
     }
 
     /// Adds the commits between the known head and the new one. A merge brings old dates, so
@@ -550,7 +638,7 @@ impl Reader<'_> {
                 let answer: Value = match self.source.rest(&path) {
                     Ok(answer) => serde_json::from_str(&answer).unwrap_or_default(),
                     // The old head may be gone after a forced push, or be too far to compare.
-                    Err(Fault::Gone | Fault::Other(_)) => break,
+                    Err(Fault::Gone | Fault::Sso | Fault::Other(_)) => break,
                     Err(fault) => return Err(fault),
                 };
                 let total = number(&answer, "/total_commits");
@@ -680,7 +768,7 @@ impl Reader<'_> {
                 repo.ready.push(id);
             }
         }
-        alerts_read.and(whole)
+        both(alerts_read, whole)
     }
 
     /// The first alerts come with every question; the rest, when something says they changed.
@@ -787,6 +875,18 @@ fn elsewhere(
     repos.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
     repos.iter_mut().for_each(|r| r.items.sort_by_key(|i| -i.opened));
     Ok(repos)
+}
+
+/// Like `put`, but keeps the files known past the first page until all are read again.
+fn put_listed(repo: &mut Repo, mut new: Item, cut: &mut BTreeSet<String>) {
+    if new.files.len() == FILES {
+        cut.insert(new.id.clone());
+        let old = repo.items.iter_mut().find(|i| i.kind == new.kind && i.id == new.id);
+        if let Some(old) = old.filter(|old| old.files.len() > FILES) {
+            new.files = std::mem::take(&mut old.files);
+        }
+    }
+    put(repo, new);
 }
 
 /// Adds an item, or changes the one that was there without losing what only the pulse knows.

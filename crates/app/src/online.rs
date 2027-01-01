@@ -16,6 +16,7 @@ use atalaya_github::{
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
+    cmp::Reverse,
     collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -89,6 +90,7 @@ impl Online {
     fn failed(&mut self, fault: Fault) {
         if matches!(fault, Fault::NoGh | Fault::LoggedOut) {
             self.refused = true;
+            self.fault = None;
             let old = self.connect.old.clone().filter(|_| fault == Fault::LoggedOut);
             self.access = Access::Closed(old.unwrap_or(fault));
         } else {
@@ -106,8 +108,26 @@ pub(crate) fn said(fault: &Fault, lang: Lang) -> &'static str {
     match fault {
         Fault::Offline => lang.offline(),
         Fault::Limited => lang.limited(),
+        Fault::Sso => lang.sso(),
         _ => lang.trouble(),
     }
+}
+
+fn freshness_details(
+    lang: Lang,
+    hour: Option<&str>,
+    fault: Option<&Fault>,
+    gone: &[String],
+) -> String {
+    let mut details = vec![];
+    details.extend(hour.map(|hour| lang.updated_at(hour)));
+    match fault {
+        Some(Fault::Sso) => details.push(lang.sso_help().into()),
+        Some(Fault::Other(why)) => details.push(why.clone()),
+        _ => {}
+    }
+    details.extend(gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
+    details.join(". ")
 }
 
 /// What was kept of an account, ready to go on with it.
@@ -544,7 +564,6 @@ impl Dashboard {
         let again = std::mem::take(&mut online.again) || !current;
         match done {
             Ok((board, me, report)) => {
-                online.connect = Default::default();
                 online.me = me;
                 online.created = report.created;
                 online.pause = if report.left < RESERVE { report.resets } else { 0 };
@@ -558,11 +577,6 @@ impl Dashboard {
                 }
                 let failed_keys: HashSet<String> =
                     gone.iter().chain(&failed).map(|(repo, _)| repo.clone()).collect();
-                online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
-                online.fault = failed.into_iter().next().map(|(_, fault)| fault);
-                if online.fault.is_none() {
-                    online.at = board.now;
-                }
                 if current {
                     if online.settings.notifications && !window.is_window_active() {
                         let notices = detect(&online.baseline, &board);
@@ -571,6 +585,24 @@ impl Dashboard {
                         }
                     }
                     online.baseline.advance(&board, &failed_keys);
+                }
+                online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
+                let faults = failed.into_iter().map(|(_, fault)| fault);
+                let worst = faults.min_by_key(|fault| Reverse(fault.reach()));
+                if let Some(fault @ (Fault::NoGh | Fault::LoggedOut)) = worst {
+                    online.failed(fault);
+                    if current {
+                        self.replace(board, window, cx);
+                    }
+                    self.schedule(window, cx);
+                    return cx.notify();
+                }
+                online.connect = Default::default();
+                online.fault = worst;
+                if online.fault.is_none() {
+                    online.at = board.now;
+                }
+                if current {
                     self.replace(board, window, cx);
                 }
                 self.look_for_version(cx);
@@ -767,15 +799,10 @@ impl Dashboard {
             (None, Some(trouble)) => (Icon::Attention, p.attention, trouble.to_string()),
             _ => (Icon::Refresh, p.mid, hour.clone().unwrap_or_else(|| lang.loading().into())),
         };
-        let mut details = vec![];
-        details.extend(hour.map(|hour| lang.updated_at(&hour)));
-        if let Some(Fault::Other(why)) = &online.fault {
-            details.push(why.clone());
-        }
-        details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
-        let details = details.join(". ");
+        let details = freshness_details(lang, hour.as_deref(), online.fault.as_ref(), &online.gone);
         let label = if closed { lang.connect() } else { lang.refresh() };
         let chip = ui::button(p, "refresh", label, On::Ground)
+            .when(!closed, |b| b.aria_description(text.clone()))
             .px(px(control::PAD))
             .text_color(tone)
             .when(online.busy.is_some(), |d| d.opacity(0.6))
@@ -784,5 +811,29 @@ impl Dashboard {
             .tooltip(ui::tip_keys(p, details, keys::REFRESH))
             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         Some(chip.test_support().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Lang, freshness_details, said};
+
+    #[test]
+    fn sso_label_and_tooltip_are_localized_without_affecting_other_faults() {
+        assert_eq!(said(&Fault::Sso, Lang::En), "SSO required");
+        assert_eq!(said(&Fault::Sso, Lang::Es), "Requiere SSO");
+
+        let en = freshness_details(Lang::En, Some("10:00"), Some(&Fault::Sso), &[]);
+        assert!(en.contains("gh auth refresh -h github.com"), "{en}");
+        let es = freshness_details(Lang::Es, Some("10:00"), Some(&Fault::Sso), &[]);
+        assert!(es.contains("Autoriza SSO"), "{es}");
+        assert!(es.contains("gh auth refresh -h github.com"), "{es}");
+
+        let other =
+            freshness_details(Lang::En, Some("10:00"), Some(&Fault::Other("boom".into())), &[]);
+        assert!(other.contains("boom") && !other.contains("gh auth refresh"), "{other}");
+
+        let offline = freshness_details(Lang::En, Some("10:00"), Some(&Fault::Offline), &[]);
+        assert!(!offline.contains("gh auth refresh"), "{offline}");
     }
 }
