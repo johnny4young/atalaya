@@ -194,6 +194,7 @@ fn main() {
     reading();
     overlap_caps();
     truncated_alerts();
+    no_spaces();
     keyboard();
     twins();
     if cfg!(target_os = "macos") {
@@ -468,6 +469,14 @@ fn truncated_alerts() {
         s.shows("Showing 200 of 240 open alerts"),
         "folded security section still shows truncation note"
     );
+}
+
+/// A board from a file may bring no space at all.
+fn no_spaces() {
+    let board = Snapshot { now: 0, last_visit: 0, spaces: vec![] };
+    Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside("board.json".as_ref()), Lang::Es, false, window, cx)
+    });
 }
 
 /// Opens items in place, looks at their pictures and copies them.
