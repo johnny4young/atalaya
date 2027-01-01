@@ -8,7 +8,9 @@ mod store;
 mod sync;
 mod text;
 
-pub use gh::{Door, Fault, Gh, GhDoor, Install, NEEDED, Source, access, first, install, log_in};
+pub use gh::{
+    Door, Fault, Gh, GhDoor, Install, NEEDED, Seek, Source, access, first, install, log_in,
+};
 pub use release::{REPO, newer};
 pub use repos::{Listed, active, list};
 pub use store::{Home, Own, Pick, Settings, Store};
@@ -20,6 +22,11 @@ use serde_json::Value;
 
 fn text<'a>(node: &'a Value, path: &str) -> &'a str {
     node.pointer(path).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Quotes a string for a GraphQL double-quoted string literal.
+fn quote(text: &str) -> String {
+    serde_json::to_string(text).expect("string serializes")
 }
 
 fn number(node: &Value, path: &str) -> usize {
@@ -35,6 +42,7 @@ fn incomplete() -> Fault {
 fn part<'a>(answer: &'a Value, name: &str) -> Result<&'a Value, Fault> {
     match &answer[name] {
         Value::Null => Err(Fault::Gone),
+        Value::String(why) if crate::gh::is_sso(why) => Err(Fault::Sso),
         Value::String(why) => Err(Fault::Other(why.clone())),
         part => Ok(part),
     }

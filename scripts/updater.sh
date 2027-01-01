@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$(uname -s)" in
   Darwin)
-    name="Sparkle-2.11.1"
-    url="https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/$name.tar.xz"
-    sum="d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98"
+    name="Sparkle-2.11.2"
+    url="https://github.com/sparkle-project/Sparkle/releases/download/2.11.2/$name.tar.xz"
+    sum="5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528"
     ;;
   MINGW* | MSYS* | CYGWIN*)
     name="WinSparkle-0.9.4"
@@ -21,9 +21,9 @@ folder="dist/updater/$name"
 if [ ! -d "$folder" ]; then
   mkdir -p dist/updater
   file="dist/updater/${url##*/}"
-  curl --fail --silent --show-error --location --retry 3 --output "$file" "$url"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --output "$file" "$url"
   if command -v sha256sum > /dev/null; then found="$(sha256sum "$file")"; else found="$(shasum -a 256 "$file")"; fi
-  [ "${found%% *}" = "$sum" ] || { echo "$file is not the one expected" >&2; exit 1; }
+  [ "${found%% *}" = "$sum" ] || { rm -f "$file"; echo "$file is not the one expected" >&2; exit 1; }
   # Under another name until it is whole.
   rm -rf "$folder.part"
   mkdir "$folder.part"
@@ -34,6 +34,9 @@ if [ ! -d "$folder" ]; then
   # The zip has a folder inside.
   [ ! -d "$folder.part/$name" ] || { mv "$folder.part/$name" "$folder.inner"; rm -rf "$folder.part"; mv "$folder.inner" "$folder.part"; }
   mv "$folder.part" "$folder"
+  for old in "dist/updater/${name%%-*}"-*; do
+    [ "$old" = "$folder" ] || [ ! -d "$old" ] || rm -rf "$old"
+  done
   rm "$file"
 fi
 echo "$folder"

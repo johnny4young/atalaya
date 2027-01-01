@@ -1,4 +1,4 @@
-use crate::{Fault, Pick, Source, incomplete, nodes, part, text, when};
+use crate::{Fault, Pick, Source, incomplete, nodes, part, quote, text, when};
 use serde_json::Value;
 
 /// A repo that can be put on the board.
@@ -46,9 +46,10 @@ pub fn list(source: &dyn Source) -> Result<(String, Vec<Listed>), Fault> {
 fn repos_of(source: &dyn Source, owner: &str) -> Result<Vec<Listed>, Fault> {
     let mut all = vec![];
     let mut after = String::new();
+    let owner_q = quote(owner);
     loop {
         let answer = source.graphql(&format!(
-            "{{repositoryOwner(login:\"{owner}\"){{repositories(first:100,ownerAffiliations:[OWNER],orderBy:{{field:PUSHED_AT,direction:DESC}}{after}){{{FIELDS}}}}}}}"
+            "{{repositoryOwner(login:{owner_q}){{repositories(first:100,ownerAffiliations:[OWNER],orderBy:{{field:PUSHED_AT,direction:DESC}}{after}){{{FIELDS}}}}}}}"
         ))?;
         let found = part(part(&answer, "repositoryOwner")?, "repositories")?;
         let flag = |r: &Value, name: &str| r[name].as_bool().unwrap_or(false);
@@ -64,7 +65,7 @@ fn repos_of(source: &dyn Source, owner: &str) -> Result<Vec<Listed>, Fault> {
         if found.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
             return Ok(all);
         }
-        after = format!(",after:\"{}\"", text(found, "/pageInfo/endCursor"));
+        after = format!(",after:{}", quote(text(found, "/pageInfo/endCursor")));
     }
 }
 
