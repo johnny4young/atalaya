@@ -431,6 +431,19 @@ fn main() {
     s.load();
     assert!(!s.shows("viejo: Histórico"));
 
+    let prs_dx = s.left("Ordenar por Bugs") - s.center_x("Ordenar por PRs");
+    let held = s.drag_hold_x("Ordenar por PRs", prs_dx);
+    s.press(keys::REPOS);
+    s.settle();
+    assert!(s.shows("Buscar repos"), "the list of repos opens");
+    s.hold_at(held);
+    s.release_at(held);
+    s.settle();
+    assert_eq!(home.settings().column_order, None, "choosing repos cancels the drag");
+    assert!(s.left("Ordenar por PRs") < s.left("Ordenar por Issues"));
+    s.press("escape");
+    s.settle();
+
     // It refreshes by itself, and says when it cannot.
     world.lock().unwrap().asked.clear();
     s.after(5 * 60 * 1000 + 100);

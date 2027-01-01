@@ -292,8 +292,10 @@ impl Dashboard {
         (self.menu, self.menu_at) = (None, None);
     }
 
+    /// Kept until the button is released, so releasing over the same title does not sort.
     pub(crate) fn cancel_column_drag(&mut self, cx: &mut Context<Self>) {
-        if self.column_drag.take().is_some() {
+        if self.column_drag.is_some() {
+            self.column_drag = Some(ColumnDrag::Cancelled);
             cx.notify();
         }
     }
@@ -429,17 +431,16 @@ impl Dashboard {
         if held.platform || held.control || held.alt {
             return;
         }
-        if key == "escape" && self.column_drag.is_some() {
-            self.column_drag = Some(ColumnDrag::Cancelled);
+        let searching = self.commands.is_some() || self.picker.is_some();
+        if key == "escape" && self.column_drag.is_some() && !searching {
             cx.stop_propagation();
-            cx.notify();
-            return;
+            return self.cancel_column_drag(cx);
         }
         if self.zoom.is_some() {
             cx.stop_propagation();
             return self.picture_key(key, window, cx);
         }
-        if self.commands.is_some() || self.picker.is_some() {
+        if searching {
             // The rest is what the user types in its search.
             match (key, self.commands.is_some()) {
                 ("escape", true) => self.close_commands(window, cx),
@@ -472,7 +473,7 @@ impl Dashboard {
             _ => return,
         };
         cx.stop_propagation();
-        let views: Vec<View> = self.column_order.iter().filter_map(|c| c.view()).collect();
+        let views: Vec<View> = self.columns(window).order.iter().filter_map(|c| c.view()).collect();
         let Some(row) = self.frame.row_of(self.selected.repo.as_deref()) else { return };
         let column = views
             .iter()
@@ -792,6 +793,11 @@ impl Dashboard {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish_column_drag(window, cx)),
+            )
+            // Nothing is hovered after a key, nor under the list of repos.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.finish_column_drag(window, cx)),
             );
         Some(deferred(cover).with_priority(4).into_any_element())
     }
@@ -891,7 +897,14 @@ impl Dashboard {
                             .text_color(if on || dragged { p.ink } else { p.mid })
                             .cursor_pointer()
                             .when(dragged, |d| {
-                                d.rounded(px(radius::SM)).bg(p.soft).border_1().border_color(p.line)
+                                // Ends where the captions start.
+                                let over = px(4.);
+                                d.h(px(control::SM) - over * 2.)
+                                    .mt(over)
+                                    .rounded(px(radius::SM))
+                                    .bg(p.soft)
+                                    .border_1()
+                                    .border_color(p.line)
                             })
                             .hover(|d| d.text_color(p.ink))
                             .active(|d| d.opacity(0.7))
@@ -1004,7 +1017,6 @@ impl Dashboard {
     ) -> AnyElement {
         let p = self.palette;
         let row_h = self.row_h();
-        let x = |col: BoardColumn| px(columns.x(col));
         let widths = self.frame.widths(columns);
         // A zero of a repo that is still being read would be taken for an answer.
         let awaited = row.unread && self.is_reading(&row.name);
@@ -1017,6 +1029,32 @@ impl Dashboard {
                 .absolute()
                 .test_support()
         });
+        // In the order of the titles, which is how a screen reader goes through them.
+        let cells = columns.order.into_iter().filter(|&col| columns.shows(col)).map(|col| {
+            let left = px(columns.x(col));
+            let cell =
+                |cell: Stateful<Div>| Some(cell.left(left).test_support().into_any_element());
+            let column = match col.sort() {
+                Sort::Name => return [cell(self.name(row, cx)), None],
+                Sort::Status => return [cell(self.status(row, columns.w(col), cx)), None],
+                Sort::LastCommit => {
+                    let text = self.caption(row.last_commit.clone());
+                    return [Some(at_last_commit(text, columns).into_any_element()), None];
+                }
+                Sort::Column(column) => column,
+            };
+            let number = self.number(row, column, &row.cells[slot(column)], awaited, columns, cx);
+            let beside = left + px(widths.cell(column) + 4.);
+            let more = match column {
+                Column::Prs => Some(self.chips(row, cx).left(beside).into_any_element()),
+                Column::Unreleased if columns.shows_release => {
+                    let tag = self.caption(row.release.clone()).left(beside);
+                    Some(tag.text_color(p.tone(row.release_tone)).into_any_element())
+                }
+                _ => None,
+            };
+            [cell(number), more]
+        });
         let content = div()
             .id(SharedString::from(format!("row/{}", row.repo.as_deref().unwrap_or(""))))
             .role(Role::Row)
@@ -1026,28 +1064,8 @@ impl Dashboard {
             .h(px(row_h))
             .border_t_1()
             .border_color(p.line)
-            .child(self.name(row, cx).left(x(BoardColumn::Project)).test_support())
-            .child(
-                self.status(row, columns.w(BoardColumn::Status), cx)
-                    .left(x(BoardColumn::Status))
-                    .test_support(),
-            )
-            .children(said)
-            .children(Column::ALL.into_iter().enumerate().map(|(i, column)| {
-                let cell = self.number(row, column, &row.cells[i], awaited, columns, cx);
-                cell.left(x(BoardColumn::from_column(column))).test_support()
-            }))
-            .child(
-                self.chips(row, cx).left(x(BoardColumn::Prs) + px(widths.cell(Column::Prs) + 4.)),
-            )
-            .when(columns.shows_release, |d| {
-                let left = x(BoardColumn::Unreleased) + px(widths.cell(Column::Unreleased) + 4.);
-                let tag = self.caption(row.release.clone()).left(left);
-                d.child(tag.text_color(p.tone(row.release_tone)))
-            })
-            .when(columns.shows_last_commit, |d| {
-                d.child(at_last_commit(self.caption(row.last_commit.clone()), columns))
-            });
+            .children(cells.flatten().flatten())
+            .children(said);
         let to = index as f32 * row_h;
         if row.moved == 0 {
             return content.top(px(to)).into_any_element();

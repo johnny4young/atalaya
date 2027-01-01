@@ -165,10 +165,17 @@ impl Columns {
         if dragged == BoardColumn::Project || !self.shows(dragged) {
             return self.order;
         }
-        let mut order: Vec<_> = self.order.into_iter().filter(|&c| c != dragged).collect();
-        let passed = order.iter().rposition(|&c| self.shows(c) && self.x(c) + self.w(c) / 2. < x);
+        let shown = |&c: &BoardColumn| c != dragged && self.shows(c);
+        let before = self.order.into_iter().take_while(|&c| c != dragged).filter(shown).last();
+        let passed = |&c: &BoardColumn| shown(&c) && self.x(c) + self.w(c) / 2. < x;
         // Never before `Project`.
-        order.insert(passed.unwrap_or(0) + 1, dragged);
+        let after = self.order.into_iter().rfind(passed).unwrap_or(BoardColumn::Project);
+        if before == Some(after) {
+            return self.order;
+        }
+        let mut order: Vec<_> = self.order.into_iter().filter(|&c| c != dragged).collect();
+        let at = order.iter().position(|&c| c == after).map_or(1, |i| i + 1);
+        order.insert(at, dragged);
         order.try_into().expect("every column appears once")
     }
 
@@ -345,6 +352,16 @@ mod tests {
         );
         assert_eq!(after[0], BoardColumn::Project);
         assert_eq!(after.last(), Some(&BoardColumn::Prs));
+    }
+
+    #[test]
+    fn a_column_dropped_where_it_was_changes_nothing() {
+        let mut order = BoardColumn::ALL;
+        order[2..].rotate_right(1);
+        let narrow = Columns::fit(1000., ROOM, order);
+        assert!(!narrow.shows_last_commit && order[2] == BoardColumn::LastCommit);
+        let title = narrow.x(BoardColumn::Prs) + 20.;
+        assert_eq!(narrow.drop_order(BoardColumn::Prs, title), order);
     }
 
     #[test]

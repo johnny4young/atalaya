@@ -701,6 +701,12 @@ fn reorder() {
     let ptr = s.drag_hold_x(prs, dx);
     s.settle();
     s.capture("50-column-dragging");
+    s.press("left");
+    s.settle();
+    assert!(s.is_on("almacen: 20 Issues"), "the arrows follow the order on screen");
+    // Released right after a key, without moving the pointer.
+    s.press("right");
+    s.settle();
     s.release_at(ptr);
     s.settle();
     assert!(s.left(issues) < s.left(prs) && s.left(prs) < s.left(bugs));
@@ -741,6 +747,7 @@ fn reorder() {
     let esc_dx = s.left(issues) - s.center_x(commits);
     s.drag_hold_x(commits, esc_dx);
     s.press("escape");
+    s.hold_at(orig_commits);
     s.release_at(orig_commits);
     s.settle();
     assert!(s.shows("Copiar enlace"), "Escape cancels the drag, not the reading panel");
@@ -798,6 +805,25 @@ fn reorder() {
     cancel.release_at(ptr);
     cancel.settle();
     assert!(cancel.left(prs) < cancel.left(issues), "window deactivation cancels an active drag");
+
+    // The button is still down after those, so releasing over the same title sorts nothing.
+    let title = cancel.with(|w, _| w.find_by_label(prs).bounds().center());
+    cancel.drag_hold_x(prs, cancel_dx);
+    cancel.front(false);
+    cancel.front(true);
+    cancel.hold_at(title);
+    cancel.release_at(title);
+    cancel.settle();
+    assert!(!cancel.is_on(prs), "a drag cancelled by another window does not sort");
+    cancel.drag_hold_x(prs, cancel_dx);
+    cancel.press(keys::COMMANDS);
+    cancel.press("escape");
+    cancel.settle();
+    assert!(!cancel.shows("Cambiar tema, Acción"), "Escape closes the commands");
+    cancel.hold_at(title);
+    cancel.release_at(title);
+    cancel.settle();
+    assert!(!cancel.is_on(prs), "a drag cancelled by the commands does not sort");
 
     let ptr = cancel.drag_hold_x(prs, cancel_dx);
     cancel.with(|window, cx| {

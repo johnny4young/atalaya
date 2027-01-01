@@ -200,6 +200,14 @@ impl Screen {
         self.pull(label, by, 0.)
     }
 
+    /// Moves the pointer to `position` with the left button still down.
+    pub fn hold_at(&mut self, position: Point<Pixels>) {
+        let pressed_button = Some(MouseButton::Left);
+        let to = MouseMoveEvent { position, pressed_button, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
+        self.after(1);
+    }
+
     /// Releases the left mouse button at `position`.
     pub fn release_at(&mut self, position: Point<Pixels>) {
         let up = MouseUpEvent {
@@ -236,10 +244,7 @@ impl Screen {
         self.after(1);
         for part in 1..=4 {
             let position = start + point(px(dx * part as f32 / 4.), px(dy * part as f32 / 4.));
-            let to =
-                MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() };
-            self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
-            self.after(1);
+            self.hold_at(position);
         }
         start + point(px(dx), px(dy))
     }
