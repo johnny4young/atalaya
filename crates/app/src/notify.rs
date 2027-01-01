@@ -162,9 +162,9 @@ impl Dashboard {
     pub fn open_notice(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = parse_tag(tag) else { return };
         let (owner, repo) = match &target {
-            NoticeTarget::Repo { owner, repo }
-            | NoticeTarget::Pr { owner, repo, .. }
-            | NoticeTarget::Alert { owner, repo } => (*owner, *repo),
+            NoticeTarget::Repo { owner, repo } | NoticeTarget::Pr { owner, repo, .. } => {
+                (*owner, *repo)
+            }
         };
         let Some((space_index, row_index)) = find_target(&self.snapshot, self.space, owner, repo)
         else {
@@ -199,7 +199,7 @@ impl Dashboard {
                     );
                 }
             }
-            NoticeTarget::Repo { .. } | NoticeTarget::Alert { .. } => {
+            NoticeTarget::Repo { .. } => {
                 self.select(Selected { repo: Some(name.into()), view: View::Status }, window, cx);
             }
         }

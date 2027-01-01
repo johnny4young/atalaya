@@ -1,12 +1,8 @@
 //! Baseline comparison and tag routing for opt-in desktop notifications.
-use crate::{Alert, Ci, Repo, Severity, Snapshot};
+use crate::{Ci, Repo, Severity, Snapshot};
 use std::collections::{HashMap, HashSet};
 
-/// Matches `vulnerabilityAlerts(first:30,states:OPEN)` in the GraphQL pulse query.
-pub const ALERT_CAP: usize = 30;
-
 type RepoKey = (String, String);
-type AlertKey = (String, Severity, String);
 
 /// Last observed state per own repo, used to emit only new transitions.
 #[derive(Clone, Default, Debug)]
@@ -18,10 +14,8 @@ pub struct Baseline {
 struct RepoState {
     main_failing: bool,
     prs: HashMap<String, Option<Ci>>,
-    alerts: HashSet<AlertKey>,
-    alerts_on: bool,
-    alerts_hidden: bool,
-    alerts_capped: bool,
+    /// Numbers of the Critical and High ones, when all of them are known.
+    alerts: Option<HashSet<usize>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -35,7 +29,6 @@ pub enum Notice {
 pub enum NoticeTarget<'a> {
     Repo { owner: &'a str, repo: &'a str },
     Pr { owner: &'a str, repo: &'a str, id: &'a str },
-    Alert { owner: &'a str, repo: &'a str },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -64,15 +57,10 @@ impl Notice {
 impl RepoState {
     fn of(repo: &Repo) -> Self {
         let prs = repo.open_prs().map(|pr| (pr.id.clone(), pr.ci)).collect();
-        let alerts = repo.alerts.iter().filter(|a| is_high(a.severity)).map(alert_key).collect();
-        Self {
-            main_failing: repo.main_failing,
-            prs,
-            alerts,
-            alerts_on: repo.alerts_on,
-            alerts_hidden: repo.alerts_hidden,
-            alerts_capped: repo.alerts.len() >= ALERT_CAP,
-        }
+        let whole = shows_alerts(repo) && repo.alerts_total.is_none();
+        let high = repo.alerts.iter().filter(|a| is_high(a.severity));
+        let alerts = whole.then(|| high.map(|a| a.number).collect()).flatten();
+        Self { main_failing: repo.main_failing, prs, alerts }
     }
 }
 
@@ -118,27 +106,16 @@ pub fn detect(baseline: &Baseline, snapshot: &Snapshot) -> Vec<Notice> {
                 });
             }
         }
-        if prev.alerts_on
-            && !prev.alerts_hidden
-            && !prev.alerts_capped
-            && repo.alerts_on
-            && !repo.alerts_hidden
-        {
-            let mut seen = HashSet::new();
-            for alert in &repo.alerts {
-                if !is_high(alert.severity) {
-                    continue;
-                }
-                let key = alert_key(alert);
-                if !prev.alerts.contains(&key) && seen.insert(key) {
-                    notices.push(Notice::HighAlert {
-                        owner: owner.into(),
-                        repo: name.into(),
-                        package: alert.package.clone(),
-                        severity: alert.severity,
-                        title: alert.title.clone(),
-                    });
-                }
+        let Some(known) = prev.alerts.as_ref().filter(|_| shows_alerts(repo)) else { continue };
+        for alert in repo.alerts.iter().filter(|a| is_high(a.severity)) {
+            if alert.number.is_some_and(|n| !known.contains(&n)) {
+                notices.push(Notice::HighAlert {
+                    owner: owner.into(),
+                    repo: name.into(),
+                    package: alert.package.clone(),
+                    severity: alert.severity,
+                    title: alert.title.clone(),
+                });
             }
         }
     }
@@ -164,13 +141,9 @@ pub fn coalesce(notices: &[Notice]) -> Option<Coalesced<'_>> {
 }
 
 pub fn parse_tag(tag: &str) -> Option<NoticeTarget<'_>> {
-    if let Some(rest) = tag.strip_prefix("repo:") {
+    if let Some(rest) = tag.strip_prefix("repo:").or_else(|| tag.strip_prefix("alert:")) {
         let (owner, repo) = split_repo(rest)?;
         return Some(NoticeTarget::Repo { owner, repo });
-    }
-    if let Some(rest) = tag.strip_prefix("alert:") {
-        let (owner, repo) = split_repo(rest)?;
-        return Some(NoticeTarget::Alert { owner, repo });
     }
     if let Some(rest) = tag.strip_prefix("pr:") {
         let (full, id) = rest.split_once('#')?;
@@ -190,8 +163,8 @@ fn repo_key(owner: &str, repo: &str) -> RepoKey {
     (owner.to_ascii_lowercase(), repo.to_ascii_lowercase())
 }
 
-fn alert_key(alert: &Alert) -> AlertKey {
-    (alert.package.clone(), alert.severity, alert.title.clone())
+fn shows_alerts(repo: &Repo) -> bool {
+    repo.alerts_on && !repo.alerts_hidden
 }
 
 fn is_high(severity: Severity) -> bool {
@@ -212,7 +185,7 @@ fn own_repos(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &Repo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Item, Kind, Space};
+    use crate::{Alert, Item, Kind, Space};
 
     fn pr(id: &str, title: &str, ci: Option<Ci>) -> Item {
         Item {
@@ -235,8 +208,14 @@ mod tests {
         }
     }
 
-    fn alert(pkg: &str, severity: Severity, title: &str) -> Alert {
-        Alert { package: pkg.into(), severity, fixed_in: None, title: title.into() }
+    fn alert(number: usize, severity: Severity) -> Alert {
+        Alert {
+            number: Some(number),
+            package: "openssl".into(),
+            severity,
+            fixed_in: None,
+            title: format!("alert {number}"),
+        }
     }
 
     fn repo(name: &str) -> Repo {
@@ -255,6 +234,7 @@ mod tests {
             alerts_hidden: false,
             unread: false,
             alerts: vec![],
+            alerts_total: None,
             batches: vec![],
             items: vec![],
         }
@@ -271,7 +251,7 @@ mod tests {
         let mut r = repo("api");
         r.main_failing = true;
         r.items.push(pr("1", "broken", Some(Ci::Failure)));
-        r.alerts.push(alert("openssl", Severity::Critical, "bad"));
+        r.alerts.push(alert(1, Severity::Critical));
         let mut unread = repo("new");
         unread.unread = true;
         unread.main_failing = true;
@@ -383,47 +363,46 @@ mod tests {
     }
 
     #[test]
-    fn alert_guards_prevent_backlog_and_cap_storms() {
-        let mut off = repo("off");
-        off.alerts_on = false;
-        let mut hidden = repo("hidden");
-        hidden.alerts_hidden = true;
-        let mut capped = repo("capped");
-        capped.alerts =
-            (0..ALERT_CAP).map(|i| alert(&format!("pkg-{i}"), Severity::Moderate, "mod")).collect();
-        let mut normal = repo("normal");
-        let first = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![off, hidden, capped, normal.clone()],
-        }]);
-        let base = Baseline::from_snapshot(&first);
+    fn only_new_high_alerts_of_a_list_known_whole_notify() {
+        let high = |numbers: std::ops::Range<usize>| -> Vec<Alert> {
+            numbers.map(|n| alert(n, Severity::High)).collect()
+        };
+        let new_ones = |before: &Repo, after: &Repo| -> Vec<String> {
+            let of = |repo: &Repo| {
+                board(vec![Space {
+                    name: "Personal".into(),
+                    owner: "ana".into(),
+                    repos: vec![repo.clone()],
+                }])
+            };
+            let title = |notice| match notice {
+                Notice::HighAlert { title, .. } => title,
+                other => panic!("{other:?}"),
+            };
+            detect(&Baseline::from_snapshot(&of(before)), &of(after))
+                .into_iter()
+                .map(title)
+                .collect()
+        };
 
-        let mut off2 = repo("off");
-        off2.alerts.push(alert("a", Severity::Critical, "new"));
-        let mut hidden2 = repo("hidden");
-        hidden2.alerts.push(alert("b", Severity::High, "new"));
-        let mut capped2 = repo("capped");
-        capped2.alerts.push(alert("c", Severity::High, "pulled into window"));
-        normal.alerts.push(alert("low", Severity::Low, "ignored"));
-        normal.alerts.push(alert("mod", Severity::Moderate, "ignored"));
-        normal.alerts.push(alert("real", Severity::High, "real alert"));
-        normal.alerts.push(alert("real", Severity::High, "real alert"));
-        let second = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![off2, hidden2, capped2, normal],
-        }]);
-        assert_eq!(
-            detect(&base, &second),
-            vec![Notice::HighAlert {
-                owner: "ana".into(),
-                repo: "normal".into(),
-                package: "real".into(),
-                severity: Severity::High,
-                title: "real alert".into(),
-            }]
-        );
+        // Same package and title, and more than the first page GitHub gives.
+        let before = Repo { alerts: high(0..40), ..repo("api") };
+        let mut after = Repo { alerts: high(0..41), ..repo("api") };
+        after.alerts.push(alert(50, Severity::Moderate));
+        after.alerts.push(alert(51, Severity::Low));
+        assert_eq!(new_ones(&before, &after), ["alert 40"]);
+        assert!(new_ones(&after, &before).is_empty());
+
+        let mut unnumbered = before.clone();
+        unnumbered.alerts[0].number = None;
+        for (why, unknown) in [
+            ("off", Repo { alerts_on: false, ..repo("api") }),
+            ("hidden", Repo { alerts_hidden: true, ..repo("api") }),
+            ("cut short", Repo { alerts_total: Some(300), ..before.clone() }),
+            ("kept without numbers", unnumbered),
+        ] {
+            assert!(new_ones(&unknown, &after).is_empty(), "{why}");
+        }
     }
 
     #[test]
@@ -516,7 +495,7 @@ mod tests {
             parse_tag(&p.tag()),
             Some(NoticeTarget::Pr { owner: "ana", repo: "api", id: "7" })
         );
-        assert_eq!(parse_tag(&a.tag()), Some(NoticeTarget::Alert { owner: "ana", repo: "api" }));
+        assert_eq!(parse_tag(&a.tag()), Some(NoticeTarget::Repo { owner: "ana", repo: "api" }));
         assert_eq!(parse_tag("enabled"), None);
         assert_eq!(parse_tag("summary"), None);
         assert_eq!(parse_tag("repo:bad"), None);

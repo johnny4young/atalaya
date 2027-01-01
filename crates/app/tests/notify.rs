@@ -215,6 +215,7 @@ fn repo(name: &str) -> Repo {
         alerts_hidden: false,
         unread: false,
         alerts: vec![],
+        alerts_total: None,
         batches: vec![],
         items: vec![],
     }
@@ -537,6 +538,7 @@ async fn click_routing_handles_pending_all_space_overlays_and_missing_pr(cx: &mu
     vcx.update(|window, cx| window.dispatch_action(Box::new(keys::OpenCommands), cx));
     cx.run_until_parked();
     vcx.update(|window, cx| window.render_frame(cx));
+    assert!(vcx.update(|window, _| window.try_find_by_label("Notifications, Action").is_some()));
     for tag in ["enabled", "summary", "repo:nobody/missing"] {
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: tag.into(),
