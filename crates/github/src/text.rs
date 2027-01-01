@@ -65,32 +65,25 @@ pub fn fetch(
             detail.added = number(it, "/additions");
             detail.removed = number(it, "/deletions");
             sources(text(it, "/bodyHTML"), &mut pictures);
-            let mut say = |c: &Value,
-                           date: &str,
-                           path: Option<&str>,
-                           resolved: Option<bool>,
-                           outdated: Option<bool>| {
+            let mut say = |c: &Value, date: &str, thread: Option<&Value>| {
                 let (body, at) = (text(c, "/body"), when(c, date));
                 let Some(at) = at.filter(|_| !body.trim().is_empty()) else { return };
                 sources(text(c, "/bodyHTML"), &mut pictures);
-                let path = path.map(String::from);
+                let path = thread.map(|t| text(t, "/path").into());
+                let is = |key| thread.and_then(|t| t.pointer(key)).and_then(Value::as_bool);
                 detail.comments.push(Comment {
                     author: login(&c["author"]),
                     at,
                     body: body.into(),
                     path,
-                    resolved,
-                    outdated,
+                    resolved: is("/isResolved"),
+                    outdated: is("/isOutdated"),
                 });
             };
-            nodes(it, "/comments/nodes").for_each(|c| say(c, "/createdAt", None, None, None));
-            nodes(it, "/reviews/nodes").for_each(|c| say(c, "/submittedAt", None, None, None));
+            nodes(it, "/comments/nodes").for_each(|c| say(c, "/createdAt", None));
+            nodes(it, "/reviews/nodes").for_each(|c| say(c, "/submittedAt", None));
             for thread in nodes(it, "/reviewThreads/nodes") {
-                let path = Some(text(thread, "/path"));
-                let resolved = thread.get("isResolved").and_then(Value::as_bool);
-                let outdated = thread.get("isOutdated").and_then(Value::as_bool);
-                nodes(thread, "/comments/nodes")
-                    .for_each(|c| say(c, "/createdAt", path, resolved, outdated));
+                nodes(thread, "/comments/nodes").for_each(|c| say(c, "/createdAt", Some(thread)));
             }
             detail.comments.sort_by_key(|c| c.at);
             if item.kind == Kind::Pr {

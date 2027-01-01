@@ -118,27 +118,8 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
         detail.comments[1].markdown(&es),
         format!("**b**, {}, `src/b.rs`, resuelto\n\nFixed it\n", es.stamp(1_700_000_020))
     );
-}
 
-#[test]
-fn markdown_omits_empty_failures_and_files() {
-    let repo: Repo = serde_json::from_value(json!({
-        "name": "app", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
-        "release_pending": false, "last_commit": 1, "ready": [], "alerts_on": true, "alerts": [], "batches": [],
-        "items": [],
-    }))
-    .unwrap();
-    let item: Item = serde_json::from_value(json!({
-        "kind": "issue", "id": "3", "title": "Bug", "opened": 1_700_000_000, "touched": 1_700_000_100,
-    }))
-    .unwrap();
-    let detail: Detail = serde_json::from_value(json!({"body": "Details"})).unwrap();
-    let md = detail.markdown(
-        "me",
-        &repo,
-        &item,
-        &Clock::new(1_700_000_200, 1_700_000_000, jiff::tz::TimeZone::UTC, Lang::En),
-    );
-    assert!(!md.contains("## Failing checks"));
-    assert!(!md.contains("## Changed files"));
+    let bare = Detail { failures: vec![], files: vec![], ..detail };
+    let bare_md = bare.markdown("me", &repo, &item, &en);
+    assert!(!bare_md.contains("## Failing checks") && !bare_md.contains("## Changed files"));
 }
