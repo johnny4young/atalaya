@@ -119,6 +119,14 @@ pub struct StackRef {
     pub size: usize,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    ReviewRequired,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Item {
     pub kind: Kind,
@@ -136,8 +144,14 @@ pub struct Item {
     pub closed: Option<i64>,
     #[serde(default, skip_serializing_if = "no")]
     pub merged: bool,
+    #[serde(default, skip_serializing_if = "no")]
+    pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci: Option<Ci>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+    #[serde(default, skip_serializing_if = "no")]
+    pub review_requested: bool,
     #[serde(default, skip_serializing_if = "no")]
     pub conflict: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
