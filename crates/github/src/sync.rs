@@ -622,7 +622,7 @@ impl Reader<'_> {
         let first = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
         let before = std::mem::replace(&mut repo.alerts, first);
         let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
-        let (mut alerts_read, mut keep) = (Ok(()), MOST_ALERTS);
+        let mut alerts_read = Ok(());
         if total > repo.alerts.len() {
             let mut all = vec![];
             // One past the most tells that there are more when the count did not.
@@ -636,16 +636,20 @@ impl Reader<'_> {
             if alerts_read.is_ok() {
                 total = total.max(all.len());
             } else {
-                // What was known must not vanish, nor pass for the whole list: some may be fixed.
-                all.extend(repo.alerts.drain(..).chain(before));
+                // What was known fills the places left, worst first, and never makes the list
+                // whole: some may be fixed.
+                all.append(&mut repo.alerts);
                 let mut seen = HashSet::new();
-                all.retain(|a| a.number.is_some() && seen.insert(a.number));
-                keep = keep.min(total - 1);
+                all.retain(|a| seen.insert(a.number));
+                total = total.max(all.len() + 1);
+                let old = before.into_iter().filter(|a| a.number.is_some());
+                all.extend(old.filter(|a| seen.insert(a.number)));
+                all.truncate(MOST_ALERTS.min(total - 1));
             }
             repo.alerts = all;
         }
         repo.alerts.sort_by_key(|a| a.severity);
-        repo.alerts.truncate(keep);
+        repo.alerts.truncate(MOST_ALERTS);
         repo.alerts_total = (total > repo.alerts.len()).then_some(total);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
