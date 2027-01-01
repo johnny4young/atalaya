@@ -6,8 +6,6 @@ on:
       - "website/**"
       - "docs/**"
       - "**/*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
       - ".github/workflows/website.yml"
   push:
     branches: [main]
@@ -15,8 +13,6 @@ on:
       - "website/**"
       - "docs/**"
       - "**/*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
       - ".github/workflows/website.yml"
 
 permissions:
@@ -50,11 +46,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust
-        run: |
-          components="clippy"
-          [ "$RUNNER_OS" != Linux ] || components="rustfmt,clippy"
-          rustup toolchain install "$RUST" --profile minimal --component "$components"
-          rustup default "$RUST"
+        run: rustup toolchain install "$RUST" --profile minimal --component rustfmt,clippy && rustup default "$RUST"
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
