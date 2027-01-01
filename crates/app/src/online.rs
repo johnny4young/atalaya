@@ -16,6 +16,7 @@ use atalaya_github::{
 use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
+    cmp::Reverse,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -87,6 +88,7 @@ impl Online {
     fn failed(&mut self, fault: Fault) {
         if matches!(fault, Fault::NoGh | Fault::LoggedOut) {
             self.refused = true;
+            self.fault = None;
             let old = self.connect.old.clone().filter(|_| fault == Fault::LoggedOut);
             self.access = Access::Closed(old.unwrap_or(fault));
         } else {
@@ -531,7 +533,6 @@ impl Dashboard {
         let again = std::mem::take(&mut online.again) || !current;
         match done {
             Ok((board, me, report)) => {
-                online.connect = Default::default();
                 online.me = me;
                 online.created = report.created;
                 online.pause = if report.left < RESERVE { report.resets } else { 0 };
@@ -544,7 +545,18 @@ impl Dashboard {
                     }
                 }
                 online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
-                online.fault = failed.into_iter().next().map(|(_, fault)| fault);
+                let faults = failed.into_iter().map(|(_, fault)| fault);
+                let worst = faults.min_by_key(|fault| Reverse(fault.reach()));
+                if let Some(fault @ (Fault::NoGh | Fault::LoggedOut)) = worst {
+                    online.failed(fault);
+                    if current {
+                        self.replace(board, window, cx);
+                    }
+                    self.schedule(window, cx);
+                    return cx.notify();
+                }
+                online.connect = Default::default();
+                online.fault = worst;
                 if online.fault.is_none() {
                     online.at = board.now;
                 }

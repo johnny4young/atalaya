@@ -25,6 +25,8 @@ struct World {
     down: Option<Fault>,
     /// The issues of faro do not come, so its read breaks halfway.
     half: bool,
+    /// Fails the search for work elsewhere.
+    search: Option<Fault>,
     /// Seconds after the start of the last change of the PR.
     changed: i64,
     ci: &'static str,
@@ -151,6 +153,9 @@ impl Source for Fake {
         } else if query.contains("rateLimit") {
             self.pulse(query, &world)
         } else if query.contains("search(") {
+            if let Some(fault) = world.search.clone() {
+                return Err(fault);
+            }
             json!({"recent": {"nodes": []}, "open": {"nodes": []}})
         } else if query.contains("it:") {
             let html = format!(
@@ -821,5 +826,44 @@ fn main() {
     assert!(s.shows("Espacio: Personal") && s.is_on("faro: 1 PRs"), "it outlives the space of all");
     assert!(s.shows("Imagen 1"), "and so does what was open");
     drop(s);
+
+    // A per-repo error must not hide a session or backoff fault in the same refresh.
+    let fresh_faro = |world: &Arc<Mutex<World>>, search: Fault| {
+        std::fs::remove_dir_all(&folder).unwrap();
+        let picks = vec![Pick { owner: "ana".into(), repos: vec!["faro".into()] }];
+        let ana = Home { folder: folder.clone() }.store("ana").unwrap();
+        ana.save_own(&Own { picks, ..Own::default() }).unwrap();
+        let mut w = world.lock().unwrap();
+        w.me = "ana";
+        w.down = None;
+        w.half = true;
+        w.search = Some(search);
+        w.login = None;
+        w.asked.clear();
+    };
+    fresh_faro(&world, Fault::LoggedOut);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-logged-out");
+    assert!(s.shows("Conectar GitHub"));
+    world.lock().unwrap().asked.clear();
+    s.after(10 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must stop polling after LoggedOut");
+    s.click("Conectar GitHub");
+    s.load();
+    assert!(s.shows("Entrar con GitHub"));
+    drop(s);
+
+    fresh_faro(&world, Fault::Limited);
+    let mut s = open(&fake);
+    s.load();
+    s.capture("39-other-limited");
+    world.lock().unwrap().asked.clear();
+    s.after(6 * 60 * 1000);
+    s.load();
+    assert!(world.lock().unwrap().asked.is_empty(), "must wait 10 min after Limited");
+    drop(s);
+
     std::fs::remove_dir_all(folder).unwrap();
 }

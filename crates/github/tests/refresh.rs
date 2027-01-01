@@ -696,6 +696,92 @@ fn the_list_has_every_owner_and_page() {
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
 
+#[test]
+fn a_session_fault_in_a_worker_stops_the_remaining_repos() {
+    for fault in [Fault::LoggedOut, Fault::Limited, Fault::Offline] {
+        let (mut fake, mut saved) = many();
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:40", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        let asked = fake.asked();
+        let worker_calls = asked.iter().filter(|q| !q.contains("rateLimit")).count();
+        assert!(worker_calls <= 5, "expected <= 5 worker calls for {fault:?}, got {worker_calls}");
+        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+        assert!(
+            report.failed.iter().any(|(_, f)| *f == fault),
+            "expected {fault:?} in {:?}",
+            report.failed
+        );
+    }
+}
+
+/// `many`, read once, and then every main branch fails and the first `changed` repos have PR news.
+fn failing(changed: usize) -> (Fake, Saved) {
+    let (fake, mut saved) = many();
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    fake.asked();
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    for n in 0..25 {
+        let repo = &mut answer[format!("r{n}")];
+        repo["defaultBranchRef"] = json!({"target": {"statusCheckRollup": {"state": "FAILURE"}}});
+        if n < changed {
+            repo["lastPull"] = json!({"nodes": [{"updatedAt": iso(NOW)}]});
+        }
+    }
+    let fake = fake.says("rateLimit", answer);
+    (fake.says("pullRequests(first:40", page("pullRequests", vec![])), saved)
+}
+
+#[test]
+fn after_a_session_fault_every_repo_still_takes_what_the_pulse_brought() {
+    let (fake, mut saved) = failing(5);
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    answer["r20"] = Value::Null;
+    let fake = fake.says("rateLimit", answer).fails("pullRequests(first:40", Fault::Limited);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repos = &saved.board.spaces[0].repos;
+    assert_eq!(repos.iter().filter(|r| r.main_failing).count(), 19);
+    assert_eq!(report.failed.iter().filter(|(_, f)| *f == Fault::Limited).count(), 5);
+    assert!(report.failed.contains(&("me/repo20".into(), Fault::Gone)), "{report:?}");
+}
+
+#[test]
+fn a_repo_that_stops_every_refresh_is_read_after_the_rest() {
+    let (mut fake, mut saved) = failing(25);
+    fake.answers.insert(1, ("name:\"repo0\"", Err(Fault::Offline)));
+    for later in 1..=3 {
+        refresh(&fake, &mut saved, NOW + later * 60, &mut |_, _| {}).unwrap();
+    }
+    let behind: Vec<_> = saved.marks.iter().filter(|(_, mark)| mark.prs.is_empty()).collect();
+    assert!(behind.len() == 1 && behind[0].0 == "me/repo0", "{behind:?}");
+}
+
+#[test]
+fn a_session_fault_is_not_hidden_by_what_failed_before_it() {
+    let boom = Fault::Other("boom".into());
+    for (query, before, after) in [
+        ("compare(headRef", boom.clone(), Fault::Limited),
+        (ALERT_PAGES, boom, Fault::LoggedOut),
+        ("compare(headRef", Fault::Offline, Fault::LoggedOut),
+    ] {
+        let (mut fake, mut saved) = first();
+        saved.mine_at = 0;
+        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
+        answer["r0"]["pullRequests"]["totalCount"] = json!(2);
+        answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": 31, "nodes": low(1..=30)});
+        fake = fake
+            .says("rateLimit", answer)
+            .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
+            .says(ALERT_PAGES, alert_page(30, low(1..=30), None))
+            .fails(query, before);
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(after.clone())));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed, [("me/app".to_string(), after)]);
+        // What the first question brought is kept, fault or not.
+        assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+        assert!(!fake.asked().iter().any(|q| q.contains("search(")), "elsewhere() is skipped");
+    }
+}
+
 fn vuln(number: usize, severity: &str) -> Value {
     json!({
         "number": number,

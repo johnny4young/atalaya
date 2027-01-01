@@ -55,6 +55,34 @@ fn a_lost_session_is_told_apart() {
 }
 
 #[test]
+fn rest_separates_the_path_from_gh_flags() {
+    let gh = gh("rest-dash", r#"case "$*" in *' -- --flag-like') echo ok ;; *) exit 9 ;; esac"#);
+    assert_eq!(gh.rest("--flag-like"), Ok("ok\n".into()));
+    let first = |out: &mut dyn std::io::BufRead| {
+        let mut line = String::new();
+        out.read_line(&mut line).ok().filter(|read| *read > 0).map(|_| line)
+    };
+    assert_eq!(gh.rest_until("--flag-like", first), Ok(Some("ok\n".into())));
+}
+
+#[test]
+fn logging_in_survives_a_stderr_line_that_is_not_text() {
+    let gh = gh(
+        "login-bytes",
+        r#"[ "$1" = config ] && { echo https; exit 0; }
+[ "$1 $2" = "auth login" ] || exit 9
+printf '\377\376\n' >&2
+echo '! First copy your one-time code: 9Z8Y-7X6W' >&2
+echo 'gh: Bad credentials (HTTP 401)' >&2
+exit 1"#,
+    );
+    let said = Mutex::new(vec![]);
+    let got = log_in(&gh, |code| said.lock().unwrap().push(code));
+    assert_eq!(got, Err(Fault::LoggedOut));
+    assert_eq!(*said.lock().unwrap(), ["9Z8Y-7X6W"]);
+}
+
+#[test]
 fn a_stumble_of_github_is_asked_again() {
     let gh = gh(
         "stumble",
@@ -84,10 +112,58 @@ fn an_old_gh_with_a_session_works_and_is_not_asked_its_version() {
     let gh = gh(
         "old-session",
         r#"[ "$1" = --version ] && { touch "$0.asked"; echo 'gh version 2.17.0'; exit 0; }
-[ "$*" = "auth token --hostname=github.com" ]"#,
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+echo 'unknown flag: --no-refresh' >&2; exit 1"#,
     );
     assert_eq!(access(&gh), Ok(()));
     assert!(!at("old-session").with_extension("asked").exists());
+}
+
+#[test]
+fn a_session_is_checked_without_renewing_and_without_asking_the_version() {
+    let gh = gh(
+        "new-session",
+        r#"[ "$1" = --version ] && { touch "$0.asked"; exit 1; }
+[ "$*" = "auth token --hostname=github.com --no-refresh" ]"#,
+    );
+    assert_eq!(access(&gh), Ok(()));
+    assert!(!at("new-session").with_extension("asked").exists());
+}
+
+#[test]
+fn a_failed_check_says_why_and_never_asks_again_with_renewal() {
+    for (name, said, expected) in [
+        ("err-no-oauth", "no oauth token found for github.com", Fault::LoggedOut),
+        ("err-keyring", "keyring is locked", Fault::Other("keyring is locked".into())),
+        (
+            "err-connect",
+            "error connecting to api.github.com",
+            Fault::Other("error connecting to api.github.com".into()),
+        ),
+        ("err-bytes", r"bad \377 err", Fault::Other("bad \u{FFFD} err".into())),
+    ] {
+        let script = format!(
+            r#"[ "$1" = --version ] && {{ echo 'gh version 2.108.0'; exit 0; }}
+[ "$*" = "auth token --hostname=github.com" ] && exit 0
+printf '{said}\n' >&2; exit 1"#
+        );
+        assert_eq!(access(&gh(name, &script)), Err(expected), "{name}");
+    }
+}
+
+#[test]
+fn what_gh_leaves_running_does_not_hold_the_check() {
+    let works = gh("left-working", "sleep 12 & exit 0");
+    let old = gh(
+        "left-old",
+        r#"[ "$1" = --version ] && exit 0
+[ "$*" = "auth token --hostname=github.com" ] && { sleep 12 & exit 0; }
+echo 'unknown flag: --no-refresh' >&2; sleep 12 & exit 1"#,
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(access(&works), Ok(()));
+    assert_eq!(access(&old), Ok(()));
+    assert!(start.elapsed() < std::time::Duration::from_secs(8), "{:?}", start.elapsed());
 }
 
 #[test]

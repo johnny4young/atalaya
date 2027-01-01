@@ -621,6 +621,7 @@ version = "0.1.2"
 dependencies = [
  "atalaya-core",
  "dirs 6.0.0",
+ "libc",
  "serde",
  "serde_json",
  "ureq",
