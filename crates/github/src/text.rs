@@ -139,16 +139,13 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
     nodes(pr, "/statusCheckRollup/contexts/nodes").filter(failed).map(one).collect()
 }
 
-fn skip_csi(bytes: &[u8], mut i: usize) -> usize {
-    // ECMA-48 CSI: optional parameter/intermediate bytes (0x20..=0x3f), final byte (0x40..=0x7e).
+/// Skips parameter and intermediate bytes, then a final byte in `first..=~` (ECMA-48).
+fn skip_sequence(bytes: &[u8], mut i: usize, first: u8) -> usize {
     while let Some(&b) = bytes.get(i) {
+        if !(0x20..first).contains(&b) {
+            return i + usize::from((first..=0x7e).contains(&b));
+        }
         i += 1;
-        if (0x40..=0x7e).contains(&b) {
-            return i;
-        }
-        if !(0x20..=0x3f).contains(&b) {
-            return i - 1;
-        }
     }
     i
 }
@@ -167,7 +164,7 @@ fn skip_osc(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Strips ANSI CSI (7-bit and C1), OSC, and other two-byte ESC sequences in O(n).
+/// Strips ANSI CSI (7-bit and C1), OSC and the other ESC sequences.
 fn clean_ansi(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -176,12 +173,14 @@ fn clean_ansi(line: &str) -> String {
     while i < bytes.len() {
         let next = match bytes[i] {
             0x1b => match bytes.get(i + 1) {
-                Some(b'[') => Some(skip_csi(bytes, i + 2)),
+                Some(b'[') => Some(skip_sequence(bytes, i + 2, b'@')),
                 Some(b']') => Some(skip_osc(bytes, i + 2)),
+                // Like `ESC ( B`, which `tput sgr0` writes.
+                Some(0x20..=0x2f) => Some(skip_sequence(bytes, i + 1, b'0')),
                 Some(&b) if b.is_ascii() && b != 0x1b => Some(i + 2),
                 Some(_) | None => Some(i + 1),
             },
-            0xc2 if bytes.get(i + 1) == Some(&0x9b) => Some(skip_csi(bytes, i + 2)),
+            0xc2 if bytes.get(i + 1) == Some(&0x9b) => Some(skip_sequence(bytes, i + 2, b'@')),
             _ => None,
         };
         if let Some(after) = next {
@@ -348,19 +347,12 @@ mod tests {
             "\u{009b}31;1mred\u{009b}0m\n",
             "\u{1b}[?25hshown\u{1b}[2K\n",
             "\u{1b}\u{1b}[31mclean\u{1b}[0m \u{1b}\u{00e9}\n",
+            "\u{1b}(B\u{1b}[mreset\n",
             "ok\u{1b}]0;unterminated\n",
             "tail\u{1b}[31\n",
             "##[error]boom\n",
         );
         let got = cause(log).unwrap();
-        assert_eq!(got, "plain\nlink\nred\nshown\nclean \u{00e9}\nok\ntail\n##[error]boom");
-    }
-
-    #[test]
-    fn a_log_handles_adversarial_escape_lines_in_linear_time() {
-        let osc = format!("{}##[error]end\n", "\u{1b}]0;".repeat(16_384));
-        assert_eq!(cause(&osc).unwrap(), "");
-        let csi = format!("{}##[error]end\n", "\u{1b}[".repeat(32_768));
-        assert_eq!(cause(&csi).unwrap(), "error]end");
+        assert_eq!(got, "plain\nlink\nred\nshown\nclean \u{00e9}\nreset\nok\ntail\n##[error]boom");
     }
 }

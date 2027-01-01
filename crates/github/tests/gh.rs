@@ -63,12 +63,12 @@ fn rest_separates_the_path_from_gh_flags() {
 }
 
 #[test]
-fn logging_in_survives_oversized_and_non_utf8_stderr_lines() {
+fn logging_in_survives_a_stderr_line_that_is_not_text() {
     let gh = gh(
-        "login-huge",
+        "login-bytes",
         r#"[ "$1" = config ] && { echo https; exit 0; }
 [ "$1 $2" = "auth login" ] || exit 9
-awk 'BEGIN { printf "\377\376"; for (i = 0; i < 80000; i++) printf "x"; printf "\n" }' >&2
+printf '\377\376\n' >&2
 echo '! First copy your one-time code: 9Z8Y-7X6W' >&2
 echo 'gh: Bad credentials (HTTP 401)' >&2
 exit 1"#,

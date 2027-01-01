@@ -1,7 +1,6 @@
 use crate::{nodes, text, text::picture_host};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     fmt,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
@@ -16,8 +15,6 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
-const MAX_LINE: usize = 64 * 1024;
-const MAX_ERROR: usize = 64 * 1024;
 /// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
 pub const NEEDED: (u32, u32) = (2, 48);
 
@@ -371,69 +368,6 @@ fn code(line: &str) -> Option<&str> {
     })
 }
 
-/// Reads one line into `buf`, keeping at most `limit` bytes and draining any remainder to `\n`.
-fn read_bounded_line(
-    reader: &mut impl BufRead,
-    buf: &mut Vec<u8>,
-    limit: usize,
-) -> std::io::Result<bool> {
-    buf.clear();
-    let mut eof = false;
-    let mut done = false;
-    while !done {
-        let available = match reader.fill_buf() {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if available.is_empty() {
-            eof = true;
-            break;
-        }
-        let (take, found) = match available.iter().position(|&b| b == b'\n') {
-            Some(at) => (at + 1, true),
-            None => (available.len(), false),
-        };
-        let keep = take.min(limit.saturating_sub(buf.len()));
-        buf.extend_from_slice(&available[..keep]);
-        reader.consume(take);
-        done = found;
-    }
-    if eof && buf.is_empty() {
-        return Ok(false);
-    }
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
-    }
-    if buf.last() == Some(&b'\r') {
-        buf.pop();
-    }
-    Ok(true)
-}
-
-fn push_bounded(out: &mut VecDeque<u8>, line: &[u8], limit: usize) {
-    if limit == 0 {
-        return;
-    }
-    let slice = if line.len() <= limit { line } else { &line[line.len() - limit..] };
-    let sep = usize::from(!out.is_empty() && slice.len() < limit);
-    let drop = (out.len() + sep + slice.len()).saturating_sub(limit);
-    out.drain(..drop.min(out.len()));
-    if sep == 1 {
-        out.push_back(b'\n');
-    }
-    out.extend(slice.iter().copied());
-}
-
-fn decode_tail(buf: &VecDeque<u8>) -> String {
-    let (head, tail) = buf.as_slices();
-    let mut bytes = Vec::with_capacity(buf.len());
-    bytes.extend_from_slice(head);
-    bytes.extend_from_slice(tail);
-    let start = bytes.iter().position(|&b| b & 0xc0 != 0x80).unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
-}
-
 /// Starts `gh`'s own login and waits until the user finishes it. `say` gets the code to type.
 pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
@@ -444,17 +378,16 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let args = ["auth", "login", HOST, "--git-protocol", protocol, "--web", "--skip-ssh-key"];
     let mut command = gh.command(&args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    let mut raw = Vec::new();
-    let mut said = VecDeque::with_capacity(MAX_ERROR);
-    while matches!(read_bounded_line(&mut stderr, &mut raw, MAX_LINE), Ok(true)) {
-        let line = String::from_utf8_lossy(&raw);
+    let mut said = String::new();
+    // By bytes: a line that is not UTF-8 must not end the reading.
+    for line in BufReader::new(child.stderr.take().unwrap()).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
         if let Some(code) = code(&line) {
             say(code.to_string());
         }
-        push_bounded(&mut said, &raw, MAX_ERROR);
+        said += &line;
+        said.push('\n');
     }
-    let said = decode_tail(&said);
     if child.wait().map_err(broken)?.success() { Ok(()) } else { Err(gh.blame(fault(&said))) }
 }
 
@@ -504,46 +437,5 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
-    }
-
-    #[test]
-    fn bounded_line_reader_drains_oversized_lines_and_keeps_the_next() {
-        let mut input = std::io::Cursor::new(b"abcdefghij\r\nnext\nlast".as_slice());
-        let mut buf = Vec::new();
-        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
-        assert_eq!(buf, b"abcd");
-        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
-        assert_eq!(buf, b"next");
-        assert!(read_bounded_line(&mut input, &mut buf, 4).unwrap());
-        assert_eq!(buf, b"last");
-        assert!(!read_bounded_line(&mut input, &mut buf, 4).unwrap());
-    }
-
-    #[test]
-    fn error_buffer_keeps_a_bounded_tail_on_char_boundaries() {
-        let mut out = VecDeque::new();
-        push_bounded(&mut out, "a\u{00e9}b".as_bytes(), 2);
-        assert_eq!(decode_tail(&out), "b");
-        push_bounded(&mut out, b"next", 4);
-        assert_eq!(decode_tail(&out), "next");
-        push_bounded(&mut out, b"xy", 4);
-        assert_eq!(decode_tail(&out), "t\nxy");
-        assert!(out.len() <= 4);
-    }
-
-    #[test]
-    fn error_buffer_handles_many_short_lines_without_regrowing() {
-        let mut out = VecDeque::with_capacity(MAX_ERROR);
-        let cap = out.capacity();
-        for _ in 0..50_000 {
-            push_bounded(&mut out, b"x", MAX_ERROR);
-        }
-        let trailing = b"gh: Bad credentials (HTTP 401)";
-        push_bounded(&mut out, trailing, MAX_ERROR);
-        assert!(out.len() <= MAX_ERROR);
-        assert_eq!(out.capacity(), cap);
-        let text = decode_tail(&out);
-        assert!(text.ends_with("\ngh: Bad credentials (HTTP 401)"));
-        assert_eq!(fault(&text), Fault::LoggedOut);
     }
 }
