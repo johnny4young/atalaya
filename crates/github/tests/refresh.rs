@@ -2,6 +2,7 @@ use atalaya_core::{Ci, Item, Kind, Severity, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 const NOW: i64 = 1_797_979_578;
 
@@ -654,11 +655,17 @@ fn choosing_repos_keeps_what_the_others_had() {
 #[test]
 fn a_text_brings_comments_changes_and_the_failure() {
     let said = |body: &str| json!({"author": {"login": "you", "__typename": "User"}, "body": body, "bodyHTML": "", "createdAt": iso(NOW)});
+    let reviewed = |body: &str| json!({"author": {"login": "rev", "__typename": "User"}, "body": body, "bodyHTML": "", "submittedAt": iso(NOW)});
     let fake = Fake::default()
         .says("it:pullRequest", json!({"repository": {"it": {
             "author": {"login": "me"}, "body": "Text", "bodyHTML": "", "updatedAt": iso(NOW), "additions": 1, "deletions": 0,
-            "comments": {"nodes": [said("Nice"), said("  ")]}, "reviews": {"nodes": []},
-            "reviewThreads": {"nodes": [{"path": "a.rs", "comments": {"nodes": [said("Here")]}}]},
+            "comments": {"nodes": [said("Nice"), said("  ")]},
+            "reviews": {"nodes": [reviewed("LGTM")]},
+            "reviewThreads": {"nodes": [
+                {"path": "a.rs", "isResolved": false, "isOutdated": false, "comments": {"nodes": [said("Here")]}},
+                {"path": "b.rs", "isResolved": true, "isOutdated": true, "comments": {"nodes": [said("Old")]}},
+                {"path": "c.rs", "comments": {"nodes": [said("Legacy")]}}
+            ]},
             "statusCheckRollup": {"contexts": {"nodes": [{"name": "test", "conclusion": "FAILURE", "databaseId": 7, "annotations": {"nodes": []}}]}},
         }}}))
         .says("/pulls/1/files", json!([{"filename": "a.rs", "additions": 1, "deletions": 0, "patch": "+a"}]))
@@ -666,13 +673,30 @@ fn a_text_brings_comments_changes_and_the_failure() {
     let (_, saved) = first();
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW + 9).unwrap();
     assert_eq!((detail.author.as_str(), detail.as_of), ("me", NOW));
-    let comments: Vec<_> =
-        detail.comments.iter().map(|c| (c.body.as_str(), c.path.as_deref())).collect();
-    assert_eq!(comments, [("Nice", None), ("Here", Some("a.rs"))]);
+    let comments: Vec<_> = detail
+        .comments
+        .iter()
+        .map(|c| (c.body.as_str(), c.path.as_deref(), c.resolved, c.outdated))
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            ("Nice", None, None, None),
+            ("LGTM", None, None, None),
+            ("Here", Some("a.rs"), Some(false), Some(false)),
+            ("Old", Some("b.rs"), Some(true), Some(true)),
+            ("Legacy", Some("c.rs"), Some(false), Some(false)),
+        ]
+    );
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);
     assert_eq!(detail.files[0].patch, "+a");
     let asked = fake.asked().remove(0);
-    assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
+    assert!(
+        asked.contains("reviews(last:")
+            && asked.contains("reviewThreads(last:")
+            && asked.contains("isResolved")
+            && asked.contains("isOutdated")
+    );
     // It would take the place of the text that was stored.
     let fake = fake.says("release(", json!({"repository": {"release": null}}));
     let release = find(&saved, Kind::Release, "v1");
@@ -682,15 +706,23 @@ fn a_text_brings_comments_changes_and_the_failure() {
 #[test]
 fn the_list_has_every_owner_and_page() {
     let repo = |name: &str| json!({"name": name, "isPrivate": true, "isArchived": false, "isFork": false, "pushedAt": iso(NOW), "createdAt": iso(NOW)});
+    let orgs = |login: &str, more: bool| json!({"viewer": {"login": "me", "organizations": {"pageInfo": {"hasNextPage": more, "endCursor": "o2"}, "nodes": [{"login": login}]}}});
     let fake = Fake::default()
-        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": [{"login": "team"}]}}}))
+        .says("after:\"o2\"", orgs("club", false))
+        .says("{viewer{", orgs("team", true))
+        .says("\"club\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("kit")]}}}))
         .says("after:\"p2\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("old")]}}}))
         .says("\"me\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": true, "endCursor": "p2"}, "nodes": [repo("app")]}}}))
         .says("\"team\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo("web")]}}}));
     let (me, all) = list(&fake).unwrap();
     assert_eq!(me, "me");
     let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
-    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web")]);
+    assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web"), ("club", "kit")]);
+    // A later page of organizations that does not come keeps what was found.
+    let fake = fake.fails("after:\"o2\"", Fault::Offline);
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
+    let fake = fake.says("after:\"o2\"", json!({"viewer": "a stumble"}));
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
     // Taken as empty, the first run would start with no repos and never say why.
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
@@ -886,6 +918,37 @@ fn a_page_of_files_that_fails_keeps_the_text() {
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
     assert_eq!((detail.body.as_str(), detail.files.len()), ("Text", 100));
     assert_eq!((detail.total_files, detail.as_of), (Some(450), 0), "it is read again");
+}
+
+/// Answers slowly enough for the questions to pile up, and keeps the most there were.
+struct Slow(Fake, AtomicUsize, AtomicUsize);
+
+impl Source for Slow {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        self.2.fetch_max(self.1.fetch_add(1, SeqCst) + 1, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let answer = self.0.graphql(query);
+        self.1.fetch_sub(1, SeqCst);
+        answer
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        unreachable!()
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn the_list_asks_about_few_owners_at_once() {
+    let orgs: Vec<_> = (0..12).map(|n| json!({"login": format!("org{n}")})).collect();
+    let fake = Fake::default()
+        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": orgs}}}))
+        .says("repositoryOwner", json!({"repositoryOwner": {"repositories": {"nodes": []}}}));
+    let slow = Slow(fake, AtomicUsize::new(0), AtomicUsize::new(0));
+    list(&slow).unwrap();
+    assert_eq!(slow.0.asked().len(), 14);
+    assert!(slow.2.load(SeqCst) <= 5, "{} at once", slow.2.load(SeqCst));
 }
 
 #[test]

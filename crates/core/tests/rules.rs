@@ -160,8 +160,10 @@ fn a_repo_climbs_when_it_breaks() {
         name: "s".into(),
         owner: "s".into(),
         repos: vec![repo("a", json!([])), repo("b", json!([pr("1", "success", 1, &[])]))],
+        group: false,
     };
-    let order = |s: &Space| s.order(Sort::Status, false, &clock(), clock().period(Since::Today));
+    let order =
+        |s: &Space| s.order(Sort::Status, false, &clock(), clock().period(Since::Today), &[]);
     assert_eq!(order(&s), [0, 1]);
     s.repos[1].items[0].ci = Some(Ci::Failure);
     assert_eq!(order(&s), [1, 0]);
@@ -209,7 +211,7 @@ fn a_date_of_another_year_says_which() {
 #[test]
 fn the_panel_does_not_deny_the_warning_of_the_row() {
     let say = |repo: Repo| -> Vec<String> {
-        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo], group: false };
         let view = View::Status;
         let all = lines(&space, Some("a"), view, Since::LastVisit, &clock(), &Default::default());
         let text = |line| match line {
@@ -282,7 +284,8 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert!(high_es[0].text.contains("1 alerta alta (200 de 240)"), "{high_es:?}");
 
     // Folded security section (>12 alerts) still shows truncation note.
-    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![with_high.clone()] };
+    let space =
+        Space { name: "s".into(), owner: "s".into(), repos: vec![with_high.clone()], group: false };
     let panel_en =
         lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
     assert!(
@@ -326,12 +329,13 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert_eq!(Level::of(&empty_signals), Level::Attention);
     assert_eq!(empty_signals[0].text, "0 de 5 alertas");
     let failing = Repo { main_failing: true, ..empty_truncated.clone() };
-    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing] };
+    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing], group: false };
     let panel =
         lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
     let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
     assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
-    let empty_space = Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated] };
+    let empty_space =
+        Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated], group: false };
     let empty_panel =
         lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
     assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
@@ -358,7 +362,7 @@ fn fix_said(fixes: &[Option<&str>]) -> String {
         title: "t".into(),
     });
     let repo = Repo { alerts: alerts.collect(), ..repo("a", json!([])) };
-    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo], group: false };
     let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
     let panel = lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
     let detail = panel.into_iter().find_map(|line| match line {
@@ -518,7 +522,7 @@ fn security_alerts_group_by_package_with_worst_severity() {
             title: "minor".into(),
         },
     ];
-    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r], group: false };
     let out = lines(&space, Some("a"), View::Status, Since::Today, &clock(), &Default::default());
     let alerts: Vec<_> = out
         .iter()
@@ -547,7 +551,7 @@ fn batches_of_two_authors_in_the_same_second_stay_apart() {
         .collect();
     let mut r = repo("a", json!(items));
     r.derive(NOW);
-    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r], group: false };
     let folds = |flipped: &std::collections::HashSet<String>| -> Vec<(String, bool)> {
         let view = View::Column(Column::Issues);
         lines(&space, Some("a"), view, Since::Today, &clock(), flipped)

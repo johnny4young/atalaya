@@ -138,7 +138,7 @@ fn open(store: Option<&Store>, account: &str) -> (Own, Saved) {
     }
     if saved.board.spaces.is_empty() {
         let (name, owner) = ("Personal".into(), saved.me.clone());
-        saved.board.spaces.push(Space { name, owner, repos: vec![] });
+        saved.board.spaces.push(Space { name, owner, repos: vec![], group: false });
     }
     (own, saved)
 }
@@ -193,10 +193,11 @@ impl Dashboard {
             news: None,
         };
         let (dark, split) = (online.settings.dark, online.settings.split);
+        let column_order = online.settings.column_order.clone();
         board.now = now();
         let mut this = Self::new(board, library, chosen.unwrap_or(lang), false, window, cx);
         this.online = Some(online);
-        this.restore(dark, split, window, cx);
+        this.restore(dark, split, column_order.as_deref(), window, cx);
         this.note_visit();
         this.tell_time(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
@@ -379,7 +380,6 @@ impl Dashboard {
     pub(crate) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(online) = &self.online else { return };
         let mut board = self.snapshot.clone();
-        board.spaces.retain(|s| !s.is_all());
         atalaya_github::arrange(&mut board, &online.me, &online.own.picks);
         self.replace(board, window, cx);
     }

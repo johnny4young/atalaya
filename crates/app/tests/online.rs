@@ -431,6 +431,19 @@ fn main() {
     s.load();
     assert!(!s.shows("viejo: Histórico"));
 
+    let prs_dx = s.left("Ordenar por Bugs") - s.center_x("Ordenar por PRs");
+    let held = s.drag_hold_x("Ordenar por PRs", prs_dx);
+    s.press(keys::REPOS);
+    s.settle();
+    assert!(s.shows("Buscar repos"), "the list of repos opens");
+    s.hold_at(held);
+    s.release_at(held);
+    s.settle();
+    assert_eq!(home.settings().column_order, None, "choosing repos cancels the drag");
+    assert!(s.left("Ordenar por PRs") < s.left("Ordenar por Issues"));
+    s.press("escape");
+    s.settle();
+
     // It refreshes by itself, and says when it cannot.
     world.lock().unwrap().asked.clear();
     s.after(5 * 60 * 1000 + 100);
@@ -525,10 +538,31 @@ fn main() {
     s.click("Cambiar tema");
     s.drag_out("Cambiar el alto del tablero", 40.);
     assert!(home.settings().split.is_some(), "a border released outside stays there");
+    let prs_dx = s.left("Ordenar por Bugs") - s.center_x("Ordenar por PRs");
+    s.drag_x("Ordenar por PRs", prs_dx);
+    s.settle();
+    assert!(s.left("Ordenar por Issues") < s.left("Ordenar por PRs"));
+    let expected_order = vec![
+        "project",
+        "status",
+        "issues",
+        "prs",
+        "bugs",
+        "commits",
+        "merged",
+        "unreleased",
+        "last_commit",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    assert_eq!(home.settings().column_order, Some(expected_order));
     drop(s);
     let mut s = open(&fake);
     s.load();
     assert!(s.shows("faro: 1 PR fallando"));
+    assert!(s.left("Ordenar por Issues") < s.left("Ordenar por PRs"));
+    assert!(s.left("Ordenar por PRs") < s.left("Ordenar por Bugs"));
     s.capture("30-next-time");
 
     // The PR being read is merged: the next one is still a key away.
@@ -566,6 +600,26 @@ fn main() {
     assert!(s.shows("Cambiar tema, Acción") && !s.shows("Hoy, Periodo"));
     world.lock().unwrap().open.push(other);
     drop(s);
+
+    // A closed PR kept before threads said whether they were resolved is read again.
+    for number in [7, 8] {
+        let file = folder.join(format!("accounts/ana/details/ana/faro/pr-{number}.json"));
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        kept["as_of"] = json!(i64::MAX);
+        kept["comments"] = json!([{"author": "ana", "at": start, "body": "Hilo", "path": "a.rs"}]);
+        std::fs::write(&file, kept.to_string()).unwrap();
+    }
+    world.lock().unwrap().open.clear();
+    let mut s = open(&fake);
+    s.load();
+    world.lock().unwrap().asked.clear();
+    s.click("faro: Histórico");
+    s.settle();
+    s.press("enter");
+    s.load();
+    assert!(world.lock().unwrap().asked.iter().any(|q| q.contains("it:pullRequest")), "read again");
+    drop(s);
+    world.lock().unwrap().open.push(other);
 
     // Repos of an organization only, one of them gone: it is said once and both can be taken off.
     std::fs::remove_dir_all(&folder).unwrap();
@@ -699,7 +753,9 @@ fn main() {
             repos: repos.iter().map(|r| r.to_string()).collect(),
         };
         let picks = vec![pick(own, &[]), pick("taller", &["faro"])];
-        store.save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0 }).unwrap();
+        store
+            .save_own(&Own { picks, last_visit: 5, last_seen: 9, repos_seen: 0, ..Own::default() })
+            .unwrap();
     }
     let mut s = open(&fake);
     // Each one reads it once before the changes that count.

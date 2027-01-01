@@ -185,7 +185,31 @@ impl Screen {
 
     /// Drags an element up or down by its middle.
     pub fn drag(&mut self, label: &str, by: f32) {
-        let position = self.pull(label, by);
+        let position = self.pull(label, 0., by);
+        self.release_at(position);
+    }
+
+    /// Drags an element horizontally by its middle.
+    pub fn drag_x(&mut self, label: &str, by: f32) {
+        let position = self.pull(label, by, 0.);
+        self.release_at(position);
+    }
+
+    /// Drags an element horizontally and holds the mouse button down, returning the pointer.
+    pub fn drag_hold_x(&mut self, label: &str, by: f32) -> Point<Pixels> {
+        self.pull(label, by, 0.)
+    }
+
+    /// Moves the pointer to `position` with the left button still down.
+    pub fn hold_at(&mut self, position: Point<Pixels>) {
+        let pressed_button = Some(MouseButton::Left);
+        let to = MouseMoveEvent { position, pressed_button, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
+        self.after(1);
+    }
+
+    /// Releases the left mouse button at `position`.
+    pub fn release_at(&mut self, position: Point<Pixels>) {
         let up = MouseUpEvent {
             position,
             button: MouseButton::Left,
@@ -198,26 +222,31 @@ impl Screen {
 
     /// Drags an element and releases it where the window does not notice.
     pub fn drag_out(&mut self, label: &str, by: f32) {
-        let position = self.pull(label, by);
+        let position = self.pull(label, 0., by);
         let back = MouseMoveEvent { position, ..Default::default() };
         self.with(|window, cx| window.dispatch_event(back.to_platform_input(), cx));
         self.after(1);
     }
 
-    fn pull(&mut self, label: &str, by: f32) -> Point<Pixels> {
+    /// Drags an element horizontally and releases it where the window does not notice.
+    pub fn drag_out_x(&mut self, label: &str, by: f32) {
+        let position = self.pull(label, by, 0.);
+        let back = MouseMoveEvent { position, ..Default::default() };
+        self.with(|window, cx| window.dispatch_event(back.to_platform_input(), cx));
+        self.after(1);
+    }
+
+    fn pull(&mut self, label: &str, dx: f32, dy: f32) -> Point<Pixels> {
         let start = self.with(|window, _| window.find_by_label(label).bounds().center());
         let button = MouseButton::Left;
         let down = MouseDownEvent { position: start, button, click_count: 1, ..Default::default() };
         self.with(|window, cx| window.dispatch_event(down.to_platform_input(), cx));
         self.after(1);
         for part in 1..=4 {
-            let position = start + point(px(0.), px(by * part as f32 / 4.));
-            let to =
-                MouseMoveEvent { position, pressed_button: Some(button), ..Default::default() };
-            self.with(|window, cx| window.dispatch_event(to.to_platform_input(), cx));
-            self.after(1);
+            let position = start + point(px(dx * part as f32 / 4.), px(dy * part as f32 / 4.));
+            self.hold_at(position);
         }
-        start + point(px(0.), px(by))
+        start + point(px(dx), px(dy))
     }
 
     pub fn double_click(&mut self, label: &str) {
@@ -263,6 +292,14 @@ impl Screen {
         self.with(|window, _| f32::from(window.find_by_label(label).bounds().origin.y))
     }
 
+    pub fn left(&mut self, label: &str) -> f32 {
+        self.with(|window, _| f32::from(window.find_by_label(label).bounds().origin.x))
+    }
+
+    pub fn center_x(&mut self, label: &str) -> f32 {
+        self.with(|window, _| f32::from(window.find_by_label(label).bounds().center().x))
+    }
+
     pub fn is_on(&mut self, label: &str) -> bool {
         self.with(|window, _| window.find_by_label(label).selected() == Some(true))
     }
@@ -275,6 +312,20 @@ impl Screen {
     pub fn explains(&mut self, title: &str) -> bool {
         self.with(|window, _| {
             window.find_all_by_role(Role::Tooltip).iter().any(|e| e.label() == Some(title))
+        })
+    }
+
+    /// Whether the card named `title` holds `note` as text a screen reader can read.
+    pub fn explains_with(&mut self, title: &str, note: &str) -> bool {
+        self.with(|window, _| {
+            // Windows and Linux read the text of a label from its value alone.
+            let said = window.find_all_by_role(Role::Label);
+            window.find_all_by_role(Role::Tooltip).iter().any(|tip| {
+                tip.label() == Some(title)
+                    && said
+                        .iter()
+                        .any(|s| s.value() == Some(note) && s.path().starts_with(tip.path()))
+            })
         })
     }
 

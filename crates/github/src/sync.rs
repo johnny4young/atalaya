@@ -12,7 +12,7 @@ use std::{
 
 const DAY: i64 = 86_400;
 /// Requests at the same time. GitHub asks for few.
-const AT_ONCE: usize = 5;
+pub(crate) const AT_ONCE: usize = 5;
 /// How often to look for what the user sent to repos of others.
 const MINE_EVERY: i64 = 10 * 60;
 /// How often to read all the alerts of a repo when its first ones and their count say nothing new.
@@ -136,10 +136,10 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
     let shape = |s: &Space| -> (String, Vec<String>) {
         (s.owner.clone(), s.own().iter().map(|r| r.name.clone()).collect())
     };
-    let before: Vec<_> = board.spaces.iter().map(shape).collect();
+    let before: Vec<_> = board.spaces.iter().filter(|s| !s.is_virtual()).map(shape).collect();
     let mut known: HashMap<(String, String), Repo> = HashMap::new();
     let mut elsewhere = vec![];
-    for space in board.spaces.drain(..) {
+    for space in board.spaces.drain(..).filter(|s| !s.is_virtual()) {
         for repo in space.repos {
             match repo.owner {
                 Some(_) => elsewhere.push(repo),
@@ -160,7 +160,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
             repos.append(&mut elsewhere);
         }
         let name = if personal { "Personal" } else { &pick.owner }.to_string();
-        board.spaces.push(Space { name, owner: pick.owner.clone(), repos });
+        board.spaces.push(Space { name, owner: pick.owner.clone(), repos, group: false });
     }
     before != board.spaces.iter().map(shape).collect::<Vec<_>>()
 }
