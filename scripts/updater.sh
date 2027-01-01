@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$(uname -s)" in
   Darwin)
-    name="Sparkle-2.11.1"
-    url="https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/$name.tar.xz"
-    sum="d1ab0b72bb04127d1bc3c530a65521a69399149c772d18937e4b5a18a73ade98"
+    name="Sparkle-2.11.2"
+    url="https://github.com/sparkle-project/Sparkle/releases/download/2.11.2/$name.tar.xz"
+    sum="5bf1bedbee125ed4de7fa2499969976ba5bd8e2a5bd0c2e3a6ad8757178ac528"
     ;;
   MINGW* | MSYS* | CYGWIN*)
     name="WinSparkle-0.9.4"

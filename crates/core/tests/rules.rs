@@ -44,8 +44,37 @@ fn merge_order_puts_green_and_small_first() {
             pr("alone", "success", 1, &["y.rs"]),
         ]),
     );
-    let ids: Vec<_> = r.merge_order().iter().map(|p| p.0.id.as_str()).collect();
+    let order = r.merge_order();
+    let ids: Vec<_> = order.iter().map(|o| o.pr.id.as_str()).collect();
     assert_eq!(ids, ["small", "big", "red"]);
+    assert!(order.iter().all(|o| o.files == ["x.rs"]));
+}
+
+#[test]
+fn clashes_and_merge_order_return_sorted_unique_non_noise_files() {
+    let r = repo(
+        "a",
+        json!([
+            pr("a", "success", 10, &["a.rs", "a.rs", "CHANGELOG.md", "pnpm-lock.yaml"]),
+            pr("b", "success", 20, &["b.rs", "a.rs", "docs/readme.md"]),
+            pr("c", "success", 30, &["b.rs", "b.rs", "CHANGELOG.md"]),
+        ]),
+    );
+    let clashes = r.clashes();
+    assert_eq!(clashes.len(), 2);
+    assert_eq!(clashes[0].files, ["a.rs"]);
+    assert_eq!(clashes[1].files, ["b.rs"]);
+    let order = r.merge_order();
+    let got: Vec<_> =
+        order.iter().map(|o| (o.pr.id.as_str(), o.with.clone(), o.files.clone())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("a", vec!["b"], vec!["a.rs"]),
+            ("b", vec!["a", "c"], vec!["a.rs", "b.rs"]),
+            ("c", vec!["b"], vec!["b.rs"]),
+        ]
+    );
 }
 
 #[test]
@@ -151,4 +180,151 @@ fn the_last_visit_says_its_day() {
     assert!(at(24, Lang::En).starts_with("Since yesterday "));
     let older = at(24 * 5, Lang::Es);
     assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
+}
+
+#[test]
+fn truncated_alerts_show_in_signals_and_folded_security() {
+    let alert = |n: usize, severity| Alert {
+        number: Some(n),
+        package: format!("pkg-{n}"),
+        severity,
+        fixed_in: Some("2.0.0".into()),
+        title: format!("Advisory {n}"),
+    };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let es = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::Es);
+
+    // High alerts present + truncated.
+    let mut alerts: Vec<_> = (1..=199).map(|n| alert(n, Severity::Low)).collect();
+    alerts.push(alert(200, Severity::High));
+    let with_high = Repo {
+        alerts,
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let high_en = with_high.signals(&en);
+    assert_eq!(high_en.len(), 1);
+    assert_eq!(high_en[0].level, Level::Attention);
+    assert!(high_en[0].text.contains("1 high alert (200 of 240)"), "{high_en:?}");
+    let high_es = with_high.signals(&es);
+    assert!(high_es[0].text.contains("1 alerta alta (200 de 240)"), "{high_es:?}");
+
+    // Folded security section (>12 alerts) still shows truncation note.
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![with_high.clone()] };
+    let panel_en =
+        lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert!(
+        panel_en
+            .iter()
+            .any(|l| matches!(l, Line::Section { key, open: false, .. } if key == "security")),
+        "security section should start folded: {panel_en:?}"
+    );
+    assert!(
+        panel_en.contains(&Line::Note("Showing 200 of 240 open alerts".into())),
+        "truncation note must be visible while folded: {panel_en:?}"
+    );
+    let panel_all_es =
+        lines(&space, None, View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(
+        panel_all_es.contains(&Line::Note("a: Mostrando 200 de 240 alertas abiertas".into())),
+        "All view prefixes repo name: {panel_all_es:?}"
+    );
+
+    // Only low alerts + truncated -> Attention with partial count.
+    let low_only = Repo {
+        alerts: (1..=200).map(|n| alert(n, Severity::Low)).collect(),
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let low_signals = low_only.signals(&en);
+    assert_eq!(Level::of(&low_signals), Level::Attention);
+    assert_eq!(low_signals[0].text, "200 of 240 alerts");
+
+    // 0 loaded but total > 0 -> never green "No warnings".
+    let empty_truncated = Repo {
+        alerts: vec![],
+        alerts_total: Some(5),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let empty_signals = empty_truncated.signals(&es);
+    assert_eq!(Level::of(&empty_signals), Level::Attention);
+    assert_eq!(empty_signals[0].text, "0 de 5 alertas");
+    let failing = Repo { main_failing: true, ..empty_truncated.clone() };
+    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing] };
+    let panel =
+        lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
+    assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
+    let empty_space = Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated] };
+    let empty_panel =
+        lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
+    assert!(!empty_panel.contains(&Line::Note("Sin avisos".into())));
+
+    // Legacy JSON without alerts_total or Alert.number still deserializes cleanly.
+    let legacy: Repo = serde_json::from_value(json!({
+        "name": "legacy", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
+        "release_pending": false, "last_commit": null, "ready": [], "alerts_on": true,
+        "alerts": [{"package": "foo", "severity": "low", "fixed_in": null, "title": "t"}],
+        "batches": [], "items": [],
+    }))
+    .unwrap();
+    assert_eq!(legacy.alerts_total, None);
+    assert_eq!(legacy.alerts[0].number, None);
+}
+
+fn fix_said(fixes: &[Option<&str>]) -> String {
+    let alerts = fixes.iter().enumerate().map(|(n, fixed_in)| Alert {
+        number: Some(n + 1),
+        package: "openssl".into(),
+        severity: if n == 0 { Severity::Critical } else { Severity::Low },
+        fixed_in: fixed_in.map(Into::into),
+        title: "t".into(),
+    });
+    let repo = Repo { alerts: alerts.collect(), ..repo("a", json!([])) };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let panel = lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    let detail = panel.into_iter().find_map(|line| match line {
+        Line::Alert { detail, .. } => Some(detail),
+        _ => None,
+    });
+    detail.expect("an alert line").rsplit(", ").next().unwrap().into()
+}
+
+#[test]
+fn a_package_names_the_highest_fix_only_when_the_numbers_tell() {
+    let several = "several fixed versions";
+    for (a, b, said) in [
+        ("3.0.14", "3.0.7", "fixed in 3.0.14"),
+        ("10.0", "9.9", "fixed in 10.0"),
+        ("v1.10.0", "1.2.0", "fixed in v1.10.0"),
+        ("1.0", "1.0.0", "fixed in 1.0.0"),
+        ("latest", "latest", "fixed in latest"),
+        // Suffixes rank differently in each ecosystem, so none of these is ranked.
+        ("1.0.0-1", "1.0.0", several),
+        ("2.0.0-beta.1", "2.0.0-dev.5", several),
+        ("2.0.0rc1.dev2", "2.0.0rc1", several),
+        ("1!2.0", "3.0", several),
+        ("1.2.0+security-01", "v1.2.0", several),
+        ("99999999999999999999.0", "1.0", several),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!(fix_said(&[Some(a), Some(b)]), said, "{a} {b}");
+        }
+    }
+}
+
+#[test]
+fn an_alert_without_a_fix_makes_the_fix_partial() {
+    let partly = fix_said(&[None, Some("3.0.14"), Some("3.0.7")]);
+    assert_eq!(partly, "partly fixed in 3.0.14");
+    assert_eq!(fix_said(&[Some("1.0.0-1"), None, Some("1.0.0")]), "partly fixed");
+    assert_eq!(fix_said(&[None, None]), "no fixed version");
 }

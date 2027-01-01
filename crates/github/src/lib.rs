@@ -22,6 +22,11 @@ fn text<'a>(node: &'a Value, path: &str) -> &'a str {
     node.pointer(path).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// Quotes a string for a GraphQL double-quoted string literal.
+fn quote(text: &str) -> String {
+    serde_json::to_string(text).expect("string serializes")
+}
+
 fn number(node: &Value, path: &str) -> usize {
     node.pointer(path).and_then(Value::as_u64).unwrap_or_default() as usize
 }

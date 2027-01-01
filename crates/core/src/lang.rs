@@ -130,6 +130,7 @@ words! {
     no_alerts: "no security alerts", "sin alertas de seguridad";
     security_off: "Security alerts are off", "Alertas de seguridad apagadas";
     alerts_hidden: "Security alerts not visible", "Alertas de seguridad no visibles";
+    alerts_incomplete: "Incomplete security alerts", "Alertas de seguridad incompletas";
     not_read: "Not read yet", "Aún sin leer";
     not_checked: "not checked", "no se revisan";
     no_changes: "no changes", "sin cambios";
@@ -175,6 +176,8 @@ words! {
     merge_order: "suggested merge order", "orden sugerido de merge";
     security: "Security", "Seguridad";
     no_fix: "no fixed version", "sin versión corregida";
+    several_fixes: "several fixed versions", "varias versiones corregidas";
+    partly_fixed: "partly fixed", "arreglo parcial";
     alerts_off: "Alerts are off", "Alertas apagadas";
     ready_to_merge: "Ready to merge", "Listo para merge";
     merged_unchecked: "Merged with unchecked boxes", "Mergeado con casillas sin marcar";
@@ -370,6 +373,13 @@ impl Lang {
         }
     }
 
+    pub fn partly_fixed_in(self, version: &str) -> String {
+        match self {
+            Lang::En => format!("partly fixed in {version}"),
+            Lang::Es => format!("arreglo parcial en {version}"),
+        }
+    }
+
     pub fn already_fixed_in(self, place: &str) -> String {
         match self {
             Lang::En => format!("already fixed in {place}"),
@@ -411,6 +421,20 @@ impl Lang {
         match self {
             Lang::En => format!("{n} of {total}"),
             Lang::Es => format!("{n} de {total}"),
+        }
+    }
+
+    pub fn alerts_of(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("{shown} of {total} alerts"),
+            Lang::Es => format!("{shown} de {total} alertas"),
+        }
+    }
+
+    pub fn alerts_showing(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("Showing {shown} of {total} open alerts"),
+            Lang::Es => format!("Mostrando {shown} de {total} alertas abiertas"),
         }
     }
 

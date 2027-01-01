@@ -908,6 +908,8 @@ impl Dashboard {
             out.push(self.card().child(heading(said)).child(jump).into_any_element());
         }
 
+        let mono = cx.theme().mono_font_family.clone();
+        const SHOWN_SHARED: usize = 4;
         let clashes = repo.clashes().into_iter().enumerate().filter_map(|(n, clash)| {
             let own = clash.prs.iter().position(|pr| std::ptr::eq(*pr, item))?;
             let order = clash.prs.iter().enumerate();
@@ -915,9 +917,48 @@ impl Dashboard {
             let at = repo.items.iter().position(|i| std::ptr::eq(i, *other))?;
             let text = format!("{} {}", other.reference(), other.title);
             let first = if place < own { lang.merge_before() } else { lang.merge_after() };
-            let note = format!("{}, {first}", lang.changed_files(clash.files));
-            let jump = self.jump(format!("clash/{n}"), (reading.at.0, at), text, cx);
-            Some(jump.child(div().flex_none().text_color(p.mid).child(note)).test_support())
+            let note = if clash.files.len() > 1 {
+                format!("{}, {first}", lang.changed_files(clash.files.len()))
+            } else {
+                first.to_string()
+            };
+            let jump = self
+                .jump(format!("clash/{n}"), (reading.at.0, at), text.clone(), cx)
+                .aria_label(format!("{text}, {note}, {}", clash.files.join(", ")))
+                .child(div().flex_none().text_color(p.mid).child(note))
+                .tooltip(ui::tip_files(p, lang, &clash.files))
+                .test_support();
+            let extra = clash.files.len().saturating_sub(SHOWN_SHARED);
+            let chips = div()
+                .id(("clash-files", n))
+                .pl(px(30.))
+                .pt(px(2.))
+                .pb(px(4.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .children(
+                    clash
+                        .files
+                        .iter()
+                        .take(SHOWN_SHARED)
+                        .map(|path| ui::file_chip(p, mono.clone(), *path, 0)),
+                )
+                .when(extra > 0, |d| {
+                    let more = lang.more(extra);
+                    d.child(
+                        div()
+                            .id(("clash-more", n))
+                            .aria_label(more.clone())
+                            .text_size(px(text::XS))
+                            .text_color(p.mid)
+                            .child(more)
+                            .test_support(),
+                    )
+                })
+                .tooltip(ui::tip_files(p, lang, &clash.files));
+            Some(div().flex().flex_col().child(jump).child(chips))
         });
         let clashes: Vec<_> = clashes.collect();
         if !clashes.is_empty() {
@@ -939,7 +980,6 @@ impl Dashboard {
             out.push(card.into_any_element());
         }
 
-        let mono = cx.theme().mono_font_family.clone();
         for (n, failure) in page.detail.failures.iter().enumerate() {
             let notes = failure.notes.iter().take(3).enumerate().map(|(i, note)| {
                 div()
