@@ -427,6 +427,13 @@ impl Lang {
         }
     }
 
+    pub fn changed_files_of(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("{shown} of {total} files"),
+            Lang::Es => format!("{shown} de {total} archivos"),
+        }
+    }
+
     pub fn alerts_of(self, shown: usize, total: usize) -> String {
         match self {
             Lang::En => format!("{shown} of {total} alerts"),
