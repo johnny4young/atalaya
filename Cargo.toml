@@ -14,3 +14,25 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# Off-screen rendering tests encode dozens of PNGs and rasterize SVGs in debug builds.
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
