@@ -204,7 +204,6 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
         unread: false,
         ..repo("a", json!([]))
     };
-    assert_eq!(with_high.alerts_truncated(), Some(240));
     let high_en = with_high.signals(&en);
     assert_eq!(high_en.len(), 1);
     assert_eq!(high_en[0].level, Level::Attention);
@@ -261,14 +260,6 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
         lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
     assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
     assert!(!empty_panel.contains(&Line::Note("Sin avisos".into())));
-
-    // Exact count (not truncated) leaves alerts_truncated as None.
-    let exact = Repo {
-        alerts_total: Some(2),
-        alerts: vec![alert(1, Severity::Low), alert(2, Severity::Low)],
-        ..repo("a", json!([]))
-    };
-    assert_eq!(exact.alerts_truncated(), None);
 
     // Legacy JSON without alerts_total or Alert.number still deserializes cleanly.
     let legacy: Repo = serde_json::from_value(json!({

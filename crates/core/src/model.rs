@@ -40,7 +40,7 @@ pub struct Repo {
     #[serde(default)]
     pub unread: bool,
     pub alerts: Vec<Alert>,
-    /// Total open alerts on GitHub when only a subset was loaded.
+    /// Open alerts on GitHub, when there are more than the ones loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts_total: Option<usize>,
     pub batches: Vec<Batch>,

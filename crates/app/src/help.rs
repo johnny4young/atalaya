@@ -237,7 +237,7 @@ impl<'a> Teller<'a> {
             let mark = Some((Icon::Cancelled, Tone::Muted));
             notes.push(Note { mark, text: format!("{what}: {who}"), quiet: false });
         }
-        let truncated = if self.all { named(|r| r.alerts_truncated().is_some()) } else { vec![] };
+        let truncated = if self.all { named(|r| r.alerts_total.is_some()) } else { vec![] };
         if !truncated.is_empty() {
             let mark = Some((Icon::Attention, Tone::Attention));
             let text = format!("{}: {}", lang.alerts_incomplete(), self.list(truncated));
@@ -250,8 +250,7 @@ impl<'a> Teller<'a> {
     fn checked(&self) -> String {
         let lang = self.clock.lang;
         let mut all = vec![lang.no_failing_checks(), lang.no_overlaps(), lang.no_old_issues()];
-        let repo = self.repos[0];
-        if repo.alerts_on && !repo.alerts_hidden && repo.alerts_truncated().is_none() {
+        if self.repos[0].alerts_on && !self.repos[0].alerts_hidden {
             all.push(lang.no_alerts());
         }
         all.join(", ")

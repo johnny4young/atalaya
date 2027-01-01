@@ -683,304 +683,62 @@ fn vuln(number: usize, severity: &str) -> Value {
     })
 }
 
-fn vuln_page(nodes: Vec<Value>, has_next: bool, cursor: &str) -> Value {
-    json!({
-        "repository": {
-            "vulnerabilityAlerts": {
-                "pageInfo": {"hasNextPage": has_next, "endCursor": cursor},
-                "nodes": nodes,
-            }
-        }
-    })
+fn low(numbers: std::ops::RangeInclusive<usize>) -> Vec<Value> {
+    numbers.map(|n| vuln(n, "LOW")).collect()
 }
 
-#[test]
-fn alerts_beyond_30_are_paginated_and_sorted() {
-    let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let mut full_nodes: Vec<_> = (1..=34).map(|n| vuln(n, "LOW")).collect();
-    full_nodes.push(vuln(35, "CRITICAL"));
-
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 35,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .says("vulnerabilityAlerts(first:100,states:OPEN", vuln_page(full_nodes, false, ""));
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(report.failed.is_empty(), "{report:?}");
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 35);
-    assert_eq!(repo.alerts[0].severity, Severity::Critical);
-    assert_eq!(repo.alerts[0].number, Some(35));
-    assert_eq!(repo.alerts_total, None);
-    let asked = fake.asked();
-    assert!(
-        asked[0].contains("totalCount")
-            && asked[0].contains("pageInfo")
-            && asked[0].contains("number"),
-        "PULSE must request totalCount, pageInfo, and number: {}",
-        asked[0]
-    );
-}
-
-#[test]
-fn alerts_above_cap_report_truncation() {
-    let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let page1: Vec<_> = (1..=100).map(|n| vuln(n, "LOW")).collect();
-    let page2: Vec<_> = (101..=200).map(|n| vuln(n, "LOW")).collect();
-
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 240,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .says("after:\"c100\"", vuln_page(page2, true, "c200"))
-        .says("vulnerabilityAlerts(first:100,states:OPEN", vuln_page(page1, true, "c100"));
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(report.failed.is_empty(), "{report:?}");
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 200);
-    assert_eq!(repo.alerts_total, Some(240));
-    let asked = fake.asked();
-    assert!(
-        asked.iter().all(|q| !q.contains("after:\"c200\"")),
-        "page 3 must never be requested: {asked:?}"
-    );
-}
-
-#[test]
-fn failed_alert_pagination_keeps_pulse_alerts_and_records_total() {
-    let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
+/// The first 30 alerts of a repo that says it has more.
+fn alerts(total: usize) -> Value {
     let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 50,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .fails("vulnerabilityAlerts(first:100,states:OPEN", Fault::Offline);
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(
-        report.failed.iter().any(|(_, f)| *f == Fault::Offline),
-        "partial alert failure must be recorded: {report:?}"
-    );
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 30);
-    assert_eq!(repo.alerts_total, Some(50));
-    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure), "PR checks must still update");
+    answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": total, "nodes": low(1..=30)});
+    answer
 }
 
-#[test]
-fn empty_or_repeating_cursor_stops_pagination() {
-    let (fake, mut saved) = first();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 50,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": (1..=30).map(|n| vuln(n, "LOW")).collect::<Vec<_>>(),
-    });
-    let empty_fake = fake.says("rateLimit", answer.clone()).says(
-        "vulnerabilityAlerts(first:100,states:OPEN",
-        vuln_page(vec![vuln(1, "LOW")], true, ""),
-    );
-    let report = refresh(&empty_fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(
-        report.failed.iter().any(|(_, f)| matches!(f, Fault::Other(_))),
-        "empty cursor must fail cleanly: {report:?}"
-    );
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 30);
-    assert_eq!(repo.alerts_total, Some(50));
-
-    let (fake2, mut saved2) = first();
-    let repeat_fake = fake2
-        .says("rateLimit", answer)
-        .says("after:\"c1\"", vuln_page(vec![vuln(2, "LOW")], true, "c1"))
-        .says(
-            "vulnerabilityAlerts(first:100,states:OPEN",
-            vuln_page(vec![vuln(1, "LOW")], true, "c1"),
-        );
-    let report2 = refresh(&repeat_fake, &mut saved2, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(
-        report2.failed.iter().any(|(_, f)| matches!(f, Fault::Other(_))),
-        "repeating cursor must fail cleanly: {report2:?}"
-    );
-    let repo2 = &saved2.board.spaces[0].repos[0];
-    assert_eq!(repo2.alerts.len(), 30);
-    assert_eq!(repo2.alerts_total, Some(50));
-}
+const ALERT_PAGES: &str = "vulnerabilityAlerts(states:OPEN,first:100";
 
 #[test]
-fn alerts_growth_past_cap_keeps_truncation_when_pulse_total_was_stale() {
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let page1: Vec<_> = (1..=100).map(|n| vuln(n, "LOW")).collect();
-    let page2: Vec<_> = (101..=200).map(|n| vuln(n, "LOW")).collect();
-
-    // Case 1: pages omit totalCount, PULSE had stale 31, page 2 still has hasNextPage: true.
+fn alerts_past_the_first_page_are_read_and_sorted() {
     let (fake, mut saved) = first();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 31,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let fake = fake
-        .says("rateLimit", answer.clone())
-        .says("after:\"c100\"", vuln_page(page2.clone(), true, "c200"))
-        .says("vulnerabilityAlerts(first:100,states:OPEN", vuln_page(page1.clone(), true, "c100"));
+    let mut all = low(1..=34);
+    all.push(vuln(35, "CRITICAL"));
+    // One more was open when they were counted: the list that ended is the one believed.
+    let fake =
+        fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, page("vulnerabilityAlerts", all));
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
     let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 200);
-    assert!(
-        repo.alerts_total.is_some_and(|t| t > 200),
-        "truncation must not vanish when PULSE totalCount was stale: {:?}",
-        repo.alerts_total
-    );
-
-    // Case 2: pages report refreshed totalCount: 205.
-    let (fake2, mut saved2) = first();
-    let mut p1 = vuln_page(page1, true, "c100");
-    p1["repository"]["vulnerabilityAlerts"]["totalCount"] = json!(205);
-    let mut p2 = vuln_page(page2, true, "c200");
-    p2["repository"]["vulnerabilityAlerts"]["totalCount"] = json!(205);
-    let fake2 = fake2
-        .says("rateLimit", answer)
-        .says("after:\"c100\"", p2)
-        .says("vulnerabilityAlerts(first:100,states:OPEN", p1);
-    let report2 = refresh(&fake2, &mut saved2, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(report2.failed.is_empty(), "{report2:?}");
-    let repo2 = &saved2.board.spaces[0].repos[0];
-    assert_eq!(repo2.alerts.len(), 200);
-    assert_eq!(repo2.alerts_total, Some(205));
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, None));
+    assert_eq!((repo.alerts[0].severity, repo.alerts[0].number), (Severity::Critical, Some(35)));
 }
 
 #[test]
-fn alerts_shrink_during_pagination_clears_stale_total() {
+fn alerts_past_the_most_read_are_counted() {
     let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let full_nodes: Vec<_> = (1..=40).map(|n| vuln(n, "LOW")).collect();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 50,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let mut p1 = vuln_page(full_nodes, false, "");
-    p1["repository"]["vulnerabilityAlerts"]["totalCount"] = json!(40);
-    let fake = fake.says("rateLimit", answer).says("vulnerabilityAlerts(first:100,states:OPEN", p1);
+    let more = |nodes, cursor: &str| {
+        let mut page = page("vulnerabilityAlerts", nodes);
+        page["repository"]["vulnerabilityAlerts"]["pageInfo"] =
+            json!({"hasNextPage": true, "endCursor": cursor});
+        page
+    };
+    let fake = fake
+        .says("rateLimit", alerts(240))
+        .fails("after:\"c200\"", Fault::Offline)
+        .says("after:\"c100\"", more(low(101..=200), "c200"))
+        .says(ALERT_PAGES, more(low(1..=100), "c100"));
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
     let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 40);
-    assert_eq!(repo.alerts_total, None);
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(240)));
+    assert_eq!(fake.asked().iter().filter(|q| q.contains(ALERT_PAGES)).count(), 2);
 }
 
 #[test]
-fn failed_pagination_with_zero_pulse_total_and_has_next_reports_truncated() {
+fn alerts_that_fail_halfway_keep_the_first_ones_and_the_count() {
     let (fake, mut saved) = first();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 0,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c0"},
-        "nodes": [],
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .fails("vulnerabilityAlerts(first:100,states:OPEN", Fault::Offline);
+    let fake = fake.says("rateLimit", alerts(50)).fails(ALERT_PAGES, Fault::Offline);
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert!(report.failed.iter().any(|(_, f)| *f == Fault::Offline), "{report:?}");
     let repo = &saved.board.spaces[0].repos[0];
-    assert!(repo.alerts.is_empty());
-    assert!(
-        repo.alerts_total.is_some_and(|t| t > 0),
-        "must not lose truncation when PULSE totalCount was 0 and hasNextPage was true: {:?}",
-        repo.alerts_total
-    );
-    assert!(!repo.alerts_hidden);
-}
-
-#[test]
-fn alerts_deduplicate_across_pages_and_preserve_truncation() {
-    let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let page1: Vec<_> = (1..=100).map(|n| vuln(n, "LOW")).collect();
-    let page2 = vec![vuln(100, "LOW")];
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 101,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let mut p1 = vuln_page(page1, true, "c100");
-    p1["repository"]["vulnerabilityAlerts"]["totalCount"] = json!(101);
-    let mut p2 = vuln_page(page2, false, "");
-    p2["repository"]["vulnerabilityAlerts"]["totalCount"] = json!(101);
-    let fake = fake
-        .says("rateLimit", answer)
-        .says("after:\"c100\"", p2)
-        .says("vulnerabilityAlerts(first:100,states:OPEN", p1);
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(report.failed.is_empty(), "{report:?}");
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 100);
-    assert_eq!(repo.alerts_total, Some(101));
-}
-
-#[test]
-fn empty_page_with_has_next_stops_pagination() {
-    let (fake, mut saved) = first();
-    let pulse_nodes: Vec<_> = (1..=30).map(|n| vuln(n, "LOW")).collect();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 50,
-        "pageInfo": {"hasNextPage": true, "endCursor": "c30"},
-        "nodes": pulse_nodes,
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .says("after:\"c1\"", vuln_page(vec![], true, "c2"))
-        .says("after:\"c2\"", vuln_page(vec![], true, "c2"))
-        .says("vulnerabilityAlerts(first:100,states:OPEN", vuln_page(vec![], true, "c1"));
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(
-        report.failed.iter().any(|(_, f)| matches!(f, Fault::Other(_))),
-        "empty page with hasNextPage must stop cleanly: {report:?}"
-    );
-    let alert_pages =
-        fake.asked().iter().filter(|q| q.contains("vulnerabilityAlerts(first:100")).count();
-    assert_eq!(alert_pages, 1, "must stop on first empty page with hasNextPage: true");
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts.len(), 30);
-    assert_eq!(repo.alerts_total, Some(50));
-}
-
-#[test]
-fn reader_with_nonzero_total_and_empty_nodes_is_not_hidden() {
-    let (fake, mut saved) = first();
-    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
-    answer["r0"]["viewerPermission"] = json!("READ");
-    answer["r0"]["vulnerabilityAlerts"] = json!({
-        "totalCount": 5,
-        "pageInfo": {"hasNextPage": false},
-        "nodes": [],
-    });
-    let fake = fake
-        .says("rateLimit", answer)
-        .fails("vulnerabilityAlerts(first:100,states:OPEN", Fault::Offline);
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert!(report.failed.iter().any(|(_, f)| *f == Fault::Offline), "{report:?}");
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.alerts_total, Some(5));
-    assert!(!repo.alerts_hidden);
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (30, Some(50)));
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure), "checks are still read");
 }

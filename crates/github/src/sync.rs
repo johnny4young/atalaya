@@ -150,7 +150,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount pageInfo{hasNextPage endCursor} nodes{number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
+const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount nodes{...A}}}";
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
@@ -373,6 +373,7 @@ fn pulse_of(source: &dyn Source, asks: String) -> Result<Value, Fault> {
     if !asks.is_empty() {
         query += PULSE;
         query += &format!(" fragment P on PullRequest{{{CHECKS}}}");
+        query += &format!(" fragment A on RepositoryVulnerabilityAlert{{{ALERT}}}");
     }
     source.graphql(&query)
 }
@@ -447,15 +448,14 @@ impl Reader<'_> {
         counted.and(checked)
     }
 
-    fn pages_of(
+    fn pages(
         &self,
         repo: &str,
         field: &str,
         fields: &str,
-        mut on_page: impl FnMut(&Value) -> bool,
+        mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
         let mut after = String::new();
-        let mut seen = HashSet::new();
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
@@ -469,30 +469,12 @@ impl Reader<'_> {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
             }
-            let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
-            if has_next && nodes(page, "/nodes").next().is_none() {
-                return Err(incomplete());
-            }
-            let more = on_page(page);
-            if !more || !has_next {
+            let more = nodes(page, "/nodes").all(&mut each);
+            if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
-            let cursor = text(page, "/pageInfo/endCursor");
-            if cursor.is_empty() || !seen.insert(cursor.to_string()) {
-                return Err(incomplete());
-            }
-            after = format!(",after:\"{cursor}\"");
+            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
         }
-    }
-
-    fn pages(
-        &self,
-        repo: &str,
-        field: &str,
-        fields: &str,
-        mut each: impl FnMut(&Value) -> bool,
-    ) -> Result<(), Fault> {
-        self.pages_of(repo, field, fields, |page| nodes(page, "/nodes").all(&mut each))
     }
 
     /// PRs or issues that changed after `known`, or since the oldest day shown.
@@ -637,71 +619,31 @@ impl Reader<'_> {
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
-        let mut loaded: Vec<Value> = nodes(pulse, "/vulnerabilityAlerts/nodes").cloned().collect();
+        repo.alerts = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
         let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
-        let pulse_has_next =
-            pulse.pointer("/vulnerabilityAlerts/pageInfo/hasNextPage") == Some(&Value::Bool(true));
-        let more = total > loaded.len() || pulse_has_next;
-        let mut has_more = pulse_has_next;
-        let mut alerts_whole = Ok(());
-        if more {
+        let mut alerts_read = Ok(());
+        if total > repo.alerts.len() {
             let mut all = vec![];
-            let mut seen_numbers = HashSet::new();
-            let mut page_total = total;
-            let mut page_more = false;
-            let fields = format!("totalCount pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
-            alerts_whole = self.pages_of(
-                &repo.name,
-                "vulnerabilityAlerts(first:100,states:OPENAFTER)",
-                &fields,
-                |page| {
-                    if let Some(count) = page.pointer("/totalCount").and_then(Value::as_u64) {
-                        page_total = count as usize;
-                    }
-                    let page_has_next =
-                        page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
-                    let mut keep = true;
-                    page_more = page_has_next;
-                    for node in nodes(page, "/nodes") {
-                        let n = number(node, "/number");
-                        if n > 0 && seen_numbers.contains(&n) {
-                            continue;
-                        }
-                        if all.len() >= MOST_ALERTS {
-                            page_more = true;
-                            keep = false;
-                            break;
-                        }
-                        if n > 0 {
-                            seen_numbers.insert(n);
-                        }
-                        all.push(node.clone());
-                    }
-                    keep && page_has_next && all.len() < MOST_ALERTS
-                },
-            );
-            if alerts_whole.is_ok() {
-                loaded = all;
-                total = page_total;
-                has_more = page_more;
+            let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
+            let field = "vulnerabilityAlerts(states:OPEN,first:100AFTER)";
+            alerts_read = self.pages(&repo.name, field, &fields, |node| {
+                all.push(alert(node));
+                all.len() < MOST_ALERTS
+            });
+            if alerts_read.is_ok() {
+                // A list that ends before the cap is whole, whatever was counted before it.
+                if all.len() < MOST_ALERTS {
+                    total = all.len();
+                }
+                repo.alerts = all;
             }
         }
-        let mut seen_numbers = HashSet::new();
-        repo.alerts = loaded
-            .iter()
-            .map(alert)
-            .filter(|a| a.number.is_none_or(|n| seen_numbers.insert(n)))
-            .collect();
         repo.alerts.sort_by_key(|a| a.severity);
-        repo.alerts_total = if total > repo.alerts.len() || has_more {
-            Some(total.max(repo.alerts.len() + usize::from(has_more)))
-        } else {
-            None
-        };
+        repo.alerts_total = (total > repo.alerts.len()).then_some(total);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
-        repo.alerts_hidden = !read && repo.alerts.is_empty() && repo.alerts_total.is_none();
+        repo.alerts_hidden = !read && repo.alerts.is_empty();
         repo.ready.clear();
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());
@@ -736,7 +678,7 @@ impl Reader<'_> {
                 repo.ready.push(id);
             }
         }
-        alerts_whole.and(whole)
+        alerts_read.and(whole)
     }
 
     fn forget(&self, repo: &mut Repo) {

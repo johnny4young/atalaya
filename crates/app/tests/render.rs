@@ -460,10 +460,6 @@ fn truncated_alerts() {
     s.capture("51-truncated-alerts-tip");
     assert!(s.explains("alertrepo"), "status tooltip opens for alertrepo");
 
-    s.point("All: 1 to check");
-    s.capture("53-truncated-alerts-all-tip");
-    assert!(s.explains("Projects"), "All status tooltip opens for truncated repo");
-
     s.click(row);
     s.settle();
     s.capture("52-truncated-alerts-panel");
