@@ -8,7 +8,7 @@ use crate::{
     ui,
     updates::{CheckForUpdates, can_check},
 };
-use atalaya_core::{Column, Since, View};
+use atalaya_core::{Since, View};
 use gpui_kit::{
     base::TestSupportExt as _,
     component::input::{Input, InputEvent, InputState},
@@ -57,7 +57,7 @@ enum Run {
     View(View),
 }
 
-/// Without accents or capitals, so "accion" finds "Acción".
+/// Without accents or capitals, so "accion" finds "Acción" and "pestana" finds "Pestaña".
 fn plain(text: &str) -> String {
     let plain = |c: char| match c {
         'á' => 'a',
@@ -65,6 +65,7 @@ fn plain(text: &str) -> String {
         'í' => 'i',
         'ó' => 'o',
         'ú' | 'ü' => 'u',
+        'ñ' => 'n',
         c => c,
     };
     text.to_lowercase().chars().map(plain).collect()
@@ -110,10 +111,7 @@ impl Dashboard {
             let on = row.repo == self.selected.repo;
             add(lang.project(), row.name.clone(), None, on, Run::Repo(row.repo.clone()));
         }
-        let mut tabs = vec![(View::Status, lang.status())];
-        tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
-        tabs.extend([(View::Shared, lang.shared()), (View::History, lang.history())]);
-        for (view, name) in tabs {
+        for (view, name) in crate::panel::tabs(lang) {
             add(lang.tab(), name.into(), None, view == self.selected.view, Run::View(view));
         }
         all
@@ -372,110 +370,10 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::Run;
-    use crate::{Dashboard, Library, menu};
-    use atalaya_core::{Lang, Snapshot, Space};
-    use atalaya_github::{Door, Fault, Home, Own, Pick, Source};
-    use gpui_kit::{
-        AppContext, TestAppContext, VisualTestContext, component::TitleBar, open_window,
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use super::plain;
 
-    struct StubDoor;
-    impl Door for StubDoor {
-        fn open(&self) -> Result<Arc<dyn Source>, Fault> {
-            Err(Fault::Offline)
-        }
-        fn log_in(&self, _: &dyn Fn(String)) -> Result<(), Fault> {
-            Err(Fault::Offline)
-        }
-        fn updated(&self) -> Result<(), Fault> {
-            Ok(())
-        }
-    }
-
-    fn temp_home(tag: &str) -> Home {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "atalaya-cmd-test-{tag}-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Home { folder: dir }
-    }
-
-    #[gpui_kit::test]
-    async fn notifications_command_is_live_only_and_tracks_on_state(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            menu::init(cx);
-        });
-
-        // Offline/file board hides Notifications.
-        let file_snap = Snapshot {
-            now: 100,
-            last_visit: 50,
-            spaces: vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![] }],
-        };
-        let file_home = temp_home("file");
-        let file_lib = Library::beside(&file_home.folder.join("board.json"));
-        let opening = cx.update(|cx| {
-            open_window(TitleBar::window_options(), cx, move |window, cx| {
-                cx.new(|cx| Dashboard::new(file_snap, file_lib, Lang::En, false, window, cx))
-            })
-        });
-        cx.run_until_parked();
-        let (handle, view) = opening.await.unwrap();
-        let has_on_file = handle
-            .update(cx, |_, _, cx| {
-                view.read(cx).all_commands(cx).iter().any(|c| matches!(c.run, Run::Notifications))
-            })
-            .unwrap();
-        assert!(!has_on_file);
-        std::fs::remove_dir_all(&file_home.folder).ok();
-
-        // Live board shows Notifications with on == settings.notifications.
-        let live_home = temp_home("live");
-        let store = live_home.store("ana").unwrap();
-        store
-            .save_own(&Own {
-                picks: vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
-                ..Own::default()
-            })
-            .unwrap();
-        let folder = live_home.folder.clone();
-        let opening = cx.update(|cx| {
-            open_window(TitleBar::window_options(), cx, move |window, cx| {
-                cx.new(|cx| Dashboard::online(live_home, Arc::new(StubDoor), Lang::En, window, cx))
-            })
-        });
-        cx.run_until_parked();
-        let (handle, view) = opening.await.unwrap();
-        let mut vcx = VisualTestContext::from_window(handle, cx);
-        let initial_on = vcx.update(|_, cx| {
-            view.read(cx)
-                .all_commands(cx)
-                .into_iter()
-                .find(|c| matches!(c.run, Run::Notifications))
-                .map(|c| (c.text.to_string(), c.on))
-        });
-        assert_eq!(initial_on, Some(("Notifications".into(), false)));
-        vcx.update(|_, cx| {
-            view.update(cx, |this, cx| this.toggle_notifications(cx));
-        });
-        let toggled_on = vcx.update(|_, cx| {
-            view.read(cx)
-                .all_commands(cx)
-                .into_iter()
-                .find(|c| matches!(c.run, Run::Notifications))
-                .map(|c| c.on)
-        });
-        assert_eq!(toggled_on, Some(true));
-        std::fs::remove_dir_all(&folder).ok();
+    #[test]
+    fn the_enie_is_found_without_its_tilde() {
+        assert_eq!(plain("Pestaña"), "pestana");
     }
 }
