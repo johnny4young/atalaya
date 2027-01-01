@@ -328,3 +328,168 @@ fn an_alert_without_a_fix_makes_the_fix_partial() {
     assert_eq!(fix_said(&[Some("1.0.0-1"), None, Some("1.0.0")]), "partly fixed");
     assert_eq!(fix_said(&[None, None]), "no fixed version");
 }
+
+#[test]
+fn extreme_timestamps_clamp_without_panicking() {
+    for extreme in [i64::MIN, i64::MAX] {
+        let clock = Clock::new(NOW, extreme, TimeZone::UTC, Lang::En);
+        assert!(!clock.day(extreme).is_empty());
+        assert!(!clock.stamp(extreme).is_empty());
+        assert!(!iso(extreme).is_empty());
+    }
+    let ends = [jiff::Timestamp::MIN.as_second(), jiff::Timestamp::MAX.as_second()];
+    for now in [i64::MIN, ends[0], ends[1], i64::MAX] {
+        for hours in [-12, 0, 14] {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            let clock = Clock::new(now, now, zone, Lang::En);
+            for since in Since::ALL {
+                assert!(!clock.named(since).is_empty());
+                clock.period(since);
+            }
+            for t in [i64::MIN, i64::MAX] {
+                assert!(!clock.age(t).is_empty() && !clock.day(t).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn issue_batches_require_five_open_issues_by_one_author_within_thirty_minutes() {
+    let issue = |id: usize, at: i64, by: Option<&str>, closed: Option<i64>| {
+        json!({
+            "kind": "issue", "id": id.to_string(), "title": format!("i{id}"),
+            "by": by, "opened": at, "touched": at, "closed": closed,
+        })
+    };
+    // Four issues do not form a batch.
+    let four: Vec<_> = (0..4).map(|i| issue(i, NOW - 500 + i as i64 * 60, None, None)).collect();
+    let mut r = repo("a", json!(four));
+    r.derive(NOW);
+    assert!(r.batches.is_empty());
+
+    // Five open issues within 30 minutes form one batch; closed issues and other authors do not split it.
+    let mut items: Vec<_> =
+        (0..5).map(|i| issue(i, NOW - 5000 + i as i64 * 600, None, None)).collect();
+    items.push(issue(99, NOW - 4900, None, Some(NOW - 4800)));
+    items.push(issue(100, NOW - 4900, Some("other"), None));
+    items.push(issue(101, NOW - 500, None, None));
+    let mut r = repo("a", json!(items));
+    r.derive(NOW);
+    assert_eq!(r.batches.len(), 1);
+    assert_eq!(r.batches[0].ids, ["0", "1", "2", "3", "4"]);
+}
+
+#[test]
+fn release_pending_tracks_conventional_commits_and_usual_cadence() {
+    let day = 86_400;
+    let release = |id: &str, days_ago: i64| {
+        let at = NOW - days_ago * day;
+        json!({"kind": "release", "id": id, "title": id, "opened": at, "touched": at})
+    };
+    let commit = |id: &str, title: &str, at: i64| json!({"kind": "commit", "id": id, "title": title, "opened": at, "touched": at});
+
+    // Maintenance commits alone do not mark a release as pending.
+    let mut r = repo(
+        "a",
+        json!([commit("1", "chore: bump deps", NOW - 10), commit("2", "docs: readme", NOW - 5)]),
+    );
+    r.ahead = 2;
+    r.released_at = Some(NOW - 10 * day);
+    r.derive(NOW);
+    assert!(!r.release_pending);
+
+    // A scoped feat marks it pending once the usual cadence has elapsed.
+    let mut r = repo(
+        "a",
+        json!([
+            release("v1", 30),
+            release("v2", 20),
+            release("v3", 10),
+            commit("1", "feat(ui): keyboard nav", NOW - day),
+        ]),
+    );
+    r.ahead = 1;
+    r.released_at = Some(NOW - 5 * day);
+    r.derive(NOW);
+    assert!(!r.release_pending, "usual cadence is 10 days; only 5 days elapsed");
+
+    r.released_at = Some(NOW - 10 * day);
+    r.derive(NOW);
+    assert!(r.release_pending);
+
+    r.ahead = 0;
+    r.derive(NOW);
+    assert!(!r.release_pending, "nothing ahead of the latest release");
+}
+
+#[test]
+fn security_alerts_group_by_package_with_worst_severity() {
+    let mut r = Repo { alerts_hidden: false, ..repo("a", json!([])) };
+    r.alerts = vec![
+        Alert {
+            number: None,
+            package: "openssl".into(),
+            severity: Severity::Moderate,
+            fixed_in: Some("3.0.1".into()),
+            title: "moderate".into(),
+        },
+        Alert {
+            number: None,
+            package: "openssl".into(),
+            severity: Severity::Critical,
+            fixed_in: Some("3.0.2".into()),
+            title: "critical".into(),
+        },
+        Alert {
+            number: None,
+            package: "zlib".into(),
+            severity: Severity::Low,
+            fixed_in: None,
+            title: "minor".into(),
+        },
+    ];
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let out = lines(&space, Some("a"), View::Status, Since::Today, &clock(), &Default::default());
+    let alerts: Vec<_> = out
+        .iter()
+        .filter_map(|l| match l {
+            Line::Alert { package, urgent, detail, .. } => {
+                Some((package.as_str(), *urgent, detail))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(alerts[0].0, "openssl");
+    assert!(alerts[0].1, "critical severity marks the grouped package urgent");
+    assert!(alerts[0].2.contains("crítica") && alerts[0].2.contains("3.0.2"), "{}", alerts[0].2);
+    assert_eq!(alerts[1].0, "zlib");
+    assert!(!alerts[1].1);
+}
+
+#[test]
+fn batches_of_two_authors_in_the_same_second_stay_apart() {
+    let items: Vec<_> = (0..10)
+        .map(|i| {
+            let at = NOW - 500 + (i % 5) * 60;
+            json!({"kind": "issue", "id": i.to_string(), "title": "t", "by": (i >= 5).then_some("bob"), "opened": at, "touched": at})
+        })
+        .collect();
+    let mut r = repo("a", json!(items));
+    r.derive(NOW);
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let folds = |flipped: &std::collections::HashSet<String>| -> Vec<(String, bool)> {
+        let view = View::Column(Column::Issues);
+        lines(&space, Some("a"), view, Since::Today, &clock(), flipped)
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Section { key, open, .. } if key.starts_with("batch/") => Some((key, open)),
+                _ => None,
+            })
+            .collect()
+    };
+    let folded = folds(&Default::default());
+    assert_eq!(folded.len(), 2, "{folded:?}");
+    let one = folds(&[folded[0].0.clone()].into());
+    assert_eq!([one[0].1, one[1].1], [true, false], "{one:?}");
+}

@@ -209,15 +209,22 @@ impl<'a> Builder<'a> {
     fn security(&mut self, repos: &[usize]) {
         let (space, lang) = (self.space, self.clock.lang);
         // One line per vulnerable package, not one per advisory.
-        let mut packages: BTreeMap<(Severity, &str, &str), Vec<&crate::Alert>> = BTreeMap::new();
+        let mut grouped: BTreeMap<(&str, &str), (Severity, Vec<&crate::Alert>)> = BTreeMap::new();
         for repo in repos.iter().map(|&r| &space.repos[r]) {
             for alert in &repo.alerts {
-                let worst = repo.alerts.iter().filter(|a| a.package == alert.package);
-                let worst = worst.map(|a| a.severity).min().expect("at least this one");
-                packages.entry((worst, &repo.name, &alert.package)).or_default().push(alert);
+                let entry = grouped
+                    .entry((&repo.name, &alert.package))
+                    .or_insert_with(|| (alert.severity, vec![]));
+                entry.0 = entry.0.min(alert.severity);
+                entry.1.push(alert);
             }
         }
-        let total = packages.values().map(Vec::len).sum();
+        let mut packages: Vec<_> = grouped
+            .into_iter()
+            .map(|((repo, package), (severity, alerts))| ((severity, repo, package), alerts))
+            .collect();
+        packages.sort_by_key(|(key, _)| *key);
+        let total = packages.iter().map(|(_, alerts)| alerts.len()).sum();
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
@@ -418,8 +425,8 @@ impl<'a> Builder<'a> {
         for at in items {
             let id = &self.item(at).id;
             let batch = space.repos[at.0].batches.iter().find(|b| b.ids.contains(id));
-            let key = batch.map(|b| (at.0, b.at));
-            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, b.at)) == key) {
+            let key = batch.map(|b| (at.0, &b.ids));
+            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, &b.ids)) == key) {
                 Some(group) => group.1.push(at),
                 None => groups.push((batch.map(|b| (at.0, b)), vec![at])),
             }
@@ -434,7 +441,8 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let name = &space.repos[repo].name;
-            let key = format!("batch/{name}/{}", batch.at);
+            // Two authors can start a batch in the same second.
+            let key = format!("batch/{name}/{}/{}", batch.at, batch.ids[0]);
             let open = self.flipped.contains(&key);
             let mut kinds: BTreeMap<(usize, &str), Vec<(usize, usize)>> = BTreeMap::new();
             for at in items.iter().copied() {

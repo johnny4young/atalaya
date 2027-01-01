@@ -29,10 +29,11 @@ fn a_fix_names_the_whole_package() {
     let repo = json!({
         "name": "app", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
         "release_pending": false, "last_commit": 1, "ready": [], "alerts_on": true, "alerts": [], "batches": [],
-        "items": [pr("1", "Bump yaml to 2", 5), pr("2", "Bump yaml-tools", 9), pr("3", "Explain yaml", 9)],
+        "items": [pr("1", "fix(deps): bump yaml to 2", 5), pr("2", "Bump yaml-tools", 9), pr("3", "Explain yaml", 9)],
     });
     let space: Space =
         serde_json::from_value(json!({"name": "me", "owner": "me", "repos": [repo]})).unwrap();
     assert_eq!(space.solved("yaml", None), Some((0, 0)));
     assert_eq!(space.solved("yaml", Some((0, 0))), None);
+    assert_eq!(space.solved("", None), None);
 }
