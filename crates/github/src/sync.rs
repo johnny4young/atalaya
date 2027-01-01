@@ -14,6 +14,8 @@ const DAY: i64 = 86_400;
 const AT_ONCE: usize = 5;
 /// How often to look for what the user sent to repos of others.
 const MINE_EVERY: i64 = 10 * 60;
+/// How often to read all the alerts of a repo when its first ones and their count say nothing new.
+const ALERTS_EVERY: i64 = 10 * 60;
 /// Commits read at once, unless the board shows more.
 const MOST_COMMITS: usize = 1000;
 /// The usual time between releases needs more of them than the board shows.
@@ -38,6 +40,8 @@ pub struct Mark {
     pub release: String,
     /// The first reading, which also brings what is open since long ago, was completed.
     pub whole: bool,
+    /// When the pages of alerts were last read well. Zero reads them next time.
+    pub alerts_at: i64,
 }
 
 /// The board with what it takes to continue it.
@@ -439,7 +443,7 @@ impl Reader<'_> {
             }
         }
 
-        let checked = self.pulse(repo, pulse);
+        let checked = self.pulse(repo, mark, pulse);
         self.forget(repo);
         repo.derive(self.now);
         // A quiet repo has its last commit before everything that was read.
@@ -455,6 +459,17 @@ impl Reader<'_> {
         fields: &str,
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
+        self.each_page(repo, field, fields, |page| nodes(page, "/nodes").all(&mut each))
+    }
+
+    /// Like `pages`, with what each page says of the list.
+    fn each_page(
+        &self,
+        repo: &str,
+        field: &str,
+        fields: &str,
+        mut read: impl FnMut(&Value) -> bool,
+    ) -> Result<(), Fault> {
         let mut after = String::new();
         loop {
             let list = field.replace("AFTER", &after);
@@ -469,7 +484,7 @@ impl Reader<'_> {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
             }
-            let more = nodes(page, "/nodes").all(&mut each);
+            let more = read(page);
             if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
@@ -614,43 +629,12 @@ impl Reader<'_> {
     }
 
     /// What changes without leaving a date: CI, conflicts and alerts.
-    fn pulse(&self, repo: &mut Repo, pulse: &Value) -> Result<(), Fault> {
+    fn pulse(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
         let main = text(pulse, "/defaultBranchRef/target/statusCheckRollup/state");
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
-        let first = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
-        let before = std::mem::replace(&mut repo.alerts, first);
-        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
-        let mut alerts_read = Ok(());
-        if total > repo.alerts.len() {
-            let mut all = vec![];
-            // One past the most tells that there are more when the count did not.
-            let most = MOST_ALERTS + usize::from(total <= MOST_ALERTS);
-            let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
-            let field = "vulnerabilityAlerts(states:OPEN,first:100AFTER)";
-            alerts_read = self.pages(&repo.name, field, &fields, |node| {
-                all.push(alert(node));
-                all.len() < most
-            });
-            if alerts_read.is_ok() {
-                total = total.max(all.len());
-            } else {
-                // What was known fills the places left, worst first, and never makes the list
-                // whole: some may be fixed.
-                all.append(&mut repo.alerts);
-                let mut seen = HashSet::new();
-                all.retain(|a| seen.insert(a.number));
-                total = total.max(all.len() + 1);
-                let old = before.into_iter().filter(|a| a.number.is_some());
-                all.extend(old.filter(|a| seen.insert(a.number)));
-                all.truncate(MOST_ALERTS.min(total - 1));
-            }
-            repo.alerts = all;
-        }
-        repo.alerts.sort_by_key(|a| a.severity);
-        repo.alerts.truncate(MOST_ALERTS);
-        repo.alerts_total = (total > repo.alerts.len()).then_some(total);
+        let alerts_read = self.alerts(repo, mark, pulse);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
@@ -690,6 +674,57 @@ impl Reader<'_> {
             }
         }
         alerts_read.and(whole)
+    }
+
+    /// The first alerts come with every question; the rest, when something says they changed.
+    fn alerts(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
+        let known = repo.alerts_total.unwrap_or(repo.alerts.len());
+        let mut before = std::mem::take(&mut repo.alerts);
+        let mut all: Vec<_> = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
+        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let mut result = Ok(());
+        if total > all.len() {
+            let same = total == known
+                && all.iter().all(|a| before.iter().any(|old| old.number == a.number));
+            if !same || self.now - mark.alerts_at >= ALERTS_EVERY {
+                let first = std::mem::take(&mut all);
+                // A list that changes between two pages may leave one out.
+                let mut steady = true;
+                let fields =
+                    format!("totalCount pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
+                let field = "vulnerabilityAlerts(states:OPEN,first:100AFTER)";
+                result = self.each_page(&repo.name, field, &fields, |page| {
+                    let count = number(page, "/totalCount");
+                    steady &= all.is_empty() || count == total;
+                    total = count;
+                    all.extend(nodes(page, "/nodes").map(alert));
+                    all.len() < MOST_ALERTS
+                });
+                mark.alerts_at = if result.is_ok() && steady { self.now } else { 0 };
+                if result.is_ok() {
+                    before.clear();
+                } else {
+                    all.extend(first);
+                }
+            }
+            let mut seen = HashSet::new();
+            all.retain(|a| seen.insert(a.number));
+            if result.is_err() {
+                total = total.max(all.len() + 1);
+            }
+            let old = before.into_iter().filter(|a| a.number.is_some());
+            all.extend(old.filter(|a| seen.insert(a.number)));
+            if result.is_err() {
+                // What was known fills the places left, worst first, and never makes the list
+                // whole: some may be fixed.
+                all.truncate(MOST_ALERTS.min(total - 1));
+            }
+        }
+        all.sort_by_key(|a| a.severity);
+        all.truncate(MOST_ALERTS);
+        repo.alerts_total = (total > all.len()).then_some(total);
+        repo.alerts = all;
+        result
     }
 
     fn forget(&self, repo: &mut Repo) {
