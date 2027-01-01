@@ -182,10 +182,9 @@ esac"#
 
 #[test]
 fn a_log_is_let_go_after_its_error() {
-    let log =
-        r#"printf '##[error]boom\none\ntwo\n'; head -c 50000000 /dev/zero && touch "$0.whole""#;
+    // It would outlast the patience for a `gh` that does not end, and bring nothing.
+    let log = r"printf '##[error]boom\none\ntwo\n'; exec sleep 120";
     assert_eq!(notes("log-early", log), ["##[error]boom\none\ntwo"]);
-    assert!(!at("log-early").with_extension("whole").exists());
 }
 
 #[test]

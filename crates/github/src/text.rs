@@ -10,7 +10,7 @@ use std::{
 const LOGS: usize = 3;
 /// How much of a log is searched, in bytes. Builds can print a lot before they fail.
 const LONGEST_LOG: u64 = 128 * 1024 * 1024;
-/// A longer line is taken as several, so it is never held whole.
+/// Only the start of a longer line is kept.
 const LONGEST_LINE: u64 = 64 * 1024;
 
 /// The full text of an item, and where each of its pictures can be read right now.
@@ -160,6 +160,9 @@ fn cause(log: &mut dyn BufRead) -> Option<String> {
     let mut next = || {
         let mut line = vec![];
         let read = log.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut line).ok()?;
+        if !line.ends_with(b"\n") {
+            log.skip_until(b'\n').ok()?;
+        }
         let line = String::from_utf8_lossy(&line);
         (read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_string())
     };
@@ -324,10 +327,11 @@ mod tests {
     #[test]
     fn a_log_is_never_held_whole() {
         let long = || std::io::repeat(b'x').take(LONGEST_LINE + 1);
-        let mut log = BufReader::new(long().chain(&b"\r\n##[error]boom\r\n"[..]).chain(long()));
+        let log = long().chain(&b"\r\n##[error]boom\r\n"[..]).chain(long());
+        let mut log = BufReader::new((&b"expected 4\n"[..]).chain(log));
         let found = cause(&mut log).unwrap();
         let sizes: Vec<_> = found.lines().map(str::len).collect();
-        assert_eq!(sizes, [LONGEST_LINE as usize, 1, 13, LONGEST_LINE as usize, 1]);
+        assert_eq!(sizes, [10, LONGEST_LINE as usize, 13, LONGEST_LINE as usize]);
         // It never ends, and has no error.
         assert_eq!(cause(&mut BufReader::new(std::io::repeat(b'x'))), None);
     }

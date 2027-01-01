@@ -5,7 +5,10 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -147,7 +150,7 @@ impl Gh {
         &self,
         args: &[&str],
         input: Option<&str>,
-        read: impl Fn(ChildStdout) -> std::io::Result<T> + Copy + Send,
+        read: impl Fn(ChildStdout) -> std::io::Result<(T, bool)> + Copy + Send,
     ) -> Result<(bool, T, String), Fault> {
         let answer = self.run(args, input, read)?;
         if answer.0
@@ -161,12 +164,12 @@ impl Gh {
         self.run(args, input, read)
     }
 
-    /// `gh` ends by itself when `read` returns before the end, as nobody listens anymore.
+    /// `read` also says whether it has enough, and then `gh` does not go on.
     fn run<T: Send>(
         &self,
         args: &[&str],
         input: Option<&str>,
-        read: impl FnOnce(ChildStdout) -> std::io::Result<T> + Send,
+        read: impl FnOnce(ChildStdout) -> std::io::Result<(T, bool)> + Send,
     ) -> Result<(bool, T, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
         let mut command = self.command(args);
@@ -179,35 +182,41 @@ impl Gh {
             pipe.write_all(input.as_bytes()).ok();
         }
         let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let enough = &AtomicBool::new(false);
         std::thread::scope(|threads| {
-            let out = threads.spawn(move || read(out));
+            let out = threads.spawn(move || {
+                let (out, stop) = read(out)?;
+                enough.store(stop, Relaxed);
+                Ok(out)
+            });
             let err = threads.spawn(move || {
                 let mut all = String::new();
                 err.read_to_string(&mut all).ok();
                 all
             });
-            let done = wait(&mut child).map_err(broken)?;
+            let done = wait(&mut child, enough).map_err(broken)?;
             let out = out.join().unwrap().map_err(broken)?;
             Ok((done, out, err.join().unwrap()))
         })
     }
 }
 
-fn whole(mut out: ChildStdout) -> std::io::Result<Vec<u8>> {
+fn whole(mut out: ChildStdout) -> std::io::Result<(Vec<u8>, bool)> {
     let mut all = vec![];
-    out.read_to_end(&mut all).map(|_| all)
+    out.read_to_end(&mut all).map(|_| (all, false))
 }
 
-fn wait(child: &mut Child) -> std::io::Result<bool> {
+fn wait(child: &mut Child, enough: &AtomicBool) -> std::io::Result<bool> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
         }
-        if start.elapsed() > PATIENCE {
+        let enough = enough.load(Relaxed);
+        if enough || start.elapsed() > PATIENCE {
             child.kill()?;
             child.wait()?;
-            return Err(std::io::ErrorKind::TimedOut.into());
+            return if enough { Ok(false) } else { Err(std::io::ErrorKind::TimedOut.into()) };
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -285,7 +294,11 @@ impl Source for Gh {
     }
 
     fn rest_until(&self, path: &str, seek: Seek) -> Result<Option<String>, Fault> {
-        let read = |out| Ok(seek(&mut BufReader::new(out)));
+        let read = |out| {
+            let found = seek(&mut BufReader::new(out));
+            let enough = found.is_some();
+            Ok((found, enough))
+        };
         // Without it a newer `gh` refuses an answer with colours, and an older one does not know it.
         let colours = "--allow-escape-sequences";
         let mut answer = self.ask(&["api", HOST, colours, path], None, read)?;
