@@ -654,11 +654,17 @@ fn choosing_repos_keeps_what_the_others_had() {
 #[test]
 fn a_text_brings_comments_changes_and_the_failure() {
     let said = |body: &str| json!({"author": {"login": "you", "__typename": "User"}, "body": body, "bodyHTML": "", "createdAt": iso(NOW)});
+    let reviewed = |body: &str| json!({"author": {"login": "rev", "__typename": "User"}, "body": body, "bodyHTML": "", "submittedAt": iso(NOW)});
     let fake = Fake::default()
         .says("it:pullRequest", json!({"repository": {"it": {
             "author": {"login": "me"}, "body": "Text", "bodyHTML": "", "updatedAt": iso(NOW), "additions": 1, "deletions": 0,
-            "comments": {"nodes": [said("Nice"), said("  ")]}, "reviews": {"nodes": []},
-            "reviewThreads": {"nodes": [{"path": "a.rs", "comments": {"nodes": [said("Here")]}}]},
+            "comments": {"nodes": [said("Nice"), said("  ")]},
+            "reviews": {"nodes": [reviewed("LGTM")]},
+            "reviewThreads": {"nodes": [
+                {"path": "a.rs", "isResolved": false, "isOutdated": false, "comments": {"nodes": [said("Here")]}},
+                {"path": "b.rs", "isResolved": true, "isOutdated": true, "comments": {"nodes": [said("Old")]}},
+                {"path": "c.rs", "comments": {"nodes": [said("Legacy")]}}
+            ]},
             "statusCheckRollup": {"contexts": {"nodes": [{"name": "test", "conclusion": "FAILURE", "databaseId": 7, "annotations": {"nodes": []}}]}},
         }}}))
         .says("/pulls/1/files", json!([{"filename": "a.rs", "additions": 1, "deletions": 0, "patch": "+a"}]))
@@ -666,13 +672,30 @@ fn a_text_brings_comments_changes_and_the_failure() {
     let (_, saved) = first();
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW + 9).unwrap();
     assert_eq!((detail.author.as_str(), detail.as_of), ("me", NOW));
-    let comments: Vec<_> =
-        detail.comments.iter().map(|c| (c.body.as_str(), c.path.as_deref())).collect();
-    assert_eq!(comments, [("Nice", None), ("Here", Some("a.rs"))]);
+    let comments: Vec<_> = detail
+        .comments
+        .iter()
+        .map(|c| (c.body.as_str(), c.path.as_deref(), c.resolved, c.outdated))
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            ("Nice", None, None, None),
+            ("LGTM", None, None, None),
+            ("Here", Some("a.rs"), Some(false), Some(false)),
+            ("Old", Some("b.rs"), Some(true), Some(true)),
+            ("Legacy", Some("c.rs"), Some(false), Some(false)),
+        ]
+    );
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);
     assert_eq!(detail.files[0].patch, "+a");
     let asked = fake.asked().remove(0);
-    assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
+    assert!(
+        asked.contains("reviews(last:")
+            && asked.contains("reviewThreads(last:")
+            && asked.contains("isResolved")
+            && asked.contains("isOutdated")
+    );
     // It would take the place of the text that was stored.
     let fake = fake.says("release(", json!({"repository": {"release": null}}));
     let release = find(&saved, Kind::Release, "v1");

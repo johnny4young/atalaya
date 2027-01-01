@@ -155,7 +155,7 @@ impl Widths {
 impl Frame {
     pub fn new(input: Input) -> Self {
         let Input { space, clock, period, sort, reversed, refresh, before, measure } = input;
-        let order = space.order(sort, reversed, clock, period);
+        let order = space.order(sort, reversed, clock, period, &[]);
         let mut rows = vec![totals(&input, before.and_then(|f| f.rows.first()))];
         for (n, &index) in order.iter().enumerate() {
             let repo = &space.repos[index];

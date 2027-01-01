@@ -189,6 +189,7 @@ impl Dashboard {
                 name: "Personal".into(),
                 owner: String::new(),
                 repos: vec![],
+                group: false,
             });
         }
         snapshot.gather();
