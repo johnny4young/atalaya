@@ -106,8 +106,26 @@ pub(crate) fn said(fault: &Fault, lang: Lang) -> &'static str {
     match fault {
         Fault::Offline => lang.offline(),
         Fault::Limited => lang.limited(),
+        Fault::Sso => lang.sso(),
         _ => lang.trouble(),
     }
+}
+
+fn freshness_details(
+    lang: Lang,
+    hour: Option<&str>,
+    fault: Option<&Fault>,
+    gone: &[String],
+) -> String {
+    let mut details = vec![];
+    details.extend(hour.map(|hour| lang.updated_at(hour)));
+    match fault {
+        Some(Fault::Sso) => details.push(lang.sso_help().into()),
+        Some(Fault::Other(why)) => details.push(why.clone()),
+        _ => {}
+    }
+    details.extend(gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
+    details.join(". ")
 }
 
 /// What was kept of an account, ready to go on with it.
@@ -738,15 +756,10 @@ impl Dashboard {
             (None, Some(trouble)) => (Icon::Attention, p.attention, trouble.to_string()),
             _ => (Icon::Refresh, p.mid, hour.clone().unwrap_or_else(|| lang.loading().into())),
         };
-        let mut details = vec![];
-        details.extend(hour.map(|hour| lang.updated_at(&hour)));
-        if let Some(Fault::Other(why)) = &online.fault {
-            details.push(why.clone());
-        }
-        details.extend(online.gone.iter().map(|repo| format!("{repo}: {}", Fault::Gone)));
-        let details = details.join(". ");
+        let details = freshness_details(lang, hour.as_deref(), online.fault.as_ref(), &online.gone);
         let label = if closed { lang.connect() } else { lang.refresh() };
         let chip = ui::button(p, "refresh", label, On::Ground)
+            .when(!closed, |b| b.aria_description(text.clone()))
             .px(px(control::PAD))
             .text_color(tone)
             .when(online.busy.is_some(), |d| d.opacity(0.6))
@@ -755,5 +768,29 @@ impl Dashboard {
             .tooltip(ui::tip_keys(p, details, keys::REFRESH))
             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
         Some(chip.test_support().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Lang, freshness_details, said};
+
+    #[test]
+    fn sso_label_and_tooltip_are_localized_without_affecting_other_faults() {
+        assert_eq!(said(&Fault::Sso, Lang::En), "SSO required");
+        assert_eq!(said(&Fault::Sso, Lang::Es), "Requiere SSO");
+
+        let en = freshness_details(Lang::En, Some("10:00"), Some(&Fault::Sso), &[]);
+        assert!(en.contains("gh auth refresh -h github.com"), "{en}");
+        let es = freshness_details(Lang::Es, Some("10:00"), Some(&Fault::Sso), &[]);
+        assert!(es.contains("Autoriza SSO"), "{es}");
+        assert!(es.contains("gh auth refresh -h github.com"), "{es}");
+
+        let other =
+            freshness_details(Lang::En, Some("10:00"), Some(&Fault::Other("boom".into())), &[]);
+        assert!(other.contains("boom") && !other.contains("gh auth refresh"), "{other}");
+
+        let offline = freshness_details(Lang::En, Some("10:00"), Some(&Fault::Offline), &[]);
+        assert!(!offline.contains("gh auth refresh"), "{offline}");
     }
 }
