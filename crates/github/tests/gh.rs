@@ -171,18 +171,13 @@ echo '{"data":{},"errors":[{"type":"FORBIDDEN","message":"Access denied","extens
 
     let repo_and_nested = gh(
         "sso-repo-and-nested",
-        r#"cat > /dev/null; echo '{"data":{"kept_out":null,"bare":null,"hidden":{"alerts":null}},"errors":[
+        r#"cat > /dev/null; echo '{"data":{"kept_out":null,"hidden":{"alerts":null}},"errors":[
 {"type":"FORBIDDEN","path":["kept_out"],"message":"Access denied","extensions":{"saml_failure":true}},
-{"type":"FORBIDDEN","path":["bare"],"message":"","extensions":{"saml_failure":true}},
 {"type":"FORBIDDEN","path":["hidden","alerts"],"message":"Access denied","extensions":{"saml_failure":true}}]}'; exit 1"#,
     );
     let answer = repo_and_nested.graphql("{a}").unwrap();
     assert_eq!(
         answer["kept_out"],
-        serde_json::json!("Resource protected by organization SAML enforcement: Access denied")
-    );
-    assert_eq!(
-        answer["bare"],
         serde_json::json!("Resource protected by organization SAML enforcement")
     );
     assert_eq!(answer["hidden"], serde_json::json!({"alerts": null}));

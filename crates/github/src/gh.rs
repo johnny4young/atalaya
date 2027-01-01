@@ -296,15 +296,10 @@ impl Source for Gh {
                 "FORBIDDEN" | "INSUFFICIENT_SCOPES" if inside => continue,
                 _ => {}
             }
-            let saml = is_saml_error(error);
-            let why = text(error, "/message");
+            // GitHub may mark it without saying it, and `part` and `fault` go by the words.
+            let why = if is_saml_error(error) { SAML } else { text(error, "/message") };
             match error.pointer("/path/0").and_then(Value::as_str) {
-                Some(part) if saml && !is_sso(why) => {
-                    data[part] =
-                        if why.is_empty() { SAML.into() } else { format!("{SAML}: {why}").into() };
-                }
                 Some(part) => data[part] = why.into(),
-                None if saml => return Err(Fault::Sso),
                 None => return Err(fault(why)),
             }
         }

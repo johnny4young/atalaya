@@ -462,7 +462,7 @@ fn main() {
     assert!(!s.shows("Conectar GitHub"));
     s.point("Hoy");
     s.point("Actualizar");
-    s.capture("after-sso");
+    s.capture("37-sso");
     world.lock().unwrap().down = None;
     world.lock().unwrap().asked.clear();
     s.click("Actualizar");
