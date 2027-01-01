@@ -122,6 +122,12 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
     assert!(en_md.contains("### `lint`\n"));
     assert!(en_md.contains("## Changed files\n\n- `src/a.rs` (+4 −1)\n- `src/b.rs` (+0 −3)\n"));
     assert!(!en_md.contains("+x"), "patches are omitted");
+    let cut = Detail { total_files: Some(5), ..detail.clone() };
+    let heading = "## Changed files (2 of 5 files)\n\n- `src/a.rs`";
+    assert!(copy(&cut, &en).contains(heading), "a cut list says so");
+    assert!(copy(&cut, &clock(Lang::Es)).contains("## Archivos cambiados (2 de 5 archivos)\n"));
+    let whole = Detail { total_files: Some(2), ..detail.clone() };
+    assert!(copy(&whole, &en).contains("## Changed files\n\n"));
 
     let es = clock(Lang::Es);
     let es_md = copy(&detail, &es);
@@ -140,6 +146,8 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
         format!("**b**, {}, `src/b.rs`, resuelto\n\nFixed it\n", es.stamp(1_700_000_020))
     );
 
+    let passing = Detail { failures: vec![], ..detail.clone() };
+    assert!(!copy(&passing, &en).contains("## Description"), "nothing above it to tell apart");
     let bare = Detail { failures: vec![], files: vec![], ..detail };
     let bare_md = copy(&bare, &en);
     assert!(!bare_md.contains("## Failing checks") && !bare_md.contains("## Changed files"));
@@ -151,7 +159,7 @@ fn nothing_from_github_breaks_out_of_the_copy() {
     let detail: Detail = serde_json::from_value(json!({
         "body": "try:\n```suggestion\nlet x = 1;",
         "comments": [{"author": "a", "at": 1, "body": "<!--", "path": "a\n\n## Note.rs"}],
-        "failures": [{"name": "test ![p](x)", "notes": ["one", "two", "three", "four"]}],
+        "failures": [{"name": "test ![p](x)", "notes": ["![p](x)\n# From the log", "two", "three", "four"]}],
         "files": [
             {"path": "a` ![p](x) `b.rs", "added": 1, "removed": 0, "patch": ""},
             {"path": "`c.rs", "added": 1, "removed": 0, "patch": ""},
@@ -160,9 +168,10 @@ fn nothing_from_github_breaks_out_of_the_copy() {
     .unwrap();
     let md = copy(&detail, &clock(Lang::En));
     let at = |text: &str| md.find(text).unwrap_or_else(|| panic!("{text:?} not in {md}"));
-    assert!(at("## Failing checks") < at("## Changed files"));
-    assert!(at("## Changed files") < at("## Description\n\ntry:"));
+    assert!(at("```\n![p](x)\n# From the log\n```\n") < at("## Description\n\ntry:"));
+    assert!(at("## Failing checks") < at("## Description"));
     assert!(at("## Description") < at("## Comments"));
+    assert!(at("## Comments") < at("## Changed files"), "a long list would bury the text");
     at("### `test ![p](x)`\n");
     at("- ``a` ![p](x) `b.rs`` (+1 −0)\n");
     at("- `` `c.rs `` (+1 −0)\n");

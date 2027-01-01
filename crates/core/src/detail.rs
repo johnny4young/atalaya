@@ -206,16 +206,9 @@ impl Detail {
                 }
             }
         }
-        if !self.files.is_empty() {
-            out += &format!("\n## {}\n\n", lang.changed_files_heading());
-            for file in &self.files {
-                let path = code(&file.path);
-                out += &format!("- {path} (+{} −{})\n", file.added, file.removed);
-            }
-        }
-        // Bodies go last: one left open must not swallow or unfence what comes before.
+        // Bodies go after the logs: one left open must not swallow or unfence them.
         if !self.body.trim().is_empty() {
-            if !self.failures.is_empty() || !self.files.is_empty() {
+            if !self.failures.is_empty() {
                 out += &format!("\n## {}\n", lang.description());
             }
             out += &format!("\n{}\n", self.body.trim());
@@ -224,6 +217,19 @@ impl Detail {
             out += &format!("\n## {}\n", lang.comments());
             for comment in &self.comments {
                 out += &format!("\n{}", comment.markdown(clock));
+            }
+        }
+        // After the bodies: code spans stay inert anywhere, and a long list would bury them.
+        if !self.files.is_empty() {
+            out += &format!("\n## {}", lang.changed_files_heading());
+            let shown = self.files.len();
+            if let Some(total) = self.total_files.filter(|&total| shown < total) {
+                out += &format!(" ({})", lang.changed_files_of(shown, total));
+            }
+            out += "\n\n";
+            for file in &self.files {
+                let path = code(&file.path);
+                out += &format!("- {path} (+{} −{})\n", file.added, file.removed);
             }
         }
         out
