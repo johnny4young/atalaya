@@ -163,7 +163,7 @@ const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
-const CHECKS: &str = "number isDraft mergeable reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable reviewDecision viewerLatestReviewRequest{id} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
@@ -706,7 +706,7 @@ impl Reader<'_> {
                 item.draft = draft;
             }
             item.review = review(text(pr, "/reviewDecision"));
-            item.review_requested = review_requested(pr, self.me);
+            item.review_requested = pr["viewerLatestReviewRequest"].is_object();
             // Right after a push GitHub still does not know.
             match text(pr, "/mergeable") {
                 "CONFLICTING" => item.conflict = true,
@@ -802,7 +802,7 @@ fn elsewhere(
     );
     let search = |name: &str, only: &str| {
         format!(
-            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions}}}}}}",
+            "{name}:search(type:ISSUE,first:100,query:{}){{nodes{{__typename ... on Issue{{{common}}} ... on PullRequest{{{common} mergedAt additions deletions isDraft reviewDecision}}}}}}",
             quote(&format!("{asked} {only}")),
         )
     };
@@ -898,6 +898,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
         item.draft = node["isDraft"] == Value::Bool(true);
+        item.review = review(text(node, "/reviewDecision"));
         item.unchecked = unchecked_in(body).len();
     }
     item
@@ -950,10 +951,4 @@ fn review(decision: &str) -> Option<Review> {
         "REVIEW_REQUIRED" => Some(Review::ReviewRequired),
         _ => None,
     }
-}
-
-fn review_requested(pr: &Value, me: &str) -> bool {
-    !me.is_empty()
-        && nodes(pr, "/reviewRequests/nodes")
-            .any(|n| text(n, "/requestedReviewer/login").eq_ignore_ascii_case(me))
 }

@@ -85,7 +85,7 @@ fn pulse(head: &str, pulls: i64, open: Vec<Value>) -> Value {
 }
 
 fn checks(number: usize, state: &str, count: &str) -> Value {
-    checks_with_review(number, state, count, false, Value::Null, json!([]))
+    checks_with_review(number, state, count, false, Value::Null, false)
 }
 
 fn checks_with_review(
@@ -94,12 +94,12 @@ fn checks_with_review(
     count: &str,
     draft: bool,
     decision: Value,
-    reviewers: Value,
+    requested: bool,
 ) -> Value {
     json!({
         "number": number, "isDraft": draft, "mergeable": "MERGEABLE",
         "reviewDecision": decision,
-        "reviewRequests": {"nodes": reviewers},
+        "viewerLatestReviewRequest": requested.then(|| json!({"id": "RR_1"})),
         "statusCheckRollup": {"state": state, "contexts": {
             "checkRunCountsByState": [{"state": count, "count": 1}], "statusContextCountsByState": [],
         }},
@@ -688,50 +688,22 @@ fn the_list_has_every_owner_and_page() {
 fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
     let (mut fake, mut saved) = first();
     let cases = [
-        (
-            false,
-            json!("APPROVED"),
-            json!([{"requestedReviewer": {"login": "other"}}]),
-            Some(Review::Approved),
-            false,
-        ),
-        (
-            true,
-            json!("CHANGES_REQUESTED"),
-            json!([
-                {"requestedReviewer": {}},
-                {"requestedReviewer": {"login": "Me"}}
-            ]),
-            Some(Review::ChangesRequested),
-            true,
-        ),
-        (false, json!("REVIEW_REQUIRED"), Value::Null, Some(Review::ReviewRequired), false),
-        (false, Value::Null, json!([{"requestedReviewer": null}]), None, false),
+        (false, json!("APPROVED"), Some(Review::Approved), false),
+        (true, json!("CHANGES_REQUESTED"), Some(Review::ChangesRequested), true),
+        (false, json!("REVIEW_REQUIRED"), Some(Review::ReviewRequired), false),
+        (false, Value::Null, None, false),
     ];
-    for (draft, decision, reviewers, expected_review, expected_requested) in cases {
-        let mut answer = pulse(
-            "aaaaaaa1",
-            NOW - 100,
-            vec![checks_with_review(1, "SUCCESS", "SUCCESS", draft, decision, reviewers.clone())],
-        );
-        if reviewers.is_null() {
-            answer["r0"]["pullRequests"]["nodes"][0]["reviewRequests"] = Value::Null;
-        }
-        fake = fake.says("rateLimit", answer);
+    for (draft, decision, expected_review, requested) in cases {
+        let checks = checks_with_review(1, "SUCCESS", "SUCCESS", draft, decision, requested);
+        fake = fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, vec![checks]));
         refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
         let asked = fake.asked();
         assert_eq!(asked.len(), 1);
-        assert!(asked[0].contains("reviewDecision"), "{}", asked[0]);
-        assert!(
-            asked[0]
-                .contains("reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}"),
-            "{}",
-            asked[0]
-        );
+        assert!(asked[0].contains("reviewDecision viewerLatestReviewRequest{id}"), "{}", asked[0]);
         let pr = find(&saved, Kind::Pr, "1");
         assert_eq!(pr.draft, draft);
         assert_eq!(pr.review, expected_review);
-        assert_eq!(pr.review_requested, expected_requested);
+        assert_eq!(pr.review_requested, requested);
         assert_eq!(saved.board.spaces[0].repos[0].ready.is_empty(), draft);
     }
 
@@ -747,7 +719,7 @@ fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
                 "SUCCESS",
                 true,
                 json!("CHANGES_REQUESTED"),
-                json!([{"requestedReviewer": {"login": "me"}}]),
+                true,
             )],
         ),
     );
@@ -757,7 +729,7 @@ fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
         pulse(
             "aaaaaaa1",
             NOW - 100,
-            vec![checks_with_review(1, "SUCCESS", "SUCCESS", false, Value::Null, json!([]))],
+            vec![checks_with_review(1, "SUCCESS", "SUCCESS", false, Value::Null, false)],
         ),
     );
     assert!(refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap().changed);
@@ -779,7 +751,7 @@ fn listing_refresh_preserves_pulse_review_signals_until_closed() {
                 "SUCCESS",
                 false,
                 json!("CHANGES_REQUESTED"),
-                json!([{"requestedReviewer": {"login": "me"}}]),
+                true,
             )],
         ),
     );
@@ -1238,4 +1210,24 @@ fn graphql_strings_are_escaped_and_non_numeric_ids_rejected() {
     assert!(query.contains(r#"owner:"me\"x""#), "{query}");
     assert!(query.contains(r#"name:"app\\y""#), "{query}");
     assert!(query.contains(r#"tagName:"v1\"\\n""#), "{query}");
+}
+
+#[test]
+fn your_prs_elsewhere_keep_draft_and_review() {
+    let (fake, mut saved) = first();
+    let theirs = json!({
+        "__typename": "PullRequest", "number": 7, "title": "Theirs", "body": "",
+        "createdAt": iso(NOW - 100), "updatedAt": iso(NOW - 100), "closedAt": null,
+        "author": {"login": "me", "__typename": "User"},
+        "repository": {"name": "lib", "owner": {"login": "them"}},
+        "isDraft": true, "reviewDecision": "CHANGES_REQUESTED",
+    });
+    let fake = fake.says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": [theirs]}}));
+    saved.mine_at = 0;
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let asked = fake.asked();
+    let search = asked.iter().find(|q| q.contains("search(")).unwrap();
+    assert!(search.contains("isDraft reviewDecision"), "{search}");
+    let pr = &saved.board.spaces[0].repos[1].items[0];
+    assert_eq!((pr.draft, pr.review), (true, Some(Review::ChangesRequested)));
 }
