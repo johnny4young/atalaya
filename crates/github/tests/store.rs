@@ -130,6 +130,50 @@ fn a_name_never_leads_out_of_the_folder() {
     let store = home.store("me").unwrap();
     assert!(store.save_detail("..", "app", &item(), &text(&[])).is_err());
     assert!(store.save_detail("me", "../../x", &item(), &text(&[])).is_err());
+    folder.put("accounts/me/board.json", "{}");
+    assert!(!store.has_picture("../board.json"));
+    assert!(!store.has_picture("/etc/passwd"));
+    assert!(!store.has_picture("a/b"));
+}
+
+#[test]
+fn a_write_that_fails_leaves_no_half() {
+    let folder = Folder::new("half");
+    let home = folder.home();
+    // A folder where the file goes makes the last step fail.
+    fs::create_dir_all(folder.0.join("settings.json")).unwrap();
+    assert!(home.save_settings(&Settings::default()).is_err());
+    assert!(!folder.has("settings.part"));
+}
+
+#[test]
+fn adopting_ignores_the_gathered_space() {
+    let folder = Folder::new("gathered");
+    let home = folder.home();
+    let mut snap = Snapshot {
+        now: 100,
+        last_visit: 50,
+        spaces: vec![
+            Space { name: "Personal".into(), owner: "me".into(), repos: vec![Repo::empty("app")] },
+            Space { name: "team".into(), owner: "team".into(), repos: vec![Repo::empty("app")] },
+        ],
+    };
+    snap.gather();
+    assert!(snap.spaces[0].is_all());
+    let source = folder.0.join("incoming/board.json");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(&source, serde_json::to_vec(&snap).unwrap()).unwrap();
+
+    home.adopt(&source).unwrap();
+    assert_eq!(home.settings().account, "me");
+    let store = home.store("me").unwrap();
+    assert_eq!(
+        store.own().picks,
+        vec![
+            Pick { owner: "me".into(), repos: vec!["app".into()] },
+            Pick { owner: "team".into(), repos: vec!["app".into()] },
+        ]
+    );
 }
 
 #[test]
@@ -286,4 +330,15 @@ fn one_copy_at_a_time_until_its_process_ends() {
     assert!(lock.is_some() && home.lock().unwrap().is_none());
     drop(lock);
     assert!(home.lock().unwrap().is_some());
+}
+
+#[test]
+fn a_board_dated_out_of_range_is_not_adopted() {
+    let folder = Folder::new("dated");
+    // Milliseconds where seconds go.
+    let dated = Snapshot { now: 1_800_000_000_000, ..board(&["app"]) };
+    folder.put("bundle/board.json", &serde_json::to_string(&dated).unwrap());
+    let home = Home { folder: folder.0.join("home") };
+    assert!(home.adopt(&folder.0.join("bundle/board.json")).is_err());
+    assert!(!folder.has("home"));
 }
