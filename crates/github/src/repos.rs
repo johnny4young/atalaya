@@ -1,3 +1,4 @@
+use crate::sync::AT_ONCE;
 use crate::{Fault, Pick, Source, incomplete, nodes, part, quote, text, when};
 use serde_json::Value;
 
@@ -18,19 +19,41 @@ const FIELDS: &str =
 
 /// Who the user is, and every repo of theirs and of their organizations, the latest worked on first.
 pub fn list(source: &dyn Source) -> Result<(String, Vec<Listed>), Fault> {
-    let viewer = source.graphql("{viewer{login organizations(first:100){nodes{login}}}}")?;
+    let ask = |after: &str| {
+        source.graphql(&format!(
+            "{{viewer{{login organizations(first:100{after}){{pageInfo{{hasNextPage endCursor}} nodes{{login}}}}}}}}"
+        ))
+    };
+    let mut viewer = ask("")?;
     let me = text(&viewer, "/viewer/login").to_string();
     if me.is_empty() {
         return Err(incomplete());
     }
     let mut owners = vec![me.clone()];
-    owners.extend(nodes(&viewer, "/viewer/organizations/nodes").map(|o| text(o, "/login").into()));
-    // One question per owner, all at once: together GitHub takes too long and gives up.
-    let lists: Vec<_> = std::thread::scope(|threads| {
-        let asked: Vec<_> =
-            owners.into_iter().map(|o| threads.spawn(move || repos_of(source, &o))).collect();
-        asked.into_iter().map(|t| t.join().unwrap()).collect()
-    });
+    let mut read = || -> Result<(), Fault> {
+        loop {
+            let orgs = part(part(&viewer, "viewer")?, "organizations")?;
+            owners.extend(nodes(orgs, "/nodes").map(|o| text(o, "/login").into()));
+            if orgs.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+                return Ok(());
+            }
+            let cursor = quote(text(orgs, "/pageInfo/endCursor"));
+            viewer = ask(&format!(",after:{cursor}"))?;
+        }
+    };
+    // Organizations that do not come leave the ones found so far.
+    if let Err(fault) = read() {
+        eprintln!("atalaya: organizations: {fault}");
+    }
+    // One question per owner: together GitHub takes too long and gives up.
+    let mut lists = vec![];
+    for group in owners.chunks(AT_ONCE) {
+        std::thread::scope(|threads| {
+            let asked: Vec<_> =
+                group.iter().map(|o| threads.spawn(move || repos_of(source, o))).collect();
+            lists.extend(asked.into_iter().map(|t| t.join().unwrap()));
+        });
+    }
     let mut all = vec![];
     for (n, list) in lists.into_iter().enumerate() {
         match list {
