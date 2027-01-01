@@ -94,10 +94,6 @@ impl BoardColumn {
         }
     }
 
-    pub const fn is_movable(self) -> bool {
-        !matches!(self, Self::Project)
-    }
-
     /// Parses saved IDs, drops unknowns/duplicates, pins `Project` first, and appends missing.
     pub fn normalize(ids: Option<&[String]>) -> [Self; COUNT] {
         let mut out = Vec::with_capacity(COUNT);
@@ -123,48 +119,6 @@ impl BoardColumn {
     }
 }
 
-pub fn last_visible(order: &[BoardColumn; COUNT], shows_last_commit: bool) -> BoardColumn {
-    order
-        .iter()
-        .rev()
-        .copied()
-        .find(|&c| shows_last_commit || c != BoardColumn::LastCommit)
-        .unwrap_or(BoardColumn::Project)
-}
-
-/// Computes the column order if `dragged` is dropped at `local_x` relative to the board rows.
-pub fn drop_order(
-    order: [BoardColumn; COUNT],
-    dragged: BoardColumn,
-    local_x: f32,
-    columns: &Columns,
-) -> [BoardColumn; COUNT] {
-    if !dragged.is_movable() {
-        return order;
-    }
-    let hidden_last = !columns.shows_last_commit;
-    if hidden_last && dragged == BoardColumn::LastCommit {
-        return order;
-    }
-    let hidden_pos =
-        hidden_last.then(|| order.iter().position(|&c| c == BoardColumn::LastCommit)).flatten();
-    let mut rest: Vec<BoardColumn> = order
-        .into_iter()
-        .filter(|&c| {
-            c.is_movable() && c != dragged && (!hidden_last || c != BoardColumn::LastCommit)
-        })
-        .collect();
-    let insert_at = rest.iter().filter(|&&c| columns.x(c) + columns.w(c) / 2. < local_x).count();
-    rest.insert(insert_at, dragged);
-    let mut out = Vec::with_capacity(COUNT);
-    out.push(BoardColumn::Project);
-    out.extend(rest);
-    if let Some(pos) = hidden_pos {
-        out.insert(pos.min(out.len()), BoardColumn::LastCommit);
-    }
-    out.try_into().expect("every column appears once")
-}
-
 /// What each column needs, and what can be given up when the window is narrow.
 #[derive(Clone, Copy)]
 pub struct Room {
@@ -183,8 +137,11 @@ pub struct Room {
 /// Column positions shared by every row, so numbers line up.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Columns {
-    pub x: [f32; COUNT],
-    pub w: [f32; COUNT],
+    pub order: [BoardColumn; COUNT],
+    /// The rightmost one on screen.
+    pub last: BoardColumn,
+    x: [f32; COUNT],
+    w: [f32; COUNT],
     pub shows_release: bool,
     pub shows_last_commit: bool,
     pub shows_words: bool,
@@ -199,13 +156,33 @@ impl Columns {
         self.w[col.index()]
     }
 
+    pub fn shows(&self, col: BoardColumn) -> bool {
+        self.shows_last_commit || col != BoardColumn::LastCommit
+    }
+
+    /// The order if `dragged` is dropped at `x`. A hidden column keeps its neighbours.
+    pub fn drop_order(&self, dragged: BoardColumn, x: f32) -> [BoardColumn; COUNT] {
+        if dragged == BoardColumn::Project || !self.shows(dragged) {
+            return self.order;
+        }
+        let mut order: Vec<_> = self.order.into_iter().filter(|&c| c != dragged).collect();
+        let passed = order.iter().rposition(|&c| self.shows(c) && self.x(c) + self.w(c) / 2. < x);
+        // Never before `Project`.
+        order.insert(passed.unwrap_or(0) + 1, dragged);
+        order.try_into().expect("every column appears once")
+    }
+
     /// Gives up one thing at a time until it fits, in the order of `Room`, with the last commit
     /// before the words. The status gives the rest: numbers are never cut.
-    pub fn fit(total: f32, room: Room, order: &[BoardColumn; COUNT]) -> Self {
+    pub fn fit(total: f32, room: Room, order: [BoardColumn; COUNT]) -> Self {
         let mut needed = room.needed;
         // Reserve trailing title space for the rightmost column before shedding decisions.
-        let mut last = last_visible(order, true);
-        needed[last.index()] = needed[last.index()].max(room.last_title[last.index()]);
+        let mut last = order[COUNT - 1];
+        let keep_title = |needed: &mut [f32; COUNT], last: BoardColumn| {
+            let i = last.index();
+            needed[i] = needed[i].max(room.last_title[i]);
+        };
+        keep_title(&mut needed, last);
         let fits = |n: &[f32; COUNT]| n.iter().sum::<f32>() <= total;
         if !fits(&needed) {
             needed[BoardColumn::Status.index()] -= room.second;
@@ -213,7 +190,7 @@ impl Columns {
         let shows_release = fits(&needed);
         if !shows_release {
             needed[BoardColumn::Unreleased.index()] -= room.release;
-            needed[last.index()] = needed[last.index()].max(room.last_title[last.index()]);
+            keep_title(&mut needed, last);
         }
         if !fits(&needed) {
             needed[BoardColumn::Prs.index()] -= room.spare;
@@ -221,25 +198,28 @@ impl Columns {
         let shows_last_commit = fits(&needed);
         if !shows_last_commit {
             needed[BoardColumn::LastCommit.index()] = 0.;
-            last = last_visible(order, false);
-            needed[last.index()] = needed[last.index()].max(room.last_title[last.index()]);
+            if last == BoardColumn::LastCommit {
+                last = order[COUNT - 2];
+            }
+            keep_title(&mut needed, last);
         }
         let shows_words = fits(&needed);
         if !shows_words {
             needed.iter_mut().zip(room.words).for_each(|(n, words)| *n -= words);
             // Reapply after word subtraction so the rightmost title is never clipped.
-            needed[last.index()] = needed[last.index()].max(room.last_title[last.index()]);
+            keep_title(&mut needed, last);
         }
         let over = needed.iter().sum::<f32>() - total;
         if over > 0. {
             let status = BoardColumn::Status.index();
             needed[status] = (needed[status] - over).max(STATUS_MIN);
         }
-        Self { shows_release, shows_last_commit, shows_words, ..Self::spread(total, needed, order) }
+        let spread = Self::spread(total, needed, order);
+        Self { last, shows_release, shows_last_commit, shows_words, ..spread }
     }
 
     /// Splits what is left over between the flexible columns, never below what each one needs.
-    fn spread(total: f32, needed: [f32; COUNT], order: &[BoardColumn; COUNT]) -> Self {
+    fn spread(total: f32, needed: [f32; COUNT], order: [BoardColumn; COUNT]) -> Self {
         let mut w = needed;
         let mut flexible: Vec<usize> = (0..COUNT).filter(|&i| SHARES[i] > 0.).collect();
         loop {
@@ -258,12 +238,14 @@ impl Columns {
         }
         let mut x = [0.; COUNT];
         let mut cursor: f32 = 0.;
-        for &col in order {
+        for col in order {
             let i = col.index();
             x[i] = cursor.round();
             cursor += w[i];
         }
-        Self { x, w, shows_release: true, shows_last_commit: true, shows_words: true }
+        let last = order[COUNT - 1];
+        let (shows_release, shows_last_commit, shows_words) = (true, true, true);
+        Self { order, last, x, w, shows_release, shows_last_commit, shows_words }
     }
 }
 
@@ -282,7 +264,7 @@ mod tests {
 
     #[test]
     fn fills_the_width_and_respects_what_each_needs() {
-        let c = Columns::fit(1300., ROOM, &BoardColumn::ALL);
+        let c = Columns::fit(1300., ROOM, BoardColumn::ALL);
         assert!(c.shows_release && c.shows_last_commit && c.shows_words);
         assert!((c.w.iter().sum::<f32>() - 1300.).abs() < 0.1);
         assert!(c.w.iter().zip(ROOM.needed).all(|(w, n)| *w >= n));
@@ -291,7 +273,7 @@ mod tests {
     #[test]
     fn a_narrow_board_drops_the_least_important_first() {
         let at = |total: f32| {
-            let c = Columns::fit(total, ROOM, &BoardColumn::ALL);
+            let c = Columns::fit(total, ROOM, BoardColumn::ALL);
             assert!(c.w.iter().sum::<f32>() <= total + 0.1, "{total}");
             (c.shows_release, c.shows_last_commit, c.shows_words)
         };
@@ -300,7 +282,7 @@ mod tests {
         assert_eq!(at(1000.), (false, false, true));
         assert_eq!(at(950.), (false, false, false));
         assert_eq!(at(890.), (false, false, false));
-        assert!(Columns::fit(890., ROOM, &BoardColumn::ALL).w[1] < ROOM.needed[1] - ROOM.second);
+        assert!(Columns::fit(890., ROOM, BoardColumn::ALL).w[1] < ROOM.needed[1] - ROOM.second);
     }
 
     #[test]
@@ -332,37 +314,34 @@ mod tests {
 
     #[test]
     fn drop_order_moves_columns_pins_project_and_preserves_hidden_last_commit() {
-        let cols = Columns::fit(1300., ROOM, &BoardColumn::ALL);
+        let cols = Columns::fit(1300., ROOM, BoardColumn::ALL);
         let issues_past = cols.x(BoardColumn::Issues) + cols.w(BoardColumn::Issues) / 2. + 1.;
-        let moved_right = drop_order(BoardColumn::ALL, BoardColumn::Prs, issues_past, &cols);
+        let moved_right = cols.drop_order(BoardColumn::Prs, issues_past);
         assert_eq!(moved_right[2], BoardColumn::Issues);
         assert_eq!(moved_right[3], BoardColumn::Prs);
 
-        let moved_left = drop_order(moved_right, BoardColumn::Prs, -50., &cols);
+        let moved_left = Columns::fit(1300., ROOM, moved_right).drop_order(BoardColumn::Prs, -50.);
         assert_eq!(moved_left[0], BoardColumn::Project);
         assert_eq!(moved_left[1], BoardColumn::Prs);
 
-        let unchanged = drop_order(
-            BoardColumn::ALL,
-            BoardColumn::Prs,
-            cols.x(BoardColumn::Prs) + cols.w(BoardColumn::Prs) / 2.,
-            &cols,
-        );
+        let unchanged = cols
+            .drop_order(BoardColumn::Prs, cols.x(BoardColumn::Prs) + cols.w(BoardColumn::Prs) / 2.);
         assert_eq!(unchanged, BoardColumn::ALL);
 
-        let pinned = drop_order(BoardColumn::ALL, BoardColumn::Project, 900., &cols);
+        let pinned = cols.drop_order(BoardColumn::Project, 900.);
         assert_eq!(pinned, BoardColumn::ALL);
 
         let mut interior = BoardColumn::ALL;
         interior.swap(4, 8);
-        let narrow = Columns::fit(1000., ROOM, &interior);
+        let narrow = Columns::fit(1000., ROOM, interior);
         assert!(!narrow.shows_last_commit);
         let far_right = narrow.x(BoardColumn::Bugs) + narrow.w(BoardColumn::Bugs);
-        let after = drop_order(interior, BoardColumn::Prs, far_right, &narrow);
+        let after = narrow.drop_order(BoardColumn::Prs, far_right);
+        let hidden = after.iter().position(|&c| c == BoardColumn::LastCommit).unwrap();
         assert_eq!(
-            after.iter().position(|&c| c == BoardColumn::LastCommit),
-            Some(4),
-            "hidden LastCommit stays in its saved slot"
+            (after[hidden - 1], after[hidden + 1]),
+            (BoardColumn::Issues, BoardColumn::Commits),
+            "a hidden column keeps its neighbours"
         );
         assert_eq!(after[0], BoardColumn::Project);
         assert_eq!(after.last(), Some(&BoardColumn::Prs));
@@ -372,7 +351,7 @@ mod tests {
     fn last_title_keeps_rightmost_visible_column_unclipped_even_without_words() {
         let mut merged_last = BoardColumn::ALL;
         merged_last.swap(6, 8);
-        let c = Columns::fit(1000., ROOM, &merged_last);
+        let c = Columns::fit(1000., ROOM, merged_last);
         assert!(!c.shows_last_commit);
         assert!(
             c.w(BoardColumn::Merged) >= ROOM.last_title[BoardColumn::Merged.index()],
@@ -382,7 +361,7 @@ mod tests {
 
         let mut issues_last = BoardColumn::ALL;
         issues_last.swap(3, 8);
-        let c = Columns::fit(950., ROOM, &issues_last);
+        let c = Columns::fit(950., ROOM, issues_last);
         assert!(!c.shows_last_commit && !c.shows_words);
         assert!(
             c.w(BoardColumn::Issues) >= ROOM.last_title[BoardColumn::Issues.index()],
@@ -395,7 +374,7 @@ mod tests {
     fn last_title_reserves_space_before_dropping_words_over_release() {
         let mut room = ROOM;
         room.last_title[BoardColumn::LastCommit.index()] = 108.;
-        let c = Columns::fit(1175., room, &BoardColumn::ALL);
+        let c = Columns::fit(1175., room, BoardColumn::ALL);
         assert!(!c.shows_release && c.shows_last_commit && c.shows_words);
     }
 
@@ -405,7 +384,7 @@ mod tests {
         room.last_title[BoardColumn::Unreleased.index()] = 140.;
         let mut unreleased_last = BoardColumn::ALL;
         unreleased_last.swap(BoardColumn::Unreleased.index(), 8);
-        let c = Columns::fit(1150., room, &unreleased_last);
+        let c = Columns::fit(1150., room, unreleased_last);
         assert!(!c.shows_release && c.shows_last_commit && c.shows_words);
         assert!(
             c.w(BoardColumn::Unreleased) >= room.last_title[BoardColumn::Unreleased.index()],
@@ -427,7 +406,7 @@ mod tests {
             BoardColumn::Merged,
             BoardColumn::Unreleased,
         ];
-        let c = Columns::fit(1000., ROOM, &order);
+        let c = Columns::fit(1000., ROOM, order);
         assert!(!c.shows_last_commit);
         assert_eq!(c.w(BoardColumn::LastCommit), 0.);
         assert_eq!(

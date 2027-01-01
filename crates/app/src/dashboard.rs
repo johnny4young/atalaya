@@ -1,5 +1,5 @@
 use crate::{
-    columns::{BoardColumn, COUNT as COLUMN_COUNT, Columns, drop_order, last_visible},
+    columns::{BoardColumn, COUNT as COLUMN_COUNT, Columns},
     commands::Commands,
     frame::{Cell, Frame, Input, Live, Mark, Row, slot},
     help::{self, Help},
@@ -338,24 +338,17 @@ impl Dashboard {
         if self.frame.rows.len() > 13 { 34. } else { 40. }
     }
 
-    fn committed_columns(&self, window: &Window) -> Columns {
-        let width = f32::from(window.viewport_size().width) - 2. * (MARGIN + INSET);
-        Columns::fit(width, self.frame.room, &self.column_order)
-    }
-
-    fn display_order(&self, window: &Window) -> [BoardColumn; COLUMN_COUNT] {
-        match self.column_drag {
-            Some(ColumnDrag::Active { column, pointer_x }) => {
-                let local_x = pointer_x - (MARGIN + INSET);
-                drop_order(self.column_order, column, local_x, &self.committed_columns(window))
-            }
-            _ => self.column_order,
-        }
-    }
-
+    /// While a title is dragged, as they would stay if it were dropped there.
     fn columns(&self, window: &Window) -> Columns {
         let width = f32::from(window.viewport_size().width) - 2. * (MARGIN + INSET);
-        Columns::fit(width, self.frame.room, &self.display_order(window))
+        let fit = |order| Columns::fit(width, self.frame.room, order);
+        let columns = fit(self.column_order);
+        match self.column_drag {
+            Some(ColumnDrag::Active { column, pointer_x }) => {
+                fit(columns.drop_order(column, pointer_x - (MARGIN + INSET)))
+            }
+            _ => columns,
+        }
     }
 
     fn place(&self, window: &Window) -> Option<[f32; 4]> {
@@ -803,16 +796,12 @@ impl Dashboard {
     }
 
     fn finish_column_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if let Some(ColumnDrag::Active { column, pointer_x }) = self.column_drag.take() {
-            let local_x = pointer_x - (MARGIN + INSET);
-            let next =
-                drop_order(self.column_order, column, local_x, &self.committed_columns(window));
-            if next != self.column_order {
-                self.column_order = next;
-                self.slide_from = None;
-                let ids: Vec<String> = next.into_iter().map(|c| c.id().to_string()).collect();
-                self.keep(|s| s.column_order = Some(ids));
-            }
+        let order = self.columns(window).order;
+        self.column_drag = None;
+        if order != self.column_order {
+            self.column_order = order;
+            self.slide_from = None;
+            self.keep(|s| s.column_order = Some(order.map(|c| c.id().into()).to_vec()));
         }
         cx.notify();
     }
@@ -827,7 +816,6 @@ impl Dashboard {
     fn board(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let row_h = self.row_h();
-        let order = self.display_order(window);
         let columns = self.columns(window);
         let body_h = self.frame.rows.len() as f32 * row_h;
         ui::surface(p)
@@ -838,7 +826,7 @@ impl Dashboard {
             .px(px(INSET))
             .pb(px(4.))
             .on_hover(cx.listener(|this, over, _, _| this.pointed = *over))
-            .child(self.titles(&order, &columns, cx))
+            .child(self.titles(&columns, cx))
             .child(
                 div().id("rows").h(px(self.rows_h(window))).overflow_y_scroll().child(
                     div()
@@ -852,36 +840,24 @@ impl Dashboard {
                                 .rows
                                 .iter()
                                 .enumerate()
-                                .map(|(i, row)| self.row(i, row, &order, &columns, cx)),
+                                .map(|(i, row)| self.row(i, row, &columns, cx)),
                         ),
                 ),
             )
     }
 
-    fn titles(
-        &self,
-        order: &[BoardColumn; COLUMN_COUNT],
-        columns: &Columns,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn titles(&self, columns: &Columns, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let lang = self.clock.lang;
-        let last = last_visible(order, columns.shows_last_commit);
-        let visible = order
-            .iter()
-            .copied()
-            .filter(|&col| columns.shows_last_commit || col != BoardColumn::LastCommit);
-        div().relative().h(px(HEAD)).children(self.subtitles(order, columns)).children(visible.map(
+        let visible = columns.order.into_iter().filter(|&col| columns.shows(col));
+        div().relative().h(px(HEAD)).children(self.subtitles(columns)).children(visible.map(
             |col| {
                 let sort = col.sort();
-                let title = match col {
-                    BoardColumn::Project => lang.project(),
-                    BoardColumn::Status => lang.status(),
-                    BoardColumn::LastCommit => lang.last_commit(),
-                    _ => match sort {
-                        Sort::Column(c) => lang.column(c),
-                        _ => unreachable!(),
-                    },
+                let title = match sort {
+                    Sort::Name => lang.project(),
+                    Sort::Status => lang.status(),
+                    Sort::Column(c) => lang.column(c),
+                    Sort::LastCommit => lang.last_commit(),
                 };
                 let on = self.sort == sort;
                 let dragged = matches!(
@@ -896,7 +872,9 @@ impl Dashboard {
                     .left(px(columns.x(col)))
                     .w(px(columns.w(col)))
                     .flex()
-                    .when(col == BoardColumn::LastCommit && col == last, |d| d.justify_end())
+                    .when(col == BoardColumn::LastCommit && col == columns.last, |d| {
+                        d.justify_end()
+                    })
                     .child(
                         div()
                             .id(("sort", col.index()))
@@ -924,7 +902,7 @@ impl Dashboard {
                                     Some(help::title(sort, d.since, &d.clock))
                                 })
                             })
-                            .when(col.is_movable(), |d| {
+                            .when(col != BoardColumn::Project, |d| {
                                 d.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, e: &MouseDownEvent, _, _| {
@@ -962,10 +940,9 @@ impl Dashboard {
     }
 
     /// What each part of a number cell is, over the numbers themselves.
-    fn subtitles(&self, order: &[BoardColumn; COLUMN_COUNT], columns: &Columns) -> Vec<Div> {
+    fn subtitles(&self, columns: &Columns) -> Vec<Div> {
         let lang = self.clock.lang;
         let widths = self.frame.widths(columns);
-        let last = last_visible(order, columns.shows_last_commit);
         let part = |width: f32, text: &'static str| div().flex_none().w(px(width)).child(text);
         let one = |column: Column| {
             let i = slot(column);
@@ -976,7 +953,7 @@ impl Dashboard {
                 .map(|d| if moves { d.flex().justify_end().pr(px(9.)) } else { d.pl(px(10.)) });
             let closes = moves && column != Column::Unreleased;
             let words = columns.shows_words;
-            let trailing = match column {
+            let last = match column {
                 Column::Prs if words => Some(lang.standing()),
                 Column::Unreleased if columns.shows_release => Some(lang.since_release()),
                 _ => None,
@@ -989,23 +966,11 @@ impl Dashboard {
                     d.child(part(opened, lang.opened_in_period()).ml(px(6.)))
                 })
                 .when(closes && words, |d| d.child(part(widths.closed[i], lang.closed_in_it())))
-                .children(trailing.map(|text| div().ml(px(4.)).child(text)))
+                .children(last.map(|text| div().ml(px(4.)).child(text)))
         };
         let mut all: Vec<_> = Column::ALL.into_iter().map(one).collect();
         if columns.shows_last_commit {
-            let col = BoardColumn::LastCommit;
-            let caption = self
-                .small_title()
-                .left(px(columns.x(col)))
-                .w(px(columns.w(col)))
-                .map(|d| {
-                    if col == last {
-                        d.justify_end().pr(px(10.))
-                    } else {
-                        d.justify_start().pl(px(10.))
-                    }
-                })
-                .child(lang.commit());
+            let caption = at_last_commit(self.small_title(), columns).child(lang.commit());
             all.push(caption);
         }
         all
@@ -1033,7 +998,6 @@ impl Dashboard {
         &self,
         index: usize,
         row: &Row,
-        order: &[BoardColumn; COLUMN_COUNT],
         columns: &Columns,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1041,7 +1005,6 @@ impl Dashboard {
         let row_h = self.row_h();
         let x = |col: BoardColumn| px(columns.x(col));
         let widths = self.frame.widths(columns);
-        let last = last_visible(order, columns.shows_last_commit);
         // A zero of a repo that is still being read would be taken for an answer.
         let awaited = row.unread && self.is_reading(&row.name);
         // Said once for the row, however many of its numbers are on the way.
@@ -1082,18 +1045,7 @@ impl Dashboard {
                 d.child(tag.text_color(p.tone(row.release_tone)))
             })
             .when(columns.shows_last_commit, |d| {
-                let col = BoardColumn::LastCommit;
-                let caption =
-                    self.caption(row.last_commit.clone()).left(x(col)).w(px(columns.w(col))).map(
-                        |d| {
-                            if col == last {
-                                d.justify_end().pr(px(10.))
-                            } else {
-                                d.justify_start().pl(px(10.))
-                            }
-                        },
-                    );
-                d.child(caption)
+                d.child(at_last_commit(self.caption(row.last_commit.clone()), columns))
             });
         let to = index as f32 * row_h;
         if row.moved == 0 {
@@ -1419,6 +1371,15 @@ impl Focusable for Dashboard {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Against the edge when it is the rightmost column, like its title.
+fn at_last_commit(text: Div, columns: &Columns) -> Div {
+    let column = BoardColumn::LastCommit;
+    text.left(px(columns.x(column)))
+        .w(px(columns.w(column)))
+        .px(px(10.))
+        .when(columns.last == column, |d| d.justify_end())
 }
 
 impl Render for Dashboard {
