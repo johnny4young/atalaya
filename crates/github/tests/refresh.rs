@@ -271,7 +271,7 @@ fn question(fake: &Fake, about: &str) -> String {
 
 #[test]
 fn without_a_comparison_the_history_is_read_whole() {
-    for fault in [Fault::Gone, Fault::Other("gh: HTTP 502".into())] {
+    for fault in [Fault::Gone, Fault::Sso, Fault::Other("gh: HTTP 502".into())] {
         let (fake, mut saved) = first();
         let fake = fake
             .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]))
@@ -364,17 +364,6 @@ fn a_saml_blocked_repo_fails_with_sso_without_blocking_the_rest() {
     assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Success));
     let search = question(&fake, "search(");
     assert!(search.contains("-repo:acme/api") && !search.contains("-user:acme"));
-}
-
-#[test]
-fn a_compare_blocked_by_sso_stops_without_fetching_history() {
-    let (fake, mut saved) = first();
-    let fake = fake
-        .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]))
-        .fails("compare/aaaaaaa1", Fault::Sso);
-    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert_eq!(report.failed, [("me/app".to_string(), Fault::Sso)]);
-    assert!(!fake.asked().iter().any(|q| q.contains("history(")));
 }
 
 #[test]
@@ -514,12 +503,17 @@ fn many_repos_are_asked_about_a_few_at_a_time() {
 
 #[test]
 fn a_repo_that_breaks_the_question_does_not_stop_the_others() {
-    let (mut fake, mut saved) = many();
-    let fault = Fault::Other("gh: HTTP 502".into());
-    fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
-    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    assert_eq!(report.failed, [("me/repo13".to_string(), fault)]);
-    assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 24);
+    for fault in [Fault::Other("gh: HTTP 502".into()), Fault::Sso] {
+        let (mut fake, mut saved) = many();
+        fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed, [("me/repo13".to_string(), fault)]);
+        assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 24);
+        // The next time it is asked about last and alone.
+        fake.asked();
+        refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(pulses(&fake), 4);
+    }
 }
 
 #[test]
