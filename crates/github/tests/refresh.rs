@@ -901,6 +901,54 @@ fn alerts_are_counted_when_their_pages_are_read() {
 }
 
 #[test]
+fn a_closed_alert_does_not_hide_the_one_that_took_its_place() {
+    let (fake, mut saved) = first();
+    let fake =
+        fake.says("rateLimit", alerts(35)).says(ALERT_PAGES, alert_page(35, low(1..=35), None));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+
+    let mut answer = alerts(35);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"] = json!(low(2..=31));
+    let mut all = low(2..=35);
+    all.push(vuln(36, "CRITICAL"));
+    let fake = fake.says("rateLimit", answer).says(ALERT_PAGES, alert_page(35, all, None));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let alerts = &saved.board.spaces[0].repos[0].alerts;
+    assert_eq!((alerts.len(), alerts[0].number), (35, Some(36)));
+    assert!(alerts.iter().all(|a| a.number != Some(1)), "{alerts:?}");
+}
+
+#[test]
+fn alerts_left_out_by_worse_ones_do_not_ask_for_the_pages_again() {
+    let (fake, mut saved) = first();
+    let high = |numbers: std::ops::RangeInclusive<usize>| numbers.map(|n| vuln(n, "HIGH"));
+    let mut one = low(1..=30);
+    one.extend(high(31..=99));
+    one.push(Value::Null);
+    let mut fake = fake
+        .says("rateLimit", alerts(300))
+        .says("after:\"c100\"", alert_page(300, high(101..=200).collect(), Some("c200")))
+        .says("after:\"c200\"", alert_page(300, high(201..=300).collect(), None))
+        .says(ALERT_PAGES, alert_page(300, one, Some("c100")));
+    let mut pages = |fake: &Fake, at: i64| {
+        refresh(fake, &mut saved, NOW + at, &mut |_, _| {}).unwrap();
+        let repo = &saved.board.spaces[0].repos[0];
+        assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(300)));
+        (alert_pages(fake), repo.alerts[0].number)
+    };
+    assert_eq!(pages(&fake, 60), (3, Some(31)));
+    assert_eq!(pages(&fake, 120), (0, Some(31)));
+
+    // In another order they are the same, and one that is now urgent takes its place.
+    let mut answer = alerts(300);
+    let nodes = answer["r0"]["vulnerabilityAlerts"]["nodes"].as_array_mut().unwrap();
+    nodes[4] = vuln(5, "CRITICAL");
+    nodes.reverse();
+    fake = fake.says("rateLimit", answer);
+    assert_eq!(pages(&fake, 180), (0, Some(5)));
+}
+
+#[test]
 fn a_board_from_before_reads_its_alert_pages_once() {
     let (fake, mut saved) = first();
     let fake =
@@ -908,7 +956,7 @@ fn a_board_from_before_reads_its_alert_pages_once() {
     refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     let mut old = serde_json::to_value(&saved).unwrap();
     let mark = old["marks"]["me/app"].as_object_mut().unwrap();
-    assert!(mark.remove("alerts_at").is_some());
+    assert!(mark.remove("alerts_at").is_some() && mark.remove("alerts").is_some());
     let mut saved: Saved = serde_json::from_value(old).unwrap();
     fake.asked();
     for asked in [1, 0] {

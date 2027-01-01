@@ -5,7 +5,7 @@ use atalaya_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Mutex,
 };
 
@@ -42,6 +42,8 @@ pub struct Mark {
     pub whole: bool,
     /// When the pages of alerts were last read well. Zero reads them next time.
     pub alerts_at: i64,
+    /// The first alerts there were then. One that closes lets another in.
+    pub alerts: BTreeSet<usize>,
 }
 
 /// The board with what it takes to continue it.
@@ -684,9 +686,10 @@ impl Reader<'_> {
         let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
         let mut result = Ok(());
         if total > all.len() {
-            let same = total == known
-                && all.iter().all(|a| before.iter().any(|old| old.number == a.number));
+            let numbers: BTreeSet<_> = all.iter().filter_map(|a| a.number).collect();
+            let same = total == known && numbers == mark.alerts;
             if !same || self.now - mark.alerts_at >= ALERTS_EVERY {
+                mark.alerts = numbers;
                 let first = std::mem::take(&mut all);
                 // A list that changes between two pages may leave one out.
                 let mut steady = true;
