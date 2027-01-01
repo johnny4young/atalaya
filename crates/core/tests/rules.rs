@@ -278,3 +278,60 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert_eq!(legacy.alerts_total, None);
     assert_eq!(legacy.alerts[0].number, None);
 }
+
+fn fix_said(fixes: &[Option<&str>]) -> String {
+    let alerts = fixes.iter().enumerate().map(|(n, fixed_in)| Alert {
+        number: Some(n + 1),
+        package: "openssl".into(),
+        severity: if n == 0 { Severity::Critical } else { Severity::Low },
+        fixed_in: fixed_in.map(Into::into),
+        title: "t".into(),
+    });
+    let repo = Repo { alerts: alerts.collect(), ..repo("a", json!([])) };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let panel = lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    let detail = panel.into_iter().find_map(|line| match line {
+        Line::Alert { detail, .. } => Some(detail),
+        _ => None,
+    });
+    detail.expect("an alert line").rsplit(", ").next().unwrap().into()
+}
+
+#[test]
+fn a_package_is_fixed_only_by_the_highest_of_its_fixes() {
+    for (fixes, highest) in [
+        (["3.0.14", "3.0.7"], "3.0.14"),
+        (["10.0", "9.9"], "10.0"),
+        (["v1.10.0", "1.2.0"], "v1.10.0"),
+        (["2.13.4.1", "2.13.4"], "2.13.4.1"),
+        (["2.0.0", "2.0.0-rc.1"], "2.0.0"),
+        (["2.0.0-rc.10", "2.0.0-rc.2"], "2.0.0-rc.10"),
+        (["2.0.0rc1", "2.0.0b2"], "2.0.0rc1"),
+        (["2.0.0-rc.1", "1.9.9"], "2.0.0-rc.1"),
+        (
+            ["0.0.0-20220314234659-1baeb1ce4c0b", "0.0.0-20210220033148-5ea612d1eb83"],
+            "0.0.0-20220314234659-1baeb1ce4c0b",
+        ),
+        (["32.0.0-android", "31.0-android"], "32.0.0-android"),
+        (["latest", "latest"], "latest"),
+    ] {
+        for [a, b] in [fixes, [fixes[1], fixes[0]]] {
+            assert_eq!(fix_said(&[Some(a), Some(b)]), format!("fixed in {highest}"), "{a} {b}");
+        }
+    }
+}
+
+#[test]
+fn versions_that_cannot_be_ranked_name_none() {
+    for [a, b] in [["1.0.0.post1", "1.0.0"], ["5.3.0.RELEASE", "5.3"], ["latest", "1.0"]] {
+        assert_eq!(fix_said(&[Some(a), Some(b)]), "several fixed versions", "{a} {b}");
+    }
+}
+
+#[test]
+fn an_alert_without_a_fix_leaves_the_package_without_one() {
+    assert_eq!(fix_said(&[Some("3.0.14"), None]), "no fixed version");
+    assert_eq!(fix_said(&[None, Some("3.0.14")]), "no fixed version");
+    assert_eq!(fix_said(&[None, None]), "no fixed version");
+}

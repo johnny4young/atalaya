@@ -176,6 +176,7 @@ words! {
     merge_order: "suggested merge order", "orden sugerido de merge";
     security: "Security", "Seguridad";
     no_fix: "no fixed version", "sin versión corregida";
+    several_fixes: "several fixed versions", "varias versiones corregidas";
     alerts_off: "Alerts are off", "Alertas apagadas";
     ready_to_merge: "Ready to merge", "Listo para merge";
     merged_unchecked: "Merged with unchecked boxes", "Mergeado con casillas sin marcar";
