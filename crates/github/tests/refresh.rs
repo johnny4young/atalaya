@@ -271,7 +271,7 @@ fn question(fake: &Fake, about: &str) -> String {
 
 #[test]
 fn without_a_comparison_the_history_is_read_whole() {
-    for fault in [Fault::Gone, Fault::Other("gh: HTTP 502".into())] {
+    for fault in [Fault::Gone, Fault::Sso, Fault::Other("gh: HTTP 502".into())] {
         let (fake, mut saved) = first();
         let fake = fake
             .says("rateLimit", pulse("ddddddd4", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]))
@@ -344,6 +344,26 @@ fn a_repo_that_is_gone_does_not_stop_the_others() {
     assert!(report.failed.contains(&("team/web".to_string(), kept_out)));
     let search = question(&fake, "search(");
     assert!(search.contains("-repo:team/web") && !search.contains("-user:team"));
+}
+
+#[test]
+fn a_saml_blocked_repo_fails_with_sso_without_blocking_the_rest() {
+    let (fake, mut saved) = first();
+    let mut chosen = picks();
+    chosen.push(Pick { owner: "acme".into(), repos: vec!["api".into(), "docs".into()] });
+    saved.arrange(&chosen);
+    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    answer["r1"] = json!(
+        "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."
+    );
+    answer["r2"] = json!("timeout");
+    let fake = fake.says("rateLimit", answer);
+    let report = refresh(&fake, &mut saved, NOW + 3600, &mut |_, _| {}).unwrap();
+    assert!(report.failed.contains(&("acme/api".to_string(), Fault::Sso)));
+    assert!(report.failed.contains(&("acme/docs".to_string(), Fault::Other("timeout".into()))));
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Success));
+    let search = question(&fake, "search(");
+    assert!(search.contains("-repo:acme/api") && !search.contains("-user:acme"));
 }
 
 #[test]
@@ -483,12 +503,17 @@ fn many_repos_are_asked_about_a_few_at_a_time() {
 
 #[test]
 fn a_repo_that_breaks_the_question_does_not_stop_the_others() {
-    let (mut fake, mut saved) = many();
-    let fault = Fault::Other("gh: HTTP 502".into());
-    fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
-    let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    assert_eq!(report.failed, [("me/repo13".to_string(), fault)]);
-    assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 24);
+    for fault in [Fault::Other("gh: HTTP 502".into()), Fault::Sso] {
+        let (mut fake, mut saved) = many();
+        fake.answers.insert(0, ("name:\"repo13\"", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed, [("me/repo13".to_string(), fault)]);
+        assert_eq!(saved.marks.values().filter(|m| m.whole).count(), 24);
+        // The next time it is asked about last and alone.
+        fake.asked();
+        refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(pulses(&fake), 4);
+    }
 }
 
 #[test]
@@ -726,7 +751,9 @@ fn an_overlap_past_the_first_page_of_files_is_found() {
 #[test]
 fn files_that_cannot_be_read_do_not_hold_back_the_rest() {
     // What breaks one PR lets the others be read; what stops them all is not asked again.
-    for (fault, asked, left) in [(Fault::Other("too slow".into()), 4, 1), (Fault::Offline, 2, 2)] {
+    for (fault, asked, left) in
+        [(Fault::Other("too slow".into()), 4, 1), (Fault::Sso, 4, 1), (Fault::Offline, 2, 2)]
+    {
         let (mut fake, mut saved) = large();
         fake.answers.insert(0, ("number:2){files(first:100,after", Err(fault)));
         let mut other = large_pull();
@@ -859,6 +886,92 @@ fn a_page_of_files_that_fails_keeps_the_text() {
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
     assert_eq!((detail.body.as_str(), detail.files.len()), ("Text", 100));
     assert_eq!((detail.total_files, detail.as_of), (Some(450), 0), "it is read again");
+}
+
+#[test]
+fn a_session_fault_in_a_worker_stops_the_remaining_repos() {
+    for fault in [Fault::LoggedOut, Fault::Limited, Fault::Offline] {
+        let (mut fake, mut saved) = many();
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:40", Err(fault.clone())));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        let asked = fake.asked();
+        let worker_calls = asked.iter().filter(|q| !q.contains("rateLimit")).count();
+        assert!(worker_calls <= 5, "expected <= 5 worker calls for {fault:?}, got {worker_calls}");
+        assert!(!asked.iter().any(|q| q.contains("search(")), "elsewhere() should be skipped");
+        assert!(
+            report.failed.iter().any(|(_, f)| *f == fault),
+            "expected {fault:?} in {:?}",
+            report.failed
+        );
+    }
+}
+
+/// `many`, read once, and then every main branch fails and the first `changed` repos have PR news.
+fn failing(changed: usize) -> (Fake, Saved) {
+    let (fake, mut saved) = many();
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    fake.asked();
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    for n in 0..25 {
+        let repo = &mut answer[format!("r{n}")];
+        repo["defaultBranchRef"] = json!({"target": {"statusCheckRollup": {"state": "FAILURE"}}});
+        if n < changed {
+            repo["lastPull"] = json!({"nodes": [{"updatedAt": iso(NOW)}]});
+        }
+    }
+    let fake = fake.says("rateLimit", answer);
+    (fake.says("pullRequests(first:40", page("pullRequests", vec![])), saved)
+}
+
+#[test]
+fn after_a_session_fault_every_repo_still_takes_what_the_pulse_brought() {
+    let (fake, mut saved) = failing(5);
+    let mut answer = fake.answers[0].1.clone().unwrap();
+    answer["r20"] = Value::Null;
+    let fake = fake.says("rateLimit", answer).fails("pullRequests(first:40", Fault::Limited);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repos = &saved.board.spaces[0].repos;
+    assert_eq!(repos.iter().filter(|r| r.main_failing).count(), 19);
+    assert_eq!(report.failed.iter().filter(|(_, f)| *f == Fault::Limited).count(), 5);
+    assert!(report.failed.contains(&("me/repo20".into(), Fault::Gone)), "{report:?}");
+}
+
+#[test]
+fn a_repo_that_stops_every_refresh_is_read_after_the_rest() {
+    let (mut fake, mut saved) = failing(25);
+    fake.answers.insert(1, ("name:\"repo0\"", Err(Fault::Offline)));
+    for later in 1..=3 {
+        refresh(&fake, &mut saved, NOW + later * 60, &mut |_, _| {}).unwrap();
+    }
+    let behind: Vec<_> = saved.marks.iter().filter(|(_, mark)| mark.prs.is_empty()).collect();
+    assert!(behind.len() == 1 && behind[0].0 == "me/repo0", "{behind:?}");
+}
+
+#[test]
+fn a_session_fault_is_not_hidden_by_what_failed_before_it() {
+    let boom = Fault::Other("boom".into());
+    for (query, before, after) in [
+        ("compare(headRef", boom.clone(), Fault::Limited),
+        (ALERT_PAGES, boom, Fault::LoggedOut),
+        ("compare(headRef", Fault::Offline, Fault::LoggedOut),
+    ] {
+        let (mut fake, mut saved) = first();
+        saved.mine_at = 0;
+        let mut answer = pulse("bbbbbbb2", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
+        answer["r0"]["pullRequests"]["totalCount"] = json!(2);
+        answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": 31, "nodes": low(1..=30)});
+        fake = fake
+            .says("rateLimit", answer)
+            .says("/compare/", json!({"status": "diverged", "total_commits": 0, "commits": []}))
+            .says(ALERT_PAGES, alert_page(30, low(1..=30), None))
+            .fails(query, before);
+        fake.answers.insert(0, ("pullRequests(states:OPEN,first:100", Err(after.clone())));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed, [("me/app".to_string(), after)]);
+        // What the first question brought is kept, fault or not.
+        assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure));
+        assert!(!fake.asked().iter().any(|q| q.contains("search(")), "elsewhere() is skipped");
+    }
 }
 
 fn vuln(number: usize, severity: &str) -> Value {

@@ -27,6 +27,7 @@ const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
 /// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
 pub const NEEDED: (u32, u32) = (2, 48);
+const SAML: &str = "Resource protected by organization SAML enforcement";
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
@@ -37,11 +38,25 @@ pub enum Fault {
     Offline,
     /// GitHub asked to slow down.
     Limited,
+    /// An organization requires SAML SSO authorization.
+    Sso,
     /// `gh` now has the session of this other account.
     Switched(String),
     /// It was deleted, or the user can no longer see it.
     Gone,
     Other(String),
+}
+
+impl Fault {
+    /// How far past one repo it goes: zero stays there, and of two the higher one is told.
+    pub fn reach(&self) -> u8 {
+        match self {
+            Fault::Gone | Fault::Sso | Fault::Other(_) => 0,
+            Fault::Offline => 1,
+            Fault::Limited => 2,
+            Fault::NoGh | Fault::Outdated(_) | Fault::LoggedOut | Fault::Switched(_) => 3,
+        }
+    }
 }
 
 impl fmt::Display for Fault {
@@ -55,6 +70,7 @@ impl fmt::Display for Fault {
             Fault::LoggedOut => f.write_str("gh has no session"),
             Fault::Offline => f.write_str("no connection"),
             Fault::Limited => f.write_str("rate limited"),
+            Fault::Sso => f.write_str("organization SAML SSO authorization required"),
             Fault::Switched(account) => write!(f, "the session is of {account}"),
             Fault::Gone => f.write_str("not found"),
             Fault::Other(text) => f.write_str(text),
@@ -282,6 +298,17 @@ fn version(said: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+pub(crate) fn is_sso(said: &str) -> bool {
+    let low = said.to_lowercase();
+    ["saml enforcement", "resource protected by organization saml", "x-github-sso"]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
+fn is_saml_error(error: &Value) -> bool {
+    error.pointer("/extensions/saml_failure") == Some(&Value::Bool(true))
+}
+
 fn fault(said: &str) -> Fault {
     let low = said.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
@@ -291,6 +318,8 @@ fn fault(said: &str) -> Fault {
         Fault::LoggedOut
     } else if has(&["rate limit", "http 429", "abuse detection"]) {
         Fault::Limited
+    } else if is_sso(said) {
+        Fault::Sso
     } else if has(&["error connecting", "dial tcp", "no such host", "network is", "connection re"])
         || has(&["timeout", "timed out"]) && !gave_up
     {
@@ -326,6 +355,7 @@ impl Source for Gh {
         // A repo that is gone fails the command but still brings the others.
         let mut data = match answer.get_mut("data").map(Value::take) {
             Some(data) if data.is_object() => data,
+            _ if nodes(&answer, "/errors").any(is_saml_error) => return Err(Fault::Sso),
             _ => return Err(fault(&format!("{err}\n{}", String::from_utf8_lossy(&out)))),
         };
         for error in nodes(&answer, "/errors") {
@@ -336,7 +366,8 @@ impl Source for Gh {
                 "FORBIDDEN" | "INSUFFICIENT_SCOPES" if inside => continue,
                 _ => {}
             }
-            let why = text(error, "/message");
+            // GitHub may mark it without saying it, and `part` and `fault` go by the words.
+            let why = if is_saml_error(error) { SAML } else { text(error, "/message") };
             match error.pointer("/path/0").and_then(Value::as_str) {
                 Some(part) => data[part] = why.into(),
                 None => return Err(fault(why)),
@@ -346,7 +377,7 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None, whole)?;
+        let (done, out, err) = self.ask(&["api", HOST, "--", path], None, whole)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
@@ -359,9 +390,9 @@ impl Source for Gh {
         };
         // Without it a newer `gh` refuses an answer with colours, and an older one does not know it.
         let colours = "--allow-escape-sequences";
-        let mut answer = self.ask(&["api", HOST, colours, path], None, read)?;
+        let mut answer = self.ask(&["api", HOST, colours, "--", path], None, read)?;
         if answer.2.contains("unknown flag") {
-            answer = self.ask(&["api", HOST, path], None, read)?;
+            answer = self.ask(&["api", HOST, "--", path], None, read)?;
         }
         match answer {
             (false, None, err) => Err(fault(&err)),
@@ -523,7 +554,9 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let mut command = gh.command(&args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
     let mut said = String::new();
-    for line in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
+    // By bytes: a line that is not UTF-8 must not end the reading.
+    for line in BufReader::new(child.stderr.take().unwrap()).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
         if let Some(code) = code(&line) {
             say(code.to_string());
         }
@@ -571,6 +604,31 @@ mod tests {
             assert_eq!(fault(said), Fault::Other(said.into()));
         }
         assert_eq!(fault("net/http: TLS handshake timeout"), Fault::Offline);
+        for saml in [
+            "gh: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (HTTP 403)",
+            "gh: HTTP 403: X-GitHub-SSO: required; url=https://github.com/orgs/acme/sso",
+            "gh: Resource protected by organization SAML enforcement (timeout)",
+        ] {
+            assert_eq!(fault(saml), Fault::Sso, "{saml}");
+        }
+        assert_eq!(Fault::Sso.reach(), 0, "it stays with its repo");
+        assert_eq!(
+            fault(
+                "gh: Bad credentials; Resource protected by organization SAML enforcement (HTTP 401)"
+            ),
+            Fault::LoggedOut
+        );
+        assert_eq!(
+            fault("gh: API rate limit exceeded; saml enforcement (HTTP 403)"),
+            Fault::Limited
+        );
+        for other in [
+            "gh: Resource not accessible by integration (HTTP 403)",
+            "gh: associated processor missing lesson (HTTP 403)",
+            "needs SAML",
+        ] {
+            assert_eq!(fault(other), Fault::Other(other.into()), "{other}");
+        }
     }
 
     #[test]

@@ -173,6 +173,62 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
     nodes(pr, "/statusCheckRollup/contexts/nodes").filter(failed).map(one).collect()
 }
 
+/// Skips parameter and intermediate bytes, then a final byte in `first..=~` (ECMA-48).
+fn skip_sequence(bytes: &[u8], mut i: usize, first: u8) -> usize {
+    while let Some(&b) = bytes.get(i) {
+        if !(0x20..first).contains(&b) {
+            return i + usize::from((first..=0x7e).contains(&b));
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Past an OSC closed by BEL or ST. `None` if it is cut short: its text may be the error.
+fn skip_osc(bytes: &[u8], mut i: usize) -> Option<usize> {
+    while let Some(&b) = bytes.get(i) {
+        match (b, bytes.get(i + 1)) {
+            (0x07, _) => return Some(i + 1),
+            (0x1b, Some(b'\\')) | (0xc2, Some(0x9c)) => return Some(i + 2),
+            // CAN, SUB or another sequence.
+            (0x18 | 0x1a | 0x1b, _) => return None,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Strips ANSI CSI (7-bit and C1), OSC and the other ESC sequences.
+fn clean_ansi(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let next = match bytes[i] {
+            0x1b => match bytes.get(i + 1) {
+                Some(b'[') => Some(skip_sequence(bytes, i + 2, b'@')),
+                Some(b']') => Some(skip_osc(bytes, i + 2).unwrap_or(i + 2)),
+                // Like `ESC ( B`, which `tput sgr0` writes.
+                Some(0x20..=0x2f) => Some(skip_sequence(bytes, i + 1, b'0')),
+                Some(&b) if b.is_ascii() && b != 0x1b => Some(i + 2),
+                Some(_) | None => Some(i + 1),
+            },
+            0xc2 if bytes.get(i + 1) == Some(&0x9b) => Some(skip_sequence(bytes, i + 2, b'@')),
+            _ => None,
+        };
+        if let Some(after) = next {
+            out.push_str(&line[start..i]);
+            i = after;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&line[start..]);
+    out
+}
+
 /// The lines of a CI log around its first error, without dates or colours.
 fn cause(log: &mut dyn BufRead) -> Option<String> {
     const BEFORE: usize = 28;
@@ -203,13 +259,7 @@ fn cause(log: &mut dyn BufRead) -> Option<String> {
         let line = line.trim_start_matches('\u{feff}');
         let dated = line.len() > 28 && line.as_bytes()[10] == b'T' && line.as_bytes()[4] == b'-';
         let line = if dated { line.split_once(' ').map_or("", |(_, rest)| rest) } else { line };
-        let mut out = String::new();
-        let mut rest = line;
-        while let Some((plain, colour)) = rest.split_once('\u{1b}') {
-            out += plain;
-            rest = colour.split_once(|c: char| c.is_ascii_alphabetic()).map_or("", |(_, r)| r);
-        }
-        out + rest
+        clean_ansi(line)
     };
     Some(lines.iter().map(clean).collect::<Vec<_>>().join("\n"))
 }
@@ -342,6 +392,40 @@ mod tests {
         let cause = cause(&mut log.as_bytes()).unwrap();
         assert_eq!(cause.lines().count(), 30);
         assert!(cause.contains("\nexpected 4\n##[error]Process"));
+    }
+
+    #[test]
+    fn a_log_strips_csi_c1_and_osc_escapes_cleanly() {
+        let log = concat!(
+            "\u{1b}]0;window title\x07plain\n",
+            "\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\\n",
+            "\u{009b}31;1mred\u{009b}0m\n",
+            "\u{1b}[?25hshown\u{1b}[2K\n",
+            "\u{1b}\u{1b}[31mclean\u{1b}[0m \u{1b}\u{00e9}\n",
+            "\u{1b}(B\u{1b}[mreset\n",
+            "ok\u{1b}]0;unterminated\n",
+            "tail\u{1b}[31\n",
+            "##[error]boom\n",
+        );
+        let got = cause(&mut log.as_bytes()).unwrap();
+        assert_eq!(
+            got,
+            "plain\nlink\nred\nshown\nclean \u{00e9}\nreset\nok0;unterminated\ntail\n##[error]boom"
+        );
+    }
+
+    #[test]
+    fn an_osc_cut_short_never_takes_the_error_with_it() {
+        for (line, shown) in [
+            ("\u{1b}]0;build\u{1b}[31m##[error]boom\u{1b}[0m", "0;build##[error]boom"),
+            ("\u{1b}]0;##[error]boom\u{1b}[0m", "0;##[error]boom"),
+            ("\u{1b}]0;##[error]boom", "0;##[error]boom"),
+            ("\u{1b}]0;x\u{18}##[error]boom\x07", "0;x\u{18}##[error]boom\x07"),
+            ("\u{1b}]0;x\u{1a}##[error]boom\x07", "0;x\u{1a}##[error]boom\x07"),
+            ("\u{1b}]0;build\u{9c}##[error]boom", "##[error]boom"),
+        ] {
+            assert_eq!(clean_ansi(line), shown, "{line:?}");
+        }
     }
 
     #[test]
