@@ -1,5 +1,5 @@
 use crate::{Fault, Saved, picture_file};
-use atalaya_core::{Detail, Group, Item, Snapshot, Space};
+use atalaya_core::{Detail, Group, Item, Snapshot, Space, epoch, iso};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -7,6 +7,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 /// The repos of one owner that are on the board.
@@ -99,6 +100,8 @@ struct Guard {
     repos: Option<HashSet<String>>,
     /// Pictures of texts still to be saved.
     pending: HashSet<String>,
+    /// When each text saved in this run was asked for.
+    asked: HashMap<PathBuf, Instant>,
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -153,8 +156,16 @@ fn tighten(path: &Path) -> io::Result<()> {
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     private_folder(path.parent().unwrap())?;
     let half = path.with_extension("part");
-    private_file().write(true).truncate(true).open(&half)?.write_all(bytes)?;
-    fs::rename(half, path)
+    let done = private_file()
+        .write(true)
+        .truncate(true)
+        .open(&half)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| fs::rename(&half, path));
+    if done.is_err() {
+        fs::remove_file(&half).ok();
+    }
+    done
 }
 
 impl Home {
@@ -277,7 +288,13 @@ impl Home {
             return Ok(());
         }
         let from = board.parent().unwrap_or(Path::new(""));
-        let board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        let mut board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        // Every mark starts at `now`: one that is no date would hide all later changes.
+        if epoch(&iso(board.now)) != Some(board.now) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // The gathered space only repeats the others, and has no owner to pick.
+        board.spaces.retain(|s| !s.is_all());
         let own = Own { last_visit: board.last_visit, ..Own::of(&board) };
         let saved = Saved::adopted(board);
         let store = self.store(&saved.me).ok_or(io::ErrorKind::InvalidData)?;
@@ -360,13 +377,15 @@ impl Store {
         self.folder.join("details").join(owner).join(repo).join(format!("{}.json", item.file()))
     }
 
-    /// Keeps a text, unless its repo left the board while it was being read.
+    /// Keeps a text, unless its repo left the board while it was being read or one asked for later
+    /// is already there.
     pub fn save_detail(
         &self,
         owner: &str,
         repo: &str,
         item: &Item,
         detail: &Detail,
+        asked: Instant,
     ) -> io::Result<()> {
         let mut guard = self.guard.lock().unwrap();
         guard.pending.retain(|file| !detail.images.values().any(|f| f == file));
@@ -376,7 +395,13 @@ impl Store {
         if ![owner, repo].into_iter().all(is_name) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        write(&self.detail_file(owner, repo, item), &serde_json::to_vec(detail)?)
+        let file = self.detail_file(owner, repo, item);
+        if guard.asked.get(&file).is_some_and(|last| *last > asked) {
+            return Ok(());
+        }
+        write(&file, &serde_json::to_vec(detail)?)?;
+        guard.asked.insert(file, asked);
+        Ok(())
     }
 
     /// Keeps a picture of a text that is about to be saved, unless its repo left the board.
@@ -399,6 +424,9 @@ impl Store {
 
     /// Whether a picture is already there for a text that is about to be saved.
     pub fn has_picture(&self, file: &str) -> bool {
+        if !is_name(file) {
+            return false;
+        }
         let mut guard = self.guard.lock().unwrap();
         let has = self.folder.join("images").join(file).is_file();
         if has {
