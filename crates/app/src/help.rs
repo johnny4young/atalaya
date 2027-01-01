@@ -396,7 +396,7 @@ impl Help {
             div()
                 .id(("help-note", i))
                 .role(Role::Label)
-                .aria_label(note.text.clone())
+                .aria_value(note.text.clone())
                 .flex()
                 .gap(px(8.))
                 .children(note.mark.map(|(mark, tone)| {

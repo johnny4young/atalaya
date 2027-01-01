@@ -2,6 +2,7 @@ use atalaya_core::{Ci, Item, Kind, Severity, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 const NOW: i64 = 1_797_979_578;
 
@@ -694,6 +695,11 @@ fn the_list_has_every_owner_and_page() {
     assert_eq!(me, "me");
     let names: Vec<_> = all.iter().map(|r| (r.owner.as_str(), r.name.as_str())).collect();
     assert_eq!(names, [("me", "app"), ("me", "old"), ("team", "web"), ("club", "kit")]);
+    // A later page of organizations that does not come keeps what was found.
+    let fake = fake.fails("after:\"o2\"", Fault::Offline);
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
+    let fake = fake.says("after:\"o2\"", json!({"viewer": "a stumble"}));
+    assert_eq!(list(&fake).unwrap().1.len(), 3);
     // Taken as empty, the first run would start with no repos and never say why.
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
@@ -889,6 +895,37 @@ fn a_page_of_files_that_fails_keeps_the_text() {
     let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
     assert_eq!((detail.body.as_str(), detail.files.len()), ("Text", 100));
     assert_eq!((detail.total_files, detail.as_of), (Some(450), 0), "it is read again");
+}
+
+/// Answers slowly enough for the questions to pile up, and keeps the most there were.
+struct Slow(Fake, AtomicUsize, AtomicUsize);
+
+impl Source for Slow {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        self.2.fetch_max(self.1.fetch_add(1, SeqCst) + 1, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let answer = self.0.graphql(query);
+        self.1.fetch_sub(1, SeqCst);
+        answer
+    }
+    fn rest(&self, _: &str) -> Result<String, Fault> {
+        unreachable!()
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn the_list_asks_about_few_owners_at_once() {
+    let orgs: Vec<_> = (0..12).map(|n| json!({"login": format!("org{n}")})).collect();
+    let fake = Fake::default()
+        .says("{viewer{", json!({"viewer": {"login": "me", "organizations": {"nodes": orgs}}}))
+        .says("repositoryOwner", json!({"repositoryOwner": {"repositories": {"nodes": []}}}));
+    let slow = Slow(fake, AtomicUsize::new(0), AtomicUsize::new(0));
+    list(&slow).unwrap();
+    assert_eq!(slow.0.asked().len(), 14);
+    assert!(slow.2.load(SeqCst) <= 5, "{} at once", slow.2.load(SeqCst));
 }
 
 #[test]
