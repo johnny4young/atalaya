@@ -1,6 +1,6 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
-    Alert, Ci, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
+    Alert, Ci, Detail, Item, Kind, Repo, Severity, Snapshot, Space, github, iso, oldest_shown,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -91,15 +91,14 @@ impl Saved {
     pub(crate) fn adopted(board: Snapshot) -> Self {
         let mut saved = Self::new(board.now);
         let until = iso(board.now);
-        for space in board.spaces.iter().filter(|s| !s.is_all()) {
+        for space in &board.spaces {
             for repo in space.own() {
                 let mark = Mark { prs: until.clone(), issues: until.clone(), ..Mark::default() };
-                saved.marks.insert(format!("{}/{}", space.owner, repo.plain_name()), mark);
+                saved.marks.insert(format!("{}/{}", space.owner, repo.name), mark);
             }
         }
         // The first space is always the user's own.
-        saved.me =
-            board.spaces.iter().find(|s| !s.is_all()).map(|s| s.owner.clone()).unwrap_or_default();
+        saved.me = board.spaces.first().map(|s| s.owner.clone()).unwrap_or_default();
         saved.board = board;
         saved
     }
@@ -849,18 +848,10 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
     if closed.is_none() {
         item.files = nodes(node, "/files/nodes").map(|f| text(f, "/path").into()).collect();
     }
-    if body.contains("![") || body.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
-        item.images = github::images(&github::blocks(body, "", true)).len();
-    }
+    item.images = github::images(&github::blocks(body, "", true)).len();
     if kind == Kind::Pr {
-        item.unchecked = body
-            .lines()
-            .filter_map(|l| {
-                let l = l.trim_start();
-                l.strip_prefix("- [ ] ").or_else(|| l.strip_prefix("* [ ] "))
-            })
-            .filter(|b| !b.trim().is_empty())
-            .count();
+        let detail = Detail { body: body.into(), ..Detail::default() };
+        item.unchecked = detail.unchecked().len();
     }
     item
 }

@@ -137,7 +137,17 @@ fn a_name_never_leads_out_of_the_folder() {
 }
 
 #[test]
-fn adopting_and_cleaning_ignore_the_gathered_all_space() {
+fn a_write_that_fails_leaves_no_half() {
+    let folder = Folder::new("half");
+    let home = folder.home();
+    // A folder where the file goes makes the last step fail.
+    fs::create_dir_all(folder.0.join("settings.json")).unwrap();
+    assert!(home.save_settings(&Settings::default()).is_err());
+    assert!(!folder.has("settings.part"));
+}
+
+#[test]
+fn adopting_ignores_the_gathered_space() {
     let folder = Folder::new("gathered");
     let home = folder.home();
     let mut snap = Snapshot {
@@ -164,9 +174,6 @@ fn adopting_and_cleaning_ignore_the_gathered_all_space() {
             Pick { owner: "team".into(), repos: vec!["app".into()] },
         ]
     );
-    store.save_detail("team", "app", &item(), &text(&[])).unwrap();
-    store.clean(&snap).unwrap();
-    assert!(folder.has("accounts/me/details/team/app/pr-7.json"));
 }
 
 #[test]

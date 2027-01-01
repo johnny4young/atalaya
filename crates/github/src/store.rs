@@ -6,10 +6,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
 };
 
 /// The repos of one owner that are on the board.
@@ -45,9 +42,9 @@ pub struct Own {
 impl Own {
     /// What a board says about how it was set up.
     fn of(board: &Snapshot) -> Self {
-        let picks = board.spaces.iter().filter(|s| !s.is_all()).map(|s| Pick {
+        let picks = board.spaces.iter().map(|s| Pick {
             owner: s.owner.clone(),
-            repos: s.own().iter().map(|r| r.plain_name().to_string()).collect(),
+            repos: s.own().iter().map(|r| r.name.clone()).collect(),
         });
         Self { picks: picks.collect(), repos_seen: board.now, ..Self::default() }
     }
@@ -125,23 +122,18 @@ fn tighten(path: &Path) -> io::Result<()> {
 
 /// Through a second file, so closing the app halfway never leaves half of one.
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().unwrap();
-    private_folder(parent)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let seq = NEXT.fetch_add(1, Relaxed);
-    let half = parent.join(format!(".{name}.{}.{seq}.part", std::process::id()));
-    let wrote =
-        private_file().write(true).truncate(true).open(&half).and_then(|mut f| f.write_all(bytes));
-    if let Err(error) = wrote {
+    private_folder(path.parent().unwrap())?;
+    let half = path.with_extension("part");
+    let done = private_file()
+        .write(true)
+        .truncate(true)
+        .open(&half)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| fs::rename(&half, path));
+    if done.is_err() {
         fs::remove_file(&half).ok();
-        return Err(error);
     }
-    if let Err(error) = fs::rename(&half, path) {
-        fs::remove_file(&half).ok();
-        return Err(error);
-    }
-    Ok(())
+    done
 }
 
 impl Home {
@@ -264,7 +256,9 @@ impl Home {
             return Ok(());
         }
         let from = board.parent().unwrap_or(Path::new(""));
-        let board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        let mut board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        // The gathered space only repeats the others, and has no owner to pick.
+        board.spaces.retain(|s| !s.is_all());
         let own = Own { last_visit: board.last_visit, ..Own::of(&board) };
         let saved = Saved::adopted(board);
         let store = self.store(&saved.me).ok_or(io::ErrorKind::InvalidData)?;
@@ -453,11 +447,10 @@ fn is_name(name: &str) -> bool {
 /// Every repo with something on a board, also the ones of others.
 fn on(board: &Snapshot) -> HashSet<String> {
     let of = |s: &Space| -> Vec<String> {
-        let name =
-            |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].plain_name()).to_lowercase();
+        let name = |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].name).to_lowercase();
         (0..s.repos.len()).map(name).collect()
     };
-    board.spaces.iter().filter(|s| !s.is_all()).flat_map(of).collect()
+    board.spaces.iter().flat_map(of).collect()
 }
 
 /// What a folder has; nothing when it is not there or is a link.

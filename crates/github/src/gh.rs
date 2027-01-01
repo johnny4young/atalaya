@@ -180,7 +180,6 @@ impl Gh {
 
 fn wait(child: &mut Child) -> std::io::Result<bool> {
     let start = Instant::now();
-    let mut step = Duration::from_millis(5);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
@@ -190,8 +189,7 @@ fn wait(child: &mut Child) -> std::io::Result<bool> {
             child.wait()?;
             return Err(std::io::ErrorKind::TimedOut.into());
         }
-        std::thread::sleep(step);
-        step = (step + Duration::from_millis(5)).min(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
