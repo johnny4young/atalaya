@@ -46,7 +46,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --no-fail-fast
 ```
 
-`crates/app` tests (`render`, `online`, `single`) drive the real window off screen. Set `CAPTURES=<folder>` to write PNGs of each state:
+If you change dependencies, CI also checks their licenses with `cargo about generate --locked --fail packaging/licenses.hbs` (`cargo-about`, at the version in `.github/workflows/ci.yml`).
+
+The `render` and `online` tests in `crates/app` drive the real window off screen. On macOS and Linux, set `CAPTURES=<folder>` to write PNGs of each state:
 
 ```bash
 CAPTURES=/tmp/atalaya-captures cargo test --locked -p atalaya --test render
