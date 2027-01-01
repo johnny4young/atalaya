@@ -659,7 +659,7 @@ fn a_text_brings_comments_changes_and_the_failure() {
             ("LGTM", None, None, None),
             ("Here", Some("a.rs"), Some(false), Some(false)),
             ("Old", Some("b.rs"), Some(true), Some(true)),
-            ("Legacy", Some("c.rs"), None, None),
+            ("Legacy", Some("c.rs"), Some(false), Some(false)),
         ]
     );
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);

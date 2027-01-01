@@ -241,7 +241,10 @@ impl Dashboard {
         let repo = &space.repos[reading.at.0];
         let item = &repo.items[reading.at.1];
         let state = (item.updated, item.ci);
-        let old = |page: &Page| page.detail.as_of == 0 || page.detail.as_of < item.updated;
+        let old = |page: &Page| {
+            let detail = &page.detail;
+            detail.as_of == 0 || detail.as_of < item.updated || detail.lacks_thread_state()
+        };
         let stale = match reading.asked {
             Some(asked) => asked != state,
             // Checks fail without the PR itself changing.
@@ -951,7 +954,7 @@ impl Dashboard {
 
         let mono = cx.theme().mono_font_family.clone();
         for (n, failure) in page.detail.failures.iter().enumerate() {
-            let notes = failure.notes.iter().take(3).enumerate().map(|(i, note)| {
+            let notes = failure.shown().enumerate().map(|(i, note)| {
                 div()
                     .id(SharedString::from(format!("note/{n}/{i}")))
                     .mt(px(8.))

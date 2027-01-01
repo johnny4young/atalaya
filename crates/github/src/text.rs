@@ -70,14 +70,14 @@ pub fn fetch(
                 let Some(at) = at.filter(|_| !body.trim().is_empty()) else { return };
                 sources(text(c, "/bodyHTML"), &mut pictures);
                 let path = thread.map(|t| text(t, "/path").into());
-                let is = |key| thread.and_then(|t| t.pointer(key)).and_then(Value::as_bool);
+                // `Some` in every thread, so only a text stored before lacks it.
                 detail.comments.push(Comment {
                     author: login(&c["author"]),
                     at,
                     body: body.into(),
                     path,
-                    resolved: is("/isResolved"),
-                    outdated: is("/isOutdated"),
+                    resolved: thread.map(|t| t["isResolved"] == true),
+                    outdated: thread.map(|t| t["isOutdated"] == true),
                 });
             };
             nodes(it, "/comments/nodes").for_each(|c| say(c, "/createdAt", None));

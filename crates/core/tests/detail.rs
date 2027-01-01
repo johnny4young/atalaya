@@ -48,8 +48,11 @@ fn legacy_comments_deserialize_without_thread_state() {
     assert_eq!((plain.resolved, plain.outdated), (None, None));
 }
 
-#[test]
-fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
+fn clock(lang: Lang) -> Clock {
+    Clock::new(1_700_000_200, 1_700_000_000, jiff::tz::TimeZone::UTC, lang)
+}
+
+fn copy(detail: &Detail, clock: &Clock) -> String {
     let repo: Repo = serde_json::from_value(json!({
         "name": "app", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
         "release_pending": false, "last_commit": 1, "ready": [], "alerts_on": true, "alerts": [], "batches": [],
@@ -60,6 +63,11 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
         "kind": "pr", "id": "7", "title": "Fix parser", "opened": 1_700_000_000, "touched": 1_700_000_100,
     }))
     .unwrap();
+    detail.markdown("me", &repo, &item, clock)
+}
+
+#[test]
+fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
     let detail: Detail = serde_json::from_value(json!({
         "author": "me",
         "body": "Handles edge case.",
@@ -80,8 +88,8 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
     }))
     .unwrap();
 
-    let en = Clock::new(1_700_000_200, 1_700_000_000, jiff::tz::TimeZone::UTC, Lang::En);
-    let en_md = detail.markdown("me", &repo, &item, &en);
+    let en = clock(Lang::En);
+    let en_md = copy(&detail, &en);
     let en_stamp = |at| en.stamp(at);
     assert!(
         en_md.contains(&format!("**a**, {}, `src/a.rs`\n\nOpen thread", en_stamp(1_700_000_010)))
@@ -96,14 +104,14 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
     )));
     assert!(en_md.contains(&format!("**d**, {}\n\nPlain note", en_stamp(1_700_000_040))));
     assert!(en_md.contains(
-        "## Failing checks\n\n### test (linux)\n\n````\n```rust\npanic!(\"boom\")\n```\n````\n"
+        "## Failing checks\n\n### `test (linux)`\n\n````\n```rust\npanic!(\"boom\")\n```\n````\n"
     ));
-    assert!(en_md.contains("### lint\n"));
+    assert!(en_md.contains("### `lint`\n"));
     assert!(en_md.contains("## Changed files\n\n- `src/a.rs` (+4 −1)\n- `src/b.rs` (+0 −3)\n"));
     assert!(!en_md.contains("+x"), "patches are omitted");
 
-    let es = Clock::new(1_700_000_200, 1_700_000_000, jiff::tz::TimeZone::UTC, Lang::Es);
-    let es_md = detail.markdown("me", &repo, &item, &es);
+    let es = clock(Lang::Es);
+    let es_md = copy(&detail, &es);
     assert!(es_md.contains(&format!(
         "**b**, {}, `src/b.rs`, resuelto\n\nFixed it",
         es.stamp(1_700_000_020)
@@ -112,7 +120,7 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
         "**c**, {}, `src/c.rs`, resuelto, desactualizado\n\nOld code",
         es.stamp(1_700_000_030)
     )));
-    assert!(es_md.contains("## Checks fallando\n"));
+    assert!(es_md.contains("## CI fallando\n"));
     assert!(es_md.contains("## Archivos cambiados\n"));
     assert_eq!(
         detail.comments[1].markdown(&es),
@@ -120,6 +128,31 @@ fn markdown_includes_thread_state_failures_and_files_in_en_and_es() {
     );
 
     let bare = Detail { failures: vec![], files: vec![], ..detail };
-    let bare_md = bare.markdown("me", &repo, &item, &en);
+    let bare_md = copy(&bare, &en);
     assert!(!bare_md.contains("## Failing checks") && !bare_md.contains("## Changed files"));
+    assert!(!bare_md.contains("## Description"), "the body needs no heading on its own");
+}
+
+#[test]
+fn nothing_from_github_breaks_out_of_the_copy() {
+    let detail: Detail = serde_json::from_value(json!({
+        "body": "try:\n```suggestion\nlet x = 1;",
+        "comments": [{"author": "a", "at": 1, "body": "<!--", "path": "a\n\n## Note.rs"}],
+        "failures": [{"name": "test ![p](x)", "notes": ["one", "two", "three", "four"]}],
+        "files": [
+            {"path": "a` ![p](x) `b.rs", "added": 1, "removed": 0, "patch": ""},
+            {"path": "`c.rs", "added": 1, "removed": 0, "patch": ""},
+        ],
+    }))
+    .unwrap();
+    let md = copy(&detail, &clock(Lang::En));
+    let at = |text: &str| md.find(text).unwrap_or_else(|| panic!("{text:?} not in {md}"));
+    assert!(at("## Failing checks") < at("## Changed files"));
+    assert!(at("## Changed files") < at("## Description\n\ntry:"));
+    assert!(at("## Description") < at("## Comments"));
+    at("### `test ![p](x)`\n");
+    at("- ``a` ![p](x) `b.rs`` (+1 −0)\n");
+    at("- `` `c.rs `` (+1 −0)\n");
+    at(", `a  ## Note.rs`\n");
+    assert!(md.contains("three") && !md.contains("four"), "the notes the reader shows");
 }
