@@ -44,8 +44,97 @@ fn merge_order_puts_green_and_small_first() {
             pr("alone", "success", 1, &["y.rs"]),
         ]),
     );
-    let ids: Vec<_> = r.merge_order().iter().map(|p| p.0.id.as_str()).collect();
+    let order = r.merge_order();
+    let ids: Vec<_> = order.iter().map(|o| o.pr.id.as_str()).collect();
     assert_eq!(ids, ["small", "big", "red"]);
+    assert!(order.iter().all(|o| o.files == ["x.rs"]));
+}
+
+/// An open PR from `head` to `base`, and its position when it is in a stack.
+fn on(
+    mut pr: serde_json::Value,
+    base: &str,
+    head: &str,
+    position: Option<usize>,
+) -> serde_json::Value {
+    (pr["base_ref"], pr["head_ref"]) = (json!(base), json!(head));
+    pr["stack"] = json!(position.map(|n| json!({"number": 1, "position": n, "size": 3})));
+    pr
+}
+
+/// The suggested order, which the pairs the reader shows have to follow.
+fn order(items: serde_json::Value) -> Vec<String> {
+    let mut r = repo("a", items);
+    r.default_branch = Some("main".into());
+    let ids: Vec<_> = r.merge_order().iter().map(|o| o.pr.id.clone()).collect();
+    let place = |pr: &Item| ids.iter().position(|id| *id == pr.id);
+    assert!(r.clashes().iter().all(|c| place(c.prs[0]) < place(c.prs[1])), "{ids:?}");
+    ids
+}
+
+#[test]
+fn a_stacked_pr_goes_after_the_ones_below_it() {
+    let ids = order(json!([
+        on(pr("top", "success", 1, &["x.rs"]), "main", "c", Some(3)),
+        on(pr("bottom", "pending", 90, &["x.rs"]), "main", "a", Some(1)),
+        pr("alone", "success", 50, &["x.rs"]),
+    ]));
+    assert_eq!(ids, ["alone", "bottom", "top"]);
+}
+
+#[test]
+fn a_pr_goes_after_the_branch_it_targets_through_one_that_does_not_clash() {
+    let ids = order(json!([
+        on(pr("c", "success", 1, &["x.rs"]), "b", "c", None),
+        on(pr("b", "success", 5, &["y.rs"]), "a", "b", None),
+        on(pr("a", "failure", 90, &["x.rs"]), "main", "a", None),
+    ]));
+    assert_eq!(ids, ["a", "c"]);
+}
+
+#[test]
+fn the_default_branch_going_elsewhere_holds_nobody_back() {
+    let ids = order(json!([
+        on(pr("promo", "failure", 90, &["x.rs"]), "release", "main", None),
+        on(pr("fix", "success", 5, &["x.rs"]), "main", "fix", None),
+    ]));
+    assert_eq!(ids, ["fix", "promo"]);
+}
+
+#[test]
+fn branches_that_target_each_other_are_all_listed() {
+    let ids = order(json!([
+        on(pr("a", "failure", 90, &["x.rs"]), "b", "a", None),
+        on(pr("b", "success", 5, &["x.rs"]), "a", "b", None),
+    ]));
+    assert_eq!(ids, ["b", "a"]);
+}
+
+#[test]
+fn clashes_and_merge_order_return_sorted_unique_non_noise_files() {
+    let r = repo(
+        "a",
+        json!([
+            pr("a", "success", 10, &["a.rs", "a.rs", "CHANGELOG.md", "pnpm-lock.yaml"]),
+            pr("b", "success", 20, &["b.rs", "a.rs", "docs/readme.md"]),
+            pr("c", "success", 30, &["b.rs", "b.rs", "CHANGELOG.md"]),
+        ]),
+    );
+    let clashes = r.clashes();
+    assert_eq!(clashes.len(), 2);
+    assert_eq!(clashes[0].files, ["a.rs"]);
+    assert_eq!(clashes[1].files, ["b.rs"]);
+    let order = r.merge_order();
+    let got: Vec<_> =
+        order.iter().map(|o| (o.pr.id.as_str(), o.with.clone(), o.files.clone())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("a", vec!["b"], vec!["a.rs"]),
+            ("b", vec!["a", "c"], vec!["a.rs", "b.rs"]),
+            ("c", vec!["b"], vec!["b.rs"]),
+        ]
+    );
 }
 
 #[test]
@@ -153,306 +242,314 @@ fn the_last_visit_says_its_day() {
     assert!(!older.contains("hoy") && !older.contains("ayer") && older.len() > 15, "{older}");
 }
 
-fn stacked_pr(
-    id: &str,
-    ci: &str,
-    size: usize,
-    files: &[&str],
-    base_ref: Option<&str>,
-    head_ref: Option<&str>,
-    stack: Option<(usize, usize, usize)>,
-) -> serde_json::Value {
-    let mut v = pr(id, ci, size, files);
-    let obj = v.as_object_mut().unwrap();
-    if let Some(b) = base_ref {
-        obj.insert("base_ref".into(), json!(b));
+#[test]
+fn truncated_alerts_show_in_signals_and_folded_security() {
+    let alert = |n: usize, severity| Alert {
+        number: Some(n),
+        package: format!("pkg-{n}"),
+        severity,
+        fixed_in: Some("2.0.0".into()),
+        title: format!("Advisory {n}"),
+    };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let es = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::Es);
+
+    // High alerts present + truncated.
+    let mut alerts: Vec<_> = (1..=199).map(|n| alert(n, Severity::Low)).collect();
+    alerts.push(alert(200, Severity::High));
+    let with_high = Repo {
+        alerts,
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let high_en = with_high.signals(&en);
+    assert_eq!(high_en.len(), 1);
+    assert_eq!(high_en[0].level, Level::Attention);
+    assert!(high_en[0].text.contains("1 high alert (200 of 240)"), "{high_en:?}");
+    let high_es = with_high.signals(&es);
+    assert!(high_es[0].text.contains("1 alerta alta (200 de 240)"), "{high_es:?}");
+
+    // Folded security section (>12 alerts) still shows truncation note.
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![with_high.clone()] };
+    let panel_en =
+        lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert!(
+        panel_en
+            .iter()
+            .any(|l| matches!(l, Line::Section { key, open: false, .. } if key == "security")),
+        "security section should start folded: {panel_en:?}"
+    );
+    assert!(
+        panel_en.contains(&Line::Note("Showing 200 of 240 open alerts".into())),
+        "truncation note must be visible while folded: {panel_en:?}"
+    );
+    let panel_all_es =
+        lines(&space, None, View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(
+        panel_all_es.contains(&Line::Note("a: Mostrando 200 de 240 alertas abiertas".into())),
+        "All view prefixes repo name: {panel_all_es:?}"
+    );
+
+    // Only low alerts + truncated -> Attention with partial count.
+    let low_only = Repo {
+        alerts: (1..=200).map(|n| alert(n, Severity::Low)).collect(),
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let low_signals = low_only.signals(&en);
+    assert_eq!(Level::of(&low_signals), Level::Attention);
+    assert_eq!(low_signals[0].text, "200 of 240 alerts");
+
+    // 0 loaded but total > 0 -> never green "No warnings".
+    let empty_truncated = Repo {
+        alerts: vec![],
+        alerts_total: Some(5),
+        alerts_hidden: false,
+        unread: false,
+        ..repo("a", json!([]))
+    };
+    let empty_signals = empty_truncated.signals(&es);
+    assert_eq!(Level::of(&empty_signals), Level::Attention);
+    assert_eq!(empty_signals[0].text, "0 de 5 alertas");
+    let failing = Repo { main_failing: true, ..empty_truncated.clone() };
+    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing] };
+    let panel =
+        lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
+    assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
+    let empty_space = Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated] };
+    let empty_panel =
+        lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
+    assert!(!empty_panel.contains(&Line::Note("Sin avisos".into())));
+
+    // Legacy JSON without alerts_total or Alert.number still deserializes cleanly.
+    let legacy: Repo = serde_json::from_value(json!({
+        "name": "legacy", "main_failing": false, "release": null, "released_at": null, "ahead": 0,
+        "release_pending": false, "last_commit": null, "ready": [], "alerts_on": true,
+        "alerts": [{"package": "foo", "severity": "low", "fixed_in": null, "title": "t"}],
+        "batches": [], "items": [],
+    }))
+    .unwrap();
+    assert_eq!(legacy.alerts_total, None);
+    assert_eq!(legacy.alerts[0].number, None);
+}
+
+fn fix_said(fixes: &[Option<&str>]) -> String {
+    let alerts = fixes.iter().enumerate().map(|(n, fixed_in)| Alert {
+        number: Some(n + 1),
+        package: "openssl".into(),
+        severity: if n == 0 { Severity::Critical } else { Severity::Low },
+        fixed_in: fixed_in.map(Into::into),
+        title: "t".into(),
+    });
+    let repo = Repo { alerts: alerts.collect(), ..repo("a", json!([])) };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let panel = lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    let detail = panel.into_iter().find_map(|line| match line {
+        Line::Alert { detail, .. } => Some(detail),
+        _ => None,
+    });
+    detail.expect("an alert line").rsplit(", ").next().unwrap().into()
+}
+
+#[test]
+fn a_package_names_the_highest_fix_only_when_the_numbers_tell() {
+    let several = "several fixed versions";
+    for (a, b, said) in [
+        ("3.0.14", "3.0.7", "fixed in 3.0.14"),
+        ("10.0", "9.9", "fixed in 10.0"),
+        ("v1.10.0", "1.2.0", "fixed in v1.10.0"),
+        ("1.0", "1.0.0", "fixed in 1.0.0"),
+        ("latest", "latest", "fixed in latest"),
+        // Suffixes rank differently in each ecosystem, so none of these is ranked.
+        ("1.0.0-1", "1.0.0", several),
+        ("2.0.0-beta.1", "2.0.0-dev.5", several),
+        ("2.0.0rc1.dev2", "2.0.0rc1", several),
+        ("1!2.0", "3.0", several),
+        ("1.2.0+security-01", "v1.2.0", several),
+        ("99999999999999999999.0", "1.0", several),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!(fix_said(&[Some(a), Some(b)]), said, "{a} {b}");
+        }
     }
-    if let Some(h) = head_ref {
-        obj.insert("head_ref".into(), json!(h));
+}
+
+#[test]
+fn an_alert_without_a_fix_makes_the_fix_partial() {
+    let partly = fix_said(&[None, Some("3.0.14"), Some("3.0.7")]);
+    assert_eq!(partly, "partly fixed in 3.0.14");
+    assert_eq!(fix_said(&[Some("1.0.0-1"), None, Some("1.0.0")]), "partly fixed");
+    assert_eq!(fix_said(&[None, None]), "no fixed version");
+}
+
+#[test]
+fn extreme_timestamps_clamp_without_panicking() {
+    for extreme in [i64::MIN, i64::MAX] {
+        let clock = Clock::new(NOW, extreme, TimeZone::UTC, Lang::En);
+        assert!(!clock.day(extreme).is_empty());
+        assert!(!clock.stamp(extreme).is_empty());
+        assert!(!iso(extreme).is_empty());
     }
-    if let Some((number, position, size)) = stack {
-        obj.insert("stack".into(), json!({"number": number, "position": position, "size": size}));
-    }
-    v
-}
-
-fn order_ids(r: &Repo) -> Vec<&str> {
-    r.merge_order().into_iter().map(|(pr, _)| pr.id.as_str()).collect()
-}
-
-fn clashes_agree(r: &Repo) {
-    let order = order_ids(r);
-    let pos = |id: &str| order.iter().position(|x| *x == id).unwrap();
-    for clash in r.clashes() {
-        let [a, b] = clash.prs;
-        assert!(
-            pos(&a.id) < pos(&b.id),
-            "clash [{}, {}] contradicts merge_order {order:?}",
-            a.id,
-            b.id
-        );
-    }
-}
-
-#[test]
-fn merge_order_orders_native_stack_bottom_up() {
-    let mut r = repo(
-        "a",
-        json!([
-            stacked_pr(
-                "parent",
-                "pending",
-                90,
-                &["x.rs"],
-                Some("main"),
-                Some("feat/1"),
-                Some((1, 1, 2))
-            ),
-            stacked_pr(
-                "child",
-                "success",
-                5,
-                &["x.rs"],
-                Some("feat/1"),
-                Some("feat/2"),
-                Some((1, 2, 2))
-            ),
-        ]),
-    );
-    r.default_branch = Some("main".into());
-    assert_eq!(order_ids(&r), ["parent", "child"]);
-    clashes_agree(&r);
-}
-
-#[test]
-fn merge_order_and_clashes_order_branch_chain_bottom_up() {
-    let mut r = repo(
-        "a",
-        json!([
-            stacked_pr("a", "failure", 90, &["x.rs"], Some("main"), Some("feat/a"), None),
-            stacked_pr("b", "pending", 40, &["y.rs"], Some("feat/a"), Some("feat/b"), None),
-            stacked_pr("c", "success", 5, &["x.rs"], Some("feat/b"), Some("feat/c"), None),
-        ]),
-    );
-    r.default_branch = Some("main".into());
-    assert_eq!(order_ids(&r), ["a", "c"]);
-    clashes_agree(&r);
-}
-
-#[test]
-fn merge_order_and_clashes_agree_with_independent_pr() {
-    let mut r = repo(
-        "a",
-        json!([
-            stacked_pr(
-                "a",
-                "failure",
-                90,
-                &["x.rs"],
-                Some("main"),
-                Some("feat/a"),
-                Some((1, 1, 2))
-            ),
-            stacked_pr(
-                "b",
-                "success",
-                5,
-                &["x.rs"],
-                Some("feat/a"),
-                Some("feat/b"),
-                Some((1, 2, 2))
-            ),
-            stacked_pr("u", "pending", 20, &["x.rs"], Some("main"), Some("feat/u"), None),
-        ]),
-    );
-    r.default_branch = Some("main".into());
-    assert_eq!(order_ids(&r), ["u", "a", "b"]);
-    clashes_agree(&r);
-}
-
-#[test]
-fn merge_order_handles_cycle_with_dependent_child() {
-    let mut r = repo(
-        "a",
-        json!([
-            stacked_pr("a", "failure", 90, &["x.rs"], Some("feat/b"), Some("feat/a"), None),
-            stacked_pr("b", "pending", 40, &["x.rs"], Some("feat/a"), Some("feat/b"), None),
-            stacked_pr("c", "success", 1, &["x.rs"], Some("feat/a"), Some("feat/c"), None),
-        ]),
-    );
-    r.default_branch = Some("main".into());
-    let order = order_ids(&r);
-    assert_eq!(order.len(), 3);
-    assert_eq!(order[2], "c", "cycle members must precede dependent child: {order:?}");
-    clashes_agree(&r);
-}
-
-#[test]
-fn merge_order_ignores_default_branch_and_same_base_head() {
-    let mut r = repo(
-        "a",
-        json!([
-            stacked_pr("promo", "failure", 90, &["x.rs"], Some("release"), Some("main"), None),
-            stacked_pr("loop", "failure", 80, &["x.rs"], Some("main"), Some("main"), None),
-            stacked_pr("feat", "success", 5, &["x.rs"], Some("main"), Some("feat/ok"), None),
-        ]),
-    );
-    r.default_branch = Some("main".into());
-    assert_eq!(order_ids(&r), ["feat", "loop", "promo"]);
-    clashes_agree(&r);
-}
-
-#[test]
-fn merge_order_preserves_discovery_order_on_ties() {
-    let r =
-        repo("a", json!([pr("9", "success", 10, &["x.rs"]), pr("10", "success", 10, &["x.rs"]),]));
-    assert_eq!(order_ids(&r), ["9", "10"]);
-    clashes_agree(&r);
-}
-
-#[test]
-fn old_board_json_without_stack_fields_deserializes() {
-    let r = repo("a", json!([pr("1", "success", 1, &["x.rs"])]));
-    assert_eq!(r.default_branch, None);
-    assert_eq!(r.items[0].base_ref, None);
-    assert_eq!(r.items[0].head_ref, None);
-    assert_eq!(r.items[0].stack, None);
-    let back = serde_json::to_value(&r).unwrap();
-    assert!(back.get("default_branch").is_none());
-    assert!(back["items"][0].get("base_ref").is_none());
-    assert!(back["items"][0].get("head_ref").is_none());
-    assert!(back["items"][0].get("stack").is_none());
-}
-
-#[test]
-fn lines_ready_excludes_upper_stacked_and_non_default_pr() {
-    let ready_ids = |r: Repo| -> Vec<String> {
-        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
-        let all =
-            lines(&space, Some("a"), View::Status, Since::LastVisit, &clock(), &Default::default());
-        let mut inside = false;
-        let mut out = vec![];
-        for line in all {
-            match line {
-                Line::Section { key, .. } => inside = key == "ready",
-                Line::Item { repo, item, .. } if inside => {
-                    out.push(space.repos[repo].items[item].id.clone());
-                }
-                _ => {}
+    let ends = [jiff::Timestamp::MIN.as_second(), jiff::Timestamp::MAX.as_second()];
+    for now in [i64::MIN, ends[0], ends[1], i64::MAX] {
+        for hours in [-12, 0, 14] {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            let clock = Clock::new(now, now, zone, Lang::En);
+            for since in Since::ALL {
+                assert!(!clock.named(since).is_empty());
+                clock.period(since);
+            }
+            for t in [i64::MIN, i64::MAX] {
+                assert!(!clock.age(t).is_empty() && !clock.day(t).is_empty());
             }
         }
-        out
-    };
-
-    let mut open_bottom = repo(
-        "a",
-        json!([
-            stacked_pr("1", "success", 1, &[], Some("main"), Some("feat/1"), Some((1, 1, 2))),
-            stacked_pr("2", "success", 1, &[], Some("main"), Some("feat/2"), Some((1, 2, 2))),
-            stacked_pr("3", "success", 1, &[], Some("release/v2"), Some("fix/3"), None),
-        ]),
-    );
-    open_bottom.default_branch = Some("main".into());
-    open_bottom.ready = vec!["1".into(), "2".into(), "3".into()];
-    assert_eq!(ready_ids(open_bottom), ["1"]);
-
-    let mut merged_bottom = repo(
-        "a",
-        json!([
-            {
-                "kind": "pr", "id": "1", "title": "1", "opened": NOW, "touched": NOW,
-                "closed": NOW, "merged": true, "ci": "success",
-                "base_ref": "main", "head_ref": "feat/1",
-                "stack": {"number": 1, "position": 1, "size": 2}
-            },
-            stacked_pr("2", "success", 1, &[], Some("main"), Some("feat/2"), Some((1, 2, 2))),
-        ]),
-    );
-    merged_bottom.default_branch = Some("main".into());
-    merged_bottom.ready = vec!["2".into()];
-    assert_eq!(ready_ids(merged_bottom), ["2"]);
+    }
 }
 
 #[test]
-fn merge_order_handles_many_open_prs_with_branch_chain_quickly() {
-    let mut items = Vec::with_capacity(420);
-    // 10-PR branch chain where only the bottom and top clash (worse CI/size on bottom).
-    for i in 0..10 {
-        let id = format!("chain-{i}");
-        let base = if i == 0 { "main".to_string() } else { format!("feat/chain-{}", i - 1) };
-        let head = format!("feat/chain-{i}");
-        let (ci, size, file) = match i {
-            0 => ("failure", 90, "shared.rs"),
-            9 => ("success", 5, "shared.rs"),
-            _ => ("pending", 20, "middle.rs"),
-        };
-        items.push(stacked_pr(&id, ci, size, &[file], Some(&base), Some(&head), None));
-    }
-    // 410 unrelated open PRs so an O(M^3) matrix pass would be tens of millions of steps.
-    for i in 0..410 {
-        let id = format!("other-{i}");
-        let head = format!("feat/other-{i}");
-        let file = if i % 2 == 0 { format!("solo-{i}.rs") } else { "pair.rs".to_string() };
-        let files: [&str; 1] = [file.as_str()];
-        items.push(stacked_pr(&id, "success", 10 + i, &files, Some("main"), Some(&head), None));
-    }
-    // Native stack with tied positions to cover hub-node transitive ordering.
-    items.push(stacked_pr(
-        "tie-1a",
-        "failure",
-        50,
-        &["tie.rs"],
-        Some("main"),
-        Some("feat/t1a"),
-        Some((7, 1, 5)),
-    ));
-    items.push(stacked_pr(
-        "tie-1b",
-        "pending",
-        40,
-        &["tie.rs"],
-        Some("main"),
-        Some("feat/t1b"),
-        Some((7, 1, 5)),
-    ));
-    items.push(stacked_pr(
-        "tie-2a",
-        "success",
-        10,
-        &["tie.rs"],
-        Some("main"),
-        Some("feat/t2a"),
-        Some((7, 2, 5)),
-    ));
-    items.push(stacked_pr(
-        "tie-2b",
-        "success",
-        5,
-        &["tie.rs"],
-        Some("main"),
-        Some("feat/t2b"),
-        Some((7, 2, 5)),
-    ));
-    items.push(stacked_pr(
-        "tie-3",
-        "success",
-        1,
-        &["tie.rs"],
-        Some("main"),
-        Some("feat/t3"),
-        Some((7, 3, 5)),
-    ));
+fn issue_batches_require_five_open_issues_by_one_author_within_thirty_minutes() {
+    let issue = |id: usize, at: i64, by: Option<&str>, closed: Option<i64>| {
+        json!({
+            "kind": "issue", "id": id.to_string(), "title": format!("i{id}"),
+            "by": by, "opened": at, "touched": at, "closed": closed,
+        })
+    };
+    // Four issues do not form a batch.
+    let four: Vec<_> = (0..4).map(|i| issue(i, NOW - 500 + i as i64 * 60, None, None)).collect();
+    let mut r = repo("a", json!(four));
+    r.derive(NOW);
+    assert!(r.batches.is_empty());
 
-    let mut r = repo("big", json!(items));
-    r.default_branch = Some("main".into());
-    let start = std::time::Instant::now();
-    let order = order_ids(&r);
-    let elapsed = start.elapsed();
+    // Five open issues within 30 minutes form one batch; closed issues and other authors do not split it.
+    let mut items: Vec<_> =
+        (0..5).map(|i| issue(i, NOW - 5000 + i as i64 * 600, None, None)).collect();
+    items.push(issue(99, NOW - 4900, None, Some(NOW - 4800)));
+    items.push(issue(100, NOW - 4900, Some("other"), None));
+    items.push(issue(101, NOW - 500, None, None));
+    let mut r = repo("a", json!(items));
+    r.derive(NOW);
+    assert_eq!(r.batches.len(), 1);
+    assert_eq!(r.batches[0].ids, ["0", "1", "2", "3", "4"]);
+}
 
-    let pos = |id: &str| order.iter().position(|&x| x == id).expect(id);
-    assert!(pos("chain-0") < pos("chain-9"), "chain bottom must precede top");
-    assert!(pos("tie-1a") < pos("tie-2a") && pos("tie-1b") < pos("tie-2b"));
-    assert!(pos("tie-2a") < pos("tie-3") && pos("tie-2b") < pos("tie-3"));
-    clashes_agree(&r);
-    assert!(elapsed.as_secs() < 5, "merge_order took too long: {elapsed:?}");
+#[test]
+fn release_pending_tracks_conventional_commits_and_usual_cadence() {
+    let day = 86_400;
+    let release = |id: &str, days_ago: i64| {
+        let at = NOW - days_ago * day;
+        json!({"kind": "release", "id": id, "title": id, "opened": at, "touched": at})
+    };
+    let commit = |id: &str, title: &str, at: i64| json!({"kind": "commit", "id": id, "title": title, "opened": at, "touched": at});
+
+    // Maintenance commits alone do not mark a release as pending.
+    let mut r = repo(
+        "a",
+        json!([commit("1", "chore: bump deps", NOW - 10), commit("2", "docs: readme", NOW - 5)]),
+    );
+    r.ahead = 2;
+    r.released_at = Some(NOW - 10 * day);
+    r.derive(NOW);
+    assert!(!r.release_pending);
+
+    // A scoped feat marks it pending once the usual cadence has elapsed.
+    let mut r = repo(
+        "a",
+        json!([
+            release("v1", 30),
+            release("v2", 20),
+            release("v3", 10),
+            commit("1", "feat(ui): keyboard nav", NOW - day),
+        ]),
+    );
+    r.ahead = 1;
+    r.released_at = Some(NOW - 5 * day);
+    r.derive(NOW);
+    assert!(!r.release_pending, "usual cadence is 10 days; only 5 days elapsed");
+
+    r.released_at = Some(NOW - 10 * day);
+    r.derive(NOW);
+    assert!(r.release_pending);
+
+    r.ahead = 0;
+    r.derive(NOW);
+    assert!(!r.release_pending, "nothing ahead of the latest release");
+}
+
+#[test]
+fn security_alerts_group_by_package_with_worst_severity() {
+    let mut r = Repo { alerts_hidden: false, ..repo("a", json!([])) };
+    r.alerts = vec![
+        Alert {
+            number: None,
+            package: "openssl".into(),
+            severity: Severity::Moderate,
+            fixed_in: Some("3.0.1".into()),
+            title: "moderate".into(),
+        },
+        Alert {
+            number: None,
+            package: "openssl".into(),
+            severity: Severity::Critical,
+            fixed_in: Some("3.0.2".into()),
+            title: "critical".into(),
+        },
+        Alert {
+            number: None,
+            package: "zlib".into(),
+            severity: Severity::Low,
+            fixed_in: None,
+            title: "minor".into(),
+        },
+    ];
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let out = lines(&space, Some("a"), View::Status, Since::Today, &clock(), &Default::default());
+    let alerts: Vec<_> = out
+        .iter()
+        .filter_map(|l| match l {
+            Line::Alert { package, urgent, detail, .. } => {
+                Some((package.as_str(), *urgent, detail))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(alerts[0].0, "openssl");
+    assert!(alerts[0].1, "critical severity marks the grouped package urgent");
+    assert!(alerts[0].2.contains("crítica") && alerts[0].2.contains("3.0.2"), "{}", alerts[0].2);
+    assert_eq!(alerts[1].0, "zlib");
+    assert!(!alerts[1].1);
+}
+
+#[test]
+fn batches_of_two_authors_in_the_same_second_stay_apart() {
+    let items: Vec<_> = (0..10)
+        .map(|i| {
+            let at = NOW - 500 + (i % 5) * 60;
+            json!({"kind": "issue", "id": i.to_string(), "title": "t", "by": (i >= 5).then_some("bob"), "opened": at, "touched": at})
+        })
+        .collect();
+    let mut r = repo("a", json!(items));
+    r.derive(NOW);
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r] };
+    let folds = |flipped: &std::collections::HashSet<String>| -> Vec<(String, bool)> {
+        let view = View::Column(Column::Issues);
+        lines(&space, Some("a"), view, Since::Today, &clock(), flipped)
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Section { key, open, .. } if key.starts_with("batch/") => Some((key, open)),
+                _ => None,
+            })
+            .collect()
+    };
+    let folded = folds(&Default::default());
+    assert_eq!(folded.len(), 2, "{folded:?}");
+    let one = folds(&[folded[0].0.clone()].into());
+    assert_eq!([one[0].1, one[1].1], [true, false], "{one:?}");
 }

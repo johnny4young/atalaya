@@ -314,9 +314,16 @@ fn tag(text: &str, out: &mut String) -> Option<usize> {
     let end = text.find('>')? + 1;
     let head = text[..end].to_ascii_lowercase();
     let picture = |html: &str| {
-        let at = html.to_ascii_lowercase().find("<img")?;
-        let html = &html[at..];
-        let src = html.find("src=")? + 4;
+        let low = html.to_ascii_lowercase();
+        let at = low.find("<img")?;
+        let (html, low) = (&html[at..], &low[at..]);
+        let src = low
+            .match_indices("src=")
+            .find(|&(i, _)| {
+                let before = low.as_bytes()[i - 1];
+                before.is_ascii_whitespace() || matches!(before, b'"' | b'\'' | b'/')
+            })
+            .map(|(i, _)| i + 4)?;
         let quote = html[src..].chars().next().filter(|c| matches!(c, '"' | '\''))?;
         let url = &html[src + 1..];
         Some(url[..url.find(quote)?].to_string())

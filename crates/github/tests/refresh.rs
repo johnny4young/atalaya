@@ -1,4 +1,4 @@
-use atalaya_core::{Ci, Item, Kind, Snapshot, iso, oldest_shown};
+use atalaya_core::{Ci, Item, Kind, Severity, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -671,192 +671,370 @@ fn the_list_has_every_owner_and_page() {
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
 
-fn empty_history() -> Value {
-    json!({"repository": {"defaultBranchRef": {"target": {"history": {
-        "pageInfo": {"hasNextPage": false}, "nodes": [],
-    }}}}})
+fn vuln(number: usize, severity: &str) -> Value {
+    json!({
+        "number": number,
+        "securityAdvisory": {"summary": format!("Advisory {number}")},
+        "securityVulnerability": {
+            "severity": severity,
+            "package": {"name": format!("pkg-{number}")},
+            "firstPatchedVersion": {"identifier": "1.2.3"},
+        },
+    })
 }
 
-fn stacked_check(
-    number: usize,
-    base_ref: &str,
-    head_ref: &str,
-    cross: bool,
-    stack_entry: Value,
-) -> Value {
-    let mut v = checks(number, "SUCCESS", "SUCCESS");
-    let obj = v.as_object_mut().unwrap();
-    obj.insert("baseRefName".into(), json!(base_ref));
-    obj.insert("headRefName".into(), json!(head_ref));
-    obj.insert("isCrossRepository".into(), json!(cross));
-    obj.insert("stackEntry".into(), stack_entry);
-    v
+fn low(numbers: std::ops::RangeInclusive<usize>) -> Vec<Value> {
+    numbers.map(|n| vuln(n, "LOW")).collect()
 }
+
+/// The first 30 alerts of a repo that says it has more.
+fn alerts(total: usize) -> Value {
+    let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "FAILURE", "FAILURE")]);
+    answer["r0"]["vulnerabilityAlerts"] = json!({"totalCount": total, "nodes": low(1..=30)});
+    answer
+}
+
+/// A page of the list, and where the next one starts.
+fn alert_page(total: usize, nodes: Vec<Value>, next: Option<&str>) -> Value {
+    let info = json!({"hasNextPage": next.is_some(), "endCursor": next});
+    json!({"repository": {"vulnerabilityAlerts": {
+        "totalCount": total, "pageInfo": info, "nodes": nodes,
+    }}})
+}
+
+/// How many pages of alerts were asked for since the last time.
+fn alert_pages(fake: &Fake) -> usize {
+    fake.asked().iter().filter(|q| q.contains(ALERT_PAGES)).count()
+}
+
+const ALERT_PAGES: &str = "vulnerabilityAlerts(states:OPEN,first:100";
 
 #[test]
-fn stacked_pr_metadata_and_ready_gating() {
-    let open_checks = vec![
-        stacked_check(
-            1,
-            "main",
-            "feat/1",
-            false,
-            json!({"position": 1, "stack": {"number": 7, "size": 3}}),
-        ),
-        stacked_check(
-            2,
-            "feat/1",
-            "feat/2",
-            false,
-            json!({"position": 2, "stack": {"number": 7, "size": 3}}),
-        ),
-        stacked_check(3, "release/v2", "fix/3", false, Value::Null),
-        stacked_check(
-            4,
-            "main",
-            "feat/4",
-            false,
-            json!({"position": 2, "stack": {"number": 7, "size": 3}}),
-        ),
-        stacked_check(
-            5,
-            "main",
-            "feat/5",
-            false,
-            json!({"position": 4, "stack": {"number": 9, "size": 3}}),
-        ),
-    ];
-    let pulls: Vec<Value> = (1..=5).map(|n| pull(n, NOW - 100, None, "you")).collect();
-    let fake = Fake::default()
-        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open_checks))
-        .says("pullRequests(states:OPEN", page("pullRequests", pulls.clone()))
-        .says("pullRequests(first:40", page("pullRequests", pulls))
-        .says("issues(", page("issues", vec![]))
-        .says("history(", empty_history())
-        .says("releases(", page("releases", vec![]))
-        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
-        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
-    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
-    saved.arrange(&picks());
-    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    let repo = &saved.board.spaces[0].repos[0];
-    assert_eq!(repo.default_branch.as_deref(), Some("main"));
-    assert_eq!(repo.ready, ["1", "5"]);
-    assert_eq!(
-        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
-        Some((7, 1, 3))
-    );
-    assert_eq!(find(&saved, Kind::Pr, "5").stack, None, "position > size must be rejected");
-
-    let after_merge = vec![stacked_check(
-        4,
-        "main",
-        "feat/4",
-        false,
-        json!({"position": 2, "stack": {"number": 7, "size": 3}}),
-    )];
-    let fake = fake
-        .says("rateLimit", pulse("aaaaaaa1", NOW - 50, after_merge))
-        .says(
-            "pullRequests(first:40",
-            page("pullRequests", vec![pull(1, NOW - 50, Some(NOW - 50), "you")]),
-        )
-        .says(
-            "pullRequests(states:OPEN",
-            page("pullRequests", vec![pull(4, NOW - 100, None, "you")]),
-        );
-    refresh(&fake, &mut saved, NOW + 10, &mut |_, _| {}).unwrap();
-    assert_eq!(saved.board.spaces[0].repos[0].ready, ["4"]);
-}
-
-#[test]
-fn cross_repo_and_default_branch_head_omit_head_ref() {
-    let mut fork_no_head = checks(1, "SUCCESS", "SUCCESS");
-    fork_no_head.as_object_mut().unwrap().insert("baseRefName".into(), json!("main"));
-    fork_no_head.as_object_mut().unwrap().insert("isCrossRepository".into(), json!(true));
-    let open_checks = vec![
-        fork_no_head,
-        stacked_check(2, "main", "main", true, Value::Null),
-        stacked_check(3, "develop", "main", false, Value::Null),
-    ];
-    let pulls: Vec<Value> = (1..=3).map(|n| pull(n, NOW - 100, None, "you")).collect();
-    let fake = Fake::default()
-        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open_checks))
-        .says("pullRequests(states:OPEN", page("pullRequests", pulls.clone()))
-        .says("pullRequests(first:40", page("pullRequests", pulls))
-        .says("issues(", page("issues", vec![]))
-        .says("history(", empty_history())
-        .says("releases(", page("releases", vec![]))
-        .says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}))
-        .says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}));
-    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
-    saved.arrange(&picks());
-    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    for id in ["1", "2", "3"] {
-        let item = find(&saved, Kind::Pr, id);
-        assert_eq!(item.head_ref, None, "PR {id} must omit head_ref");
-    }
-    assert_eq!(find(&saved, Kind::Pr, "3").base_ref.as_deref(), Some("develop"));
-}
-
-#[test]
-fn pulse_updates_and_clears_stack_without_updated_at_change() {
+fn alerts_past_the_first_page_are_read_and_sorted() {
     let (fake, mut saved) = first();
-    let asked = fake.says(
-        "rateLimit",
-        pulse(
-            "aaaaaaa1",
-            NOW - 100,
-            vec![stacked_check(
-                1,
-                "main",
-                "feat/1",
-                false,
-                json!({"position": 2, "stack": {"number": 5, "size": 3}}),
-            )],
-        ),
-    );
-    refresh(&asked, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
-    assert_eq!(
-        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
-        Some((5, 2, 3))
-    );
-
-    let asked = asked.says(
-        "rateLimit",
-        pulse(
-            "aaaaaaa1",
-            NOW - 100,
-            vec![stacked_check(
-                1,
-                "main",
-                "feat/1",
-                false,
-                json!({"position": 1, "stack": {"number": 5, "size": 2}}),
-            )],
-        ),
-    );
-    refresh(&asked, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
-    assert_eq!(
-        find(&saved, Kind::Pr, "1").stack.map(|s| (s.number, s.position, s.size)),
-        Some((5, 1, 2))
-    );
-
-    let asked = asked.says(
-        "rateLimit",
-        pulse("aaaaaaa1", NOW - 100, vec![stacked_check(1, "main", "feat/1", false, Value::Null)]),
-    );
-    refresh(&asked, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
-    assert_eq!(find(&saved, Kind::Pr, "1").stack, None);
+    let mut all = low(1..=34);
+    all.push(vuln(35, "CRITICAL"));
+    // One that GitHub leaves out still counts.
+    all.push(Value::Null);
+    let fake = fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, alert_page(36, all, None));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, Some(36)));
+    assert_eq!((repo.alerts[0].severity, repo.alerts[0].number), (Severity::Critical, Some(35)));
 }
 
 #[test]
-fn missing_stack_fields_parse_as_none() {
-    let (fake, saved) = first();
-    let _ = fake;
-    let item = find(&saved, Kind::Pr, "1");
-    assert_eq!(item.base_ref, None);
-    assert_eq!(item.head_ref, None);
-    assert_eq!(item.stack, None);
-    assert_eq!(saved.board.spaces[0].repos[0].ready, ["1"]);
+fn alerts_past_the_most_read_are_counted() {
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", alerts(240))
+        .fails("after:\"c200\"", Fault::Offline)
+        .says("after:\"c100\"", alert_page(240, low(101..=200), Some("c200")))
+        .says(ALERT_PAGES, alert_page(240, low(1..=100), Some("c100")));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(240)));
+    assert_eq!(alert_pages(&fake), 2);
+
+    // More opened after they were counted.
+    let fake = fake
+        .says("rateLimit", alerts(190))
+        .says("after:\"c100\"", alert_page(210, low(101..=200), Some("c200")))
+        .says(ALERT_PAGES, alert_page(210, low(1..=100), Some("c100")));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(210)));
+}
+
+#[test]
+fn alerts_that_fail_halfway_keep_the_ones_there_were() {
+    let (fake, mut saved) = first();
+    let fake = fake.says("rateLimit", alerts(50)).fails(ALERT_PAGES, Fault::Offline);
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(report.failed.iter().any(|(_, f)| *f == Fault::Offline), "{report:?}");
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (30, Some(50)));
+    assert_eq!(find(&saved, Kind::Pr, "1").ci, Some(Ci::Failure), "checks are still read");
+
+    let mut all = low(1..=50);
+    all[34] = vuln(35, "CRITICAL");
+    let fake = fake.says(ALERT_PAGES, alert_page(50, all, None));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (50, None));
+
+    // A new one comes first, and the pages after it do not.
+    let mut answer = alerts(51);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"][29] = vuln(51, "HIGH");
+    let fake = fake.says("rateLimit", answer).fails(ALERT_PAGES, Fault::Offline);
+    refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    let worst: Vec<_> = repo.alerts.iter().take(2).map(|a| a.number).collect();
+    assert_eq!(worst, [Some(35), Some(51)]);
+    // Some of the old ones may be fixed by now, so they never add up to the whole list.
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (50, Some(51)));
+}
+
+#[test]
+fn alerts_read_before_a_page_fails_are_kept() {
+    let (fake, mut saved) = first();
+    let mut read = low(1..=100);
+    read[59] = vuln(60, "CRITICAL");
+    let fake = fake
+        .says("rateLimit", alerts(150))
+        .fails("after:\"c100\"", Fault::Offline)
+        .says(ALERT_PAGES, alert_page(150, read, Some("c100")));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (100, Some(150)));
+    assert_eq!(repo.alerts[0].number, Some(60));
+
+    // All that were counted came, and the page that did not come has more.
+    let fake = fake
+        .says("rateLimit", alerts(100))
+        .says(ALERT_PAGES, alert_page(100, low(1..=100), Some("c100")));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (100, Some(101)));
+}
+
+#[test]
+fn old_alerts_do_not_push_out_the_ones_just_read() {
+    let (fake, mut saved) = first();
+    let old: Vec<_> = (101..=300).map(|n| vuln(n, "HIGH")).collect();
+    let fake = fake.says("rateLimit", alerts(200)).says(ALERT_PAGES, alert_page(200, old, None));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(saved.board.spaces[0].repos[0].alerts.len(), 200);
+
+    let fake = fake.says("rateLimit", alerts(35)).fails(ALERT_PAGES, Fault::Offline);
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    let read = repo.alerts.iter().filter(|a| a.number <= Some(30)).count();
+    assert_eq!((read, repo.alerts.len(), repo.alerts_total), (30, 34, Some(35)));
+}
+
+#[test]
+fn alert_pages_are_read_again_only_when_something_says_so() {
+    let (fake, mut saved) = first();
+    let mut all = low(1..=34);
+    all.push(vuln(35, "CRITICAL"));
+    let mut fake =
+        fake.says("rateLimit", alerts(35)).says(ALERT_PAGES, alert_page(35, all.clone(), None));
+    let mut pages = |fake: &Fake, at: i64| {
+        refresh(fake, &mut saved, NOW + at, &mut |_, _| {}).unwrap();
+        let repo = &saved.board.spaces[0].repos[0];
+        let mut numbers: Vec<_> = repo.alerts.iter().filter_map(|a| a.number).collect();
+        let worst = numbers[0];
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), repo.alerts.len(), "none is twice");
+        (alert_pages(fake), numbers.len(), worst, repo.alerts_total)
+    };
+    assert_eq!(pages(&fake, 60), (1, 35, 35, None));
+    assert_eq!(pages(&fake, 120), (0, 35, 35, None), "nothing changed");
+
+    // The first ones come anyway, so what they say now is kept.
+    let mut answer = alerts(35);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"][4] = vuln(5, "CRITICAL");
+    fake = fake.says("rateLimit", answer);
+    assert_eq!(pages(&fake, 180), (0, 35, 5, None));
+
+    fake = fake.says("rateLimit", alerts(35));
+    assert_eq!(pages(&fake, 60 + 599), (0, 35, 35, None));
+    assert_eq!(pages(&fake, 60 + 600), (1, 35, 35, None), "ten minutes passed");
+
+    all.push(vuln(36, "LOW"));
+    fake = fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, alert_page(36, all.clone(), None));
+    assert_eq!(pages(&fake, 720), (1, 36, 35, None), "the count changed");
+
+    // One closed and another opened.
+    let mut answer = alerts(36);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"][29] = vuln(37, "LOW");
+    all[29] = vuln(37, "LOW");
+    fake = fake.says("rateLimit", answer).says(ALERT_PAGES, alert_page(36, all.clone(), None));
+    assert_eq!(pages(&fake, 780), (1, 36, 35, None), "one is new");
+    assert_eq!(pages(&fake, 840), (0, 36, 35, None));
+
+    fake = fake.says("rateLimit", alerts(37)).fails(ALERT_PAGES, Fault::Offline);
+    assert_eq!(pages(&fake, 900), (1, 36, 35, Some(37)));
+    assert_eq!(pages(&fake, 960), (1, 36, 35, Some(37)), "the last time failed");
+}
+
+#[test]
+fn alerts_are_counted_when_their_pages_are_read() {
+    // One closed after the first count: what was read is the whole list.
+    let (fake, mut saved) = first();
+    let fake =
+        fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, alert_page(35, low(1..=35), None));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert_eq!((repo.alerts.len(), repo.alerts_total), (35, None));
+    assert_eq!(alert_pages(&fake), 1);
+    let fake = fake.says("rateLimit", alerts(35));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(alert_pages(&fake), 0, "the same count as in the pages");
+
+    // One that GitHub leaves out is missing, but asking again at once does not bring it.
+    let mut all = low(1..=35);
+    all.push(Value::Null);
+    let fake = fake.says("rateLimit", alerts(36)).says(ALERT_PAGES, alert_page(36, all, None));
+    for asked in [1, 0] {
+        refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap();
+        let repo = &saved.board.spaces[0].repos[0];
+        assert_eq!((repo.alerts.len(), repo.alerts_total), (35, Some(36)));
+        assert_eq!(alert_pages(&fake), asked);
+    }
+
+    // One that opens between two pages may be on neither.
+    let (fake, mut saved) = first();
+    let fake = fake
+        .says("rateLimit", alerts(151))
+        .says("after:\"c100\"", alert_page(151, low(101..=150), None))
+        .says(ALERT_PAGES, alert_page(150, low(1..=100), Some("c100")));
+    for _ in 0..2 {
+        refresh(&fake, &mut saved, NOW + 240, &mut |_, _| {}).unwrap();
+        assert_eq!(saved.board.spaces[0].repos[0].alerts_total, Some(151));
+        assert_eq!(alert_pages(&fake), 2, "read again at once");
+    }
+}
+
+#[test]
+fn a_closed_alert_does_not_hide_the_one_that_took_its_place() {
+    let (fake, mut saved) = first();
+    let fake =
+        fake.says("rateLimit", alerts(35)).says(ALERT_PAGES, alert_page(35, low(1..=35), None));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+
+    let mut answer = alerts(35);
+    answer["r0"]["vulnerabilityAlerts"]["nodes"] = json!(low(2..=31));
+    let mut all = low(2..=35);
+    all.push(vuln(36, "CRITICAL"));
+    let fake = fake.says("rateLimit", answer).says(ALERT_PAGES, alert_page(35, all, None));
+    refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    let alerts = &saved.board.spaces[0].repos[0].alerts;
+    assert_eq!((alerts.len(), alerts[0].number), (35, Some(36)));
+    assert!(alerts.iter().all(|a| a.number != Some(1)), "{alerts:?}");
+}
+
+#[test]
+fn alerts_left_out_by_worse_ones_do_not_ask_for_the_pages_again() {
+    let (fake, mut saved) = first();
+    let high = |numbers: std::ops::RangeInclusive<usize>| numbers.map(|n| vuln(n, "HIGH"));
+    let mut one = low(1..=30);
+    one.extend(high(31..=99));
+    one.push(Value::Null);
+    let mut fake = fake
+        .says("rateLimit", alerts(300))
+        .says("after:\"c100\"", alert_page(300, high(101..=200).collect(), Some("c200")))
+        .says("after:\"c200\"", alert_page(300, high(201..=300).collect(), None))
+        .says(ALERT_PAGES, alert_page(300, one, Some("c100")));
+    let mut pages = |fake: &Fake, at: i64| {
+        refresh(fake, &mut saved, NOW + at, &mut |_, _| {}).unwrap();
+        let repo = &saved.board.spaces[0].repos[0];
+        assert_eq!((repo.alerts.len(), repo.alerts_total), (200, Some(300)));
+        (alert_pages(fake), repo.alerts[0].number)
+    };
+    assert_eq!(pages(&fake, 60), (3, Some(31)));
+    assert_eq!(pages(&fake, 120), (0, Some(31)));
+
+    // In another order they are the same, and one that is now urgent takes its place.
+    let mut answer = alerts(300);
+    let nodes = answer["r0"]["vulnerabilityAlerts"]["nodes"].as_array_mut().unwrap();
+    nodes[4] = vuln(5, "CRITICAL");
+    nodes.reverse();
+    fake = fake.says("rateLimit", answer);
+    assert_eq!(pages(&fake, 180), (0, Some(5)));
+}
+
+#[test]
+fn a_board_from_before_reads_its_alert_pages_once() {
+    let (fake, mut saved) = first();
+    let fake =
+        fake.says("rateLimit", alerts(35)).says(ALERT_PAGES, alert_page(35, low(1..=35), None));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let mut old = serde_json::to_value(&saved).unwrap();
+    let mark = old["marks"]["me/app"].as_object_mut().unwrap();
+    assert!(mark.remove("alerts_at").is_some() && mark.remove("alerts").is_some());
+    let mut saved: Saved = serde_json::from_value(old).unwrap();
+    fake.asked();
+    for asked in [1, 0] {
+        refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+        assert_eq!(alert_pages(&fake), asked);
+        assert_eq!(saved.board.spaces[0].repos[0].alerts.len(), 35);
+    }
+}
+
+#[test]
+fn graphql_strings_are_escaped_and_non_numeric_ids_rejected() {
+    let fake = Fake::default()
+        .says("release(", json!({"repository": {"release": null}}))
+        .says("it:issue", json!({"repository": {"it": null}}));
+    let mut bad_issue = find(&first().1, Kind::Pr, "1").clone();
+    bad_issue.kind = Kind::Issue;
+    bad_issue.id = "1){__schema{types{name}}}".into();
+    assert_eq!(fetch(&fake, "me", "app", &bad_issue, NOW), Err(Fault::Gone));
+    assert!(fake.asked().is_empty(), "non-numeric issue ID must not reach GraphQL");
+
+    let mut weird_release = find(&first().1, Kind::Release, "v1").clone();
+    weird_release.id = "v1\"\\n".into();
+    assert_eq!(fetch(&fake, "me\"x", "app\\y", &weird_release, NOW), Err(Fault::Gone));
+    let query = fake.asked().remove(0);
+    assert!(query.contains(r#"owner:"me\"x""#), "{query}");
+    assert!(query.contains(r#"name:"app\\y""#), "{query}");
+    assert!(query.contains(r#"tagName:"v1\"\\n""#), "{query}");
+}
+
+/// An open PR, green and without conflicts, from `head` to `base`.
+fn on(number: usize, base: &str, head: &str, position: Option<usize>) -> Value {
+    let mut pr = checks(number, "SUCCESS", "SUCCESS");
+    (pr["baseRefName"], pr["headRefName"]) = (json!(base), json!(head));
+    pr["stackEntry"] =
+        json!(position.map(|n| json!({"position": n, "stack": {"number": 7, "size": 3}})));
+    pr
+}
+
+#[test]
+fn only_what_goes_straight_to_the_default_branch_is_ready() {
+    let (fake, mut saved) = first();
+    let mut fork = on(5, "main", "a", None);
+    fork["isCrossRepository"] = json!(true);
+    let open = vec![
+        on(3, "main", "c", Some(3)),
+        on(2, "a", "b", Some(2)),
+        on(1, "main", "a", Some(1)),
+        on(4, "release/v2", "fix", None),
+        fork,
+    ];
+    let pulls = (1..=5).map(|n| pull(n, NOW - 50, None, "you")).collect();
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 50, open))
+        .says("pullRequests(first:40", page("pullRequests", pulls));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let mut ready = saved.board.spaces[0].repos[0].ready.clone();
+    ready.sort();
+    assert_eq!(ready, ["1", "5"]);
+    let top = find(&saved, Kind::Pr, "3").stack.unwrap();
+    assert_eq!((top.number, top.position, top.size), (7, 3, 3));
+    assert_eq!(find(&saved, Kind::Pr, "1").head_ref.as_deref(), Some("a"));
+    assert_eq!(find(&saved, Kind::Pr, "5").head_ref, None, "the branch of a fork is another one");
+}
+
+#[test]
+fn a_stack_that_changes_is_noticed_without_a_new_date() {
+    let (fake, mut saved) = first();
+    let mut fake =
+        fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, vec![on(1, "a", "b", Some(2))]));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(find(&saved, Kind::Pr, "1").stack.is_some());
+    assert!(saved.board.spaces[0].repos[0].ready.is_empty());
+    // The one below merged, and then the stack was undone.
+    for (later, position) in [(120, Some(2)), (180, None)] {
+        let open = vec![on(1, "main", "b", position)];
+        fake = fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, open));
+        refresh(&fake, &mut saved, NOW + later, &mut |_, _| {}).unwrap();
+        assert_eq!(find(&saved, Kind::Pr, "1").stack.map(|s| s.position), position);
+        assert_eq!(saved.board.spaces[0].repos[0].ready, ["1"]);
+    }
 }

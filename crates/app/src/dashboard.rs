@@ -175,6 +175,13 @@ impl Dashboard {
     ) -> Self {
         gpui_kit::component::set_locale(&lang.code().to_lowercase());
         crate::menu::write(lang, cx);
+        if snapshot.spaces.is_empty() {
+            snapshot.spaces.push(Space {
+                name: "Personal".into(),
+                owner: String::new(),
+                repos: vec![],
+            });
+        }
         snapshot.gather();
         let clock = Clock::of(&snapshot, lang);
         let period = clock.period(Since::default());
