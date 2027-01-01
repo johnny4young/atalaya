@@ -1,4 +1,4 @@
-use crate::{Clock, Level};
+use crate::{Clock, Lang, Level};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -6,23 +6,19 @@ use std::collections::{HashMap, HashSet};
 pub struct Snapshot {
     pub now: i64,
     pub last_visit: i64,
+    #[serde(serialize_with = "real")]
     pub spaces: Vec<Space>,
 }
 
-/// Treats explicit JSON `null` the same as a missing field.
-pub fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+/// What `gather` and `gather_groups` add is made again each time, never kept.
+fn real<S: serde::Serializer>(spaces: &[Space], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(spaces.iter().filter(|s| !s.is_virtual()))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct Group {
     pub name: String,
-    #[serde(deserialize_with = "null_as_default")]
     pub repos: Vec<String>,
 }
 
@@ -31,7 +27,7 @@ pub struct Space {
     pub name: String,
     pub owner: String,
     pub repos: Vec<Repo>,
-    /// Virtual space created from user-defined groups; never persisted as a real owner space.
+    /// Made from a `Group` of the user, not from an owner.
     #[serde(skip)]
     pub group: bool,
 }
@@ -288,85 +284,54 @@ impl Snapshot {
         if self.spaces.len() < 2 {
             return;
         }
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for space in &self.spaces {
-            for repo in space.own() {
-                *counts.entry(repo.name.as_str()).or_default() += 1;
-            }
-        }
-        let own = self.spaces.iter().flat_map(|s| s.own().iter().map(move |r| (s, r)));
-        let mut repos: Vec<Repo> = own
-            .map(|(space, repo)| {
-                let twice = counts[repo.name.as_str()] > 1;
-                let name = match twice {
-                    true => format!("{}/{}", space.owner, repo.name),
-                    false => repo.name.clone(),
-                };
-                Repo { name, from: Some(space.owner.clone()), ..repo.clone() }
-            })
-            .collect();
+        let own = self.spaces.iter().flat_map(|s| s.own().iter().map(|r| (s.owner.as_str(), r)));
+        let mut repos = side_by_side(own.collect());
         repos.extend(self.spaces.iter().flat_map(|s| &s.repos[s.own().len()..]).cloned());
         self.spaces
             .insert(0, Space { name: String::new(), owner: String::new(), repos, group: false });
     }
 
-    /// Appends materialized custom group spaces after `All` and real owner spaces.
-    ///
-    /// Never call `gather` or `gather_groups` on a persisted `Saved.board`; `Space.group` is
-    /// skipped by serde and would reset to `false` on reload.
+    /// Puts last a space for each group, with the repos it names that are on the board. A group
+    /// with the name of another space is left out.
     pub fn gather_groups(&mut self, groups: &[Group]) {
         self.spaces.retain(|s| !s.is_group());
-        if groups.is_empty() {
-            return;
-        }
-        let mut by_key: HashMap<String, (String, &Repo)> = HashMap::new();
+        let mut known: HashMap<String, (&str, &Repo)> = HashMap::new();
+        let mut names = HashSet::from([Lang::En, Lang::Es].map(|l| l.all().to_lowercase()));
         for space in self.spaces.iter().filter(|s| !s.is_virtual()) {
-            for (i, repo) in space.own().iter().enumerate() {
-                by_key.insert(space.key_of(i), (space.owner.clone(), repo));
-            }
+            let own = space.own().iter().enumerate();
+            known.extend(own.map(|(i, r)| (space.key_of(i), (space.owner.as_str(), r))));
+            names.extend([space.name.to_lowercase(), space.owner.to_lowercase()]);
         }
-        let mut seen_groups = HashSet::from(["all".to_string()]);
-        for space in self.spaces.iter().filter(|s| !s.is_virtual()) {
-            seen_groups.insert(space.name.to_lowercase());
-            seen_groups.insert(space.owner.to_lowercase());
-        }
-        let mut added = Vec::new();
+        let mut added = vec![];
         for group in groups {
             let name = group.name.trim();
-            if name.is_empty() || !seen_groups.insert(name.to_lowercase()) {
+            if name.is_empty() || !names.insert(name.to_lowercase()) {
                 continue;
             }
-            let mut seen_repos = HashSet::new();
-            let mut matched = Vec::new();
-            for raw in &group.repos {
-                let key = raw.trim().to_lowercase();
-                if !key.contains('/') {
-                    continue;
-                }
-                if let Some((owner, repo)) = by_key.get(&key)
-                    && seen_repos.insert(key)
-                {
-                    matched.push((owner.clone(), *repo));
-                }
-            }
-            let mut counts: HashMap<&str, usize> = HashMap::new();
-            for (_, repo) in &matched {
-                *counts.entry(repo.name.as_str()).or_default() += 1;
-            }
-            let repos = matched
-                .into_iter()
-                .map(|(owner, repo)| {
-                    let name = match counts[repo.name.as_str()] > 1 {
-                        true => format!("{owner}/{}", repo.name),
-                        false => repo.name.clone(),
-                    };
-                    Repo { name, from: Some(owner), ..repo.clone() }
-                })
-                .collect();
-            added.push(Space { name: name.to_string(), owner: String::new(), repos, group: true });
+            let mut seen = HashSet::new();
+            let keys = group.repos.iter().map(|key| key.to_lowercase());
+            let found = keys.filter(|key| seen.insert(key.clone()));
+            let repos = side_by_side(found.filter_map(|key| known.get(&key).copied()).collect());
+            added.push(Space { name: name.into(), owner: String::new(), repos, group: true });
         }
         self.spaces.extend(added);
     }
+}
+
+/// Repos of several owners in one space. Those of the same name say whose they are.
+fn side_by_side(repos: Vec<(&str, &Repo)>) -> Vec<Repo> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, repo) in &repos {
+        *counts.entry(&repo.name).or_default() += 1;
+    }
+    let named = repos.iter().map(|&(owner, repo)| {
+        let name = match counts[repo.name.as_str()] > 1 {
+            true => format!("{owner}/{}", repo.name),
+            false => repo.name.clone(),
+        };
+        Repo { name, from: Some(owner.into()), ..repo.clone() }
+    });
+    named.collect()
 }
 
 impl Repo {
@@ -438,7 +403,7 @@ impl Space {
         self.is_all() || self.is_group()
     }
 
-    /// Canonical lowercase `owner/repo` key, safe for disambiguated twins in virtual spaces.
+    /// `owner/repo` in lower case, the same in every space the repo is in.
     pub fn key_of(&self, repo: usize) -> String {
         format!("{}/{}", self.owner_of(repo), self.repos[repo].plain_name()).to_lowercase()
     }
@@ -477,14 +442,9 @@ impl Space {
         pinned: &[String],
     ) -> Vec<usize> {
         let own = self.own();
-        let pinned_set: HashSet<String> = if pinned.is_empty() {
-            HashSet::new()
-        } else {
-            pinned.iter().map(|k| k.trim().to_lowercase()).filter(|k| k.contains('/')).collect()
-        };
-        let is_pinned: Vec<bool> = (0..own.len())
-            .map(|i| !pinned_set.is_empty() && pinned_set.contains(&self.key_of(i)))
-            .collect();
+        let pinned: HashSet<String> = pinned.iter().map(|key| key.to_lowercase()).collect();
+        let is_pinned: Vec<bool> =
+            (0..own.len()).map(|r| pinned.contains(&self.key_of(r))).collect();
         let status: Vec<(Level, usize)> = own
             .iter()
             .map(|r| {

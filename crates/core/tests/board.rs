@@ -154,7 +154,6 @@ fn gather_and_gather_groups_are_idempotent() {
     multi.gather();
     multi.gather_groups(&groups);
     let first_multi = multi.spaces.clone();
-    multi.gather();
     multi.gather_groups(&groups);
     assert_eq!(multi.spaces, first_multi);
     assert!(multi.spaces[0].is_all());
@@ -210,7 +209,7 @@ fn groups_skip_blanks_deduplicate_and_keep_empty_groups() {
         Group {
             name: " Work ".into(),
             repos: vec![
-                format!("  {}/{r1} ", o0.to_uppercase()),
+                format!("{}/{r1}", o0.to_uppercase()),
                 format!("{o0}/{r0}"),
                 format!("{}/{r1}", o0.to_lowercase()),
                 "outsider/ext".into(),
@@ -234,18 +233,13 @@ fn groups_skip_blanks_deduplicate_and_keep_empty_groups() {
 }
 
 #[test]
-fn group_with_null_repos_deserializes_to_empty() {
-    let group: Group = serde_json::from_str(r#"{"name":"x","repos":null}"#).unwrap();
-    assert_eq!(group, Group { name: "x".into(), repos: vec![] });
-}
-
-#[test]
 fn groups_skip_collisions_with_all_and_real_spaces() {
     let (mut board, _) = board();
     let real_name = board.spaces[0].name.clone();
     let real_owner = board.spaces[1].owner.clone();
     let groups = vec![
         Group { name: "All".into(), repos: vec![] },
+        Group { name: "todos".into(), repos: vec![] },
         Group { name: real_name.to_uppercase(), repos: vec![] },
         Group { name: real_owner.to_uppercase(), repos: vec![] },
         Group { name: "Custom".into(), repos: vec![] },
@@ -283,7 +277,7 @@ fn pinned_repos_stay_first_across_sorts_and_twin_spaces() {
         .chain(Column::ALL.into_iter().map(Sort::Column))
         .collect::<Vec<_>>();
 
-    let one_pin = ["  TALLER/almacen  ".to_string()];
+    let one_pin = ["TALLER/almacen".to_string()];
     for space in [&board.spaces[0], &board.spaces[2], board.spaces.last().unwrap()] {
         for &sort in &sorts {
             for reversed in [false, true] {

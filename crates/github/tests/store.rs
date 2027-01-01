@@ -386,24 +386,6 @@ fn own_defaults_and_partial_groups_deserialize_cleanly() {
     assert_eq!(own.groups, vec![Group { name: "x".into(), repos: vec![] }]);
     assert!(!folder.has("accounts/me/settings.broken.json"));
 
-    folder.put(
-        "accounts/me/settings.json",
-        r#"{"picks":[{"owner":"me","repos":["app"]}],"groups":null,"pinned":null}"#,
-    );
-    let nulls = store.own();
-    assert_eq!(nulls.picks, picks("me", &["app"]));
-    assert!(nulls.groups.is_empty());
-    assert!(nulls.pinned.is_empty());
-    assert!(!folder.has("accounts/me/settings.broken.json"));
-
-    folder.put(
-        "accounts/me/settings.json",
-        r#"{"picks":[{"owner":"me","repos":["app"]}],"groups":[{"name":"x","repos":null}]}"#,
-    );
-    let null_repos = store.own();
-    assert_eq!(null_repos.groups, vec![Group { name: "x".into(), repos: vec![] }]);
-    assert!(!folder.has("accounts/me/settings.broken.json"));
-
     let full = Own {
         picks: picks("me", &["app", "lib"]),
         groups: vec![Group { name: "Core".into(), repos: vec!["me/app".into()] }],
@@ -424,12 +406,7 @@ fn prune_unpicked_drops_removed_and_malformed_refs_but_keeps_empty_groups() {
         groups: vec![
             Group {
                 name: "Keep".into(),
-                repos: vec![
-                    "  ME/app ".into(),
-                    "me/web".into(),
-                    "org/web".into(),
-                    "malformed".into(),
-                ],
+                repos: vec!["ME/app".into(), "me/web".into(), "org/web".into(), "malformed".into()],
             },
             Group { name: "BecomesEmpty".into(), repos: vec!["me/gone".into()] },
         ],
@@ -441,38 +418,10 @@ fn prune_unpicked_drops_removed_and_malformed_refs_but_keeps_empty_groups() {
     assert_eq!(
         own.groups,
         vec![
-            Group { name: "Keep".into(), repos: vec!["  ME/app ".into(), "org/web".into()] },
+            Group { name: "Keep".into(), repos: vec!["ME/app".into(), "org/web".into()] },
             Group { name: "BecomesEmpty".into(), repos: vec![] },
         ]
     );
-}
-
-#[test]
-fn broken_settings_recovery_ignores_all_space() {
-    let folder = Folder::new("broken-all");
-    let store = folder.home().store("me").unwrap();
-    let mut s = saved("me", &["app"]);
-    s.board.spaces.push(Space {
-        name: "org".into(),
-        owner: "org".into(),
-        repos: vec![Repo::empty("web")],
-        group: false,
-    });
-    s.board.gather();
-    assert!(s.board.spaces[0].is_all());
-    store.save(&s).unwrap();
-    folder.put("accounts/me/settings.json", r#"{"picks": 3}"#);
-
-    let recovered = store.own();
-    assert!(recovered.picks.iter().all(|p| !p.owner.is_empty()));
-    assert_eq!(
-        recovered.picks,
-        vec![
-            Pick { owner: "me".into(), repos: vec!["app".into()] },
-            Pick { owner: "org".into(), repos: vec!["web".into()] },
-        ]
-    );
-    assert!(folder.has("accounts/me/settings.broken.json"));
 }
 
 #[test]

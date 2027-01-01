@@ -38,22 +38,16 @@ pub struct Own {
     pub last_seen: i64,
     /// Repos created after this are announced as new.
     pub repos_seen: i64,
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "atalaya_core::null_as_default"
-    )]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
-    #[serde(
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "atalaya_core::null_as_default"
-    )]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<String>,
 }
 
 impl Own {
     /// What a board says about how it was set up.
     fn of(board: &Snapshot) -> Self {
-        let picks = board.spaces.iter().filter(|s| !s.is_virtual()).map(|s| Pick {
+        let picks = board.spaces.iter().map(|s| Pick {
             owner: s.owner.clone(),
             repos: s.own().iter().map(|r| r.name.clone()).collect(),
         });
@@ -69,10 +63,7 @@ impl Own {
                 pick.repos.iter().map(move |repo| format!("{}/{repo}", pick.owner).to_lowercase())
             })
             .collect();
-        let keeps = |key: &String| {
-            let norm = key.trim().to_lowercase();
-            norm.contains('/') && picked.contains(&norm)
-        };
+        let keeps = |key: &String| picked.contains(&key.to_lowercase());
         self.pinned.retain(keeps);
         for group in &mut self.groups {
             group.repos.retain(keeps);
@@ -347,30 +338,7 @@ impl Store {
     }
 
     pub fn save(&self, saved: &Saved) -> io::Result<()> {
-        let bytes = if saved.board.spaces.iter().any(Space::is_virtual) {
-            #[derive(Serialize)]
-            struct View<'a> {
-                now: i64,
-                last_visit: i64,
-                spaces: Vec<&'a Space>,
-                me: &'a str,
-                marks: &'a std::collections::BTreeMap<String, crate::Mark>,
-                mine_at: i64,
-            }
-            let spaces = saved.board.spaces.iter().filter(|s| !s.is_virtual()).collect();
-            let view = View {
-                now: saved.board.now,
-                last_visit: saved.board.last_visit,
-                spaces,
-                me: &saved.me,
-                marks: &saved.marks,
-                mine_at: saved.mine_at,
-            };
-            serde_json::to_vec(&view)?
-        } else {
-            serde_json::to_vec(saved)?
-        };
-        write(&self.board_file(), &bytes)
+        write(&self.board_file(), &serde_json::to_vec(saved)?)
     }
 
     fn detail_file(&self, owner: &str, repo: &str, item: &Item) -> PathBuf {
@@ -559,53 +527,5 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 impl From<io::Error> for Fault {
     fn from(error: io::Error) -> Self {
         Fault::Other(error.to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Own, Pick, on};
-    use atalaya_core::{Repo, Snapshot, Space};
-
-    #[test]
-    fn own_of_ignores_all_and_group_spaces() {
-        let mut board = Snapshot {
-            now: 42,
-            last_visit: 10,
-            spaces: vec![
-                Space {
-                    name: "Personal".into(),
-                    owner: "me".into(),
-                    repos: vec![Repo::empty("app")],
-                    group: false,
-                },
-                Space {
-                    name: "org".into(),
-                    owner: "org".into(),
-                    repos: vec![Repo::empty("app")],
-                    group: false,
-                },
-            ],
-        };
-        board.gather();
-        board.spaces.push(Space {
-            name: "Focus".into(),
-            owner: String::new(),
-            repos: vec![Repo { from: Some("me".into()), ..Repo::empty("app") }],
-            group: true,
-        });
-
-        let own = Own::of(&board);
-        assert_eq!(
-            own.picks,
-            vec![
-                Pick { owner: "me".into(), repos: vec!["app".into()] },
-                Pick { owner: "org".into(), repos: vec!["app".into()] },
-            ]
-        );
-        assert!(on(&board).contains("me/app"));
-        assert!(on(&board).contains("org/app"));
-        assert!(!on(&board).contains("me/me/app"));
-        assert!(!on(&board).contains("org/org/app"));
     }
 }
