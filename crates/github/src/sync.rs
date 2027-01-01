@@ -48,6 +48,9 @@ pub struct Mark {
     pub alerts_at: i64,
     /// The first alerts there were then. One that closes lets another in.
     pub alerts: BTreeSet<usize>,
+    /// PRs whose first page of files came full, until all are read. None in what was stored
+    /// before the other pages were read.
+    pub files: Option<BTreeSet<String>>,
 }
 
 /// The board with what it takes to continue it.
@@ -401,6 +404,8 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn read(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
+        let full = repo.items.iter().filter(|i| i.files.len() == FILES).map(|i| i.id.clone());
+        let cut = mark.files.get_or_insert_with(|| full.collect());
         let first = |path: &str| nodes(pulse, path).next().map(|n| text(n, "/updatedAt"));
         for (kind, last, open) in [
             (Kind::Pr, first("/lastPull/nodes"), number(pulse, "/pullRequests/totalCount")),
@@ -408,26 +413,18 @@ impl Reader<'_> {
         ] {
             let known = if kind == Kind::Pr { &mark.prs } else { &mark.issues };
             let last = last.unwrap_or_default().to_string();
-            let moved = last != *known;
-            if moved {
-                self.moved(repo, kind, known)?;
+            if last != *known {
+                self.moved(repo, kind, known, cut)?;
             }
             let count = |repo: &Repo| repo.items.iter().filter(|i| i.is_open(kind)).count();
             // Transferred and deleted ones leave without a trace, so the total gives them away.
-            let recount = !mark.whole || count(repo) != open;
-            if recount {
-                self.open(repo, kind)?;
-            }
-            if kind == Kind::Pr && (moved || recount) {
-                let files = self.more_files(repo);
-                if files.is_err() {
-                    // The PRs are listed again next time.
-                    mark.prs.clear();
-                }
-                files?;
+            if !mark.whole || count(repo) != open {
+                self.open(repo, kind, cut)?;
             }
             *(if kind == Kind::Pr { &mut mark.prs } else { &mut mark.issues }) = last;
         }
+
+        let files = self.more_files(repo, cut);
 
         let head = text(pulse, "/defaultBranchRef/target/oid").to_string();
         let release = text(pulse, "/latestRelease/tagName").to_string();
@@ -467,7 +464,7 @@ impl Reader<'_> {
         // A quiet repo has its last commit before everything that was read.
         let head = when(pulse, "/defaultBranchRef/target/committedDate");
         repo.last_commit = repo.last_commit.max(head);
-        counted.and(checked)
+        files.and(counted).and(checked)
     }
 
     fn pages(
@@ -511,7 +508,13 @@ impl Reader<'_> {
     }
 
     /// PRs or issues that changed after `known`, or since the oldest day shown.
-    fn moved(&self, repo: &mut Repo, kind: Kind, known: &str) -> Result<(), Fault> {
+    fn moved(
+        &self,
+        repo: &mut Repo,
+        kind: Kind,
+        known: &str,
+        cut: &mut BTreeSet<String>,
+    ) -> Result<(), Fault> {
         let name = repo.name.clone();
         let oldest = iso(self.since);
         let known = if known.is_empty() { &oldest } else { known };
@@ -522,13 +525,13 @@ impl Reader<'_> {
             // The same second is read again: another change may share it.
             let new = text(node, "/updatedAt") >= known;
             if new {
-                put(repo, item(node, kind, self.me));
+                put_listed(repo, item(node, kind, self.me), cut);
             }
             new
         })
     }
 
-    fn open(&self, repo: &mut Repo, kind: Kind) -> Result<(), Fault> {
+    fn open(&self, repo: &mut Repo, kind: Kind, cut: &mut BTreeSet<String>) -> Result<(), Fault> {
         let name = repo.name.clone();
         let mut open = HashSet::new();
         let (field, size) = if kind == Kind::Pr { ("pullRequests", 40) } else { ("issues", 100) };
@@ -539,7 +542,7 @@ impl Reader<'_> {
             |n| {
                 let item = item(n, kind, self.me);
                 open.insert(item.id.clone());
-                put(repo, item);
+                put_listed(repo, item, cut);
                 true
             },
         )?;
@@ -547,18 +550,39 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Reads all the files of the open PRs whose first page came full.
-    fn more_files(&self, repo: &mut Repo) -> Result<(), Fault> {
-        for pr in repo.items.iter_mut().filter(|i| i.files.len() == FILES) {
-            let field = format!("pullRequest(number:{}){{files(first:{FILES}AFTER)", pr.id);
+    /// Reads all the files of the PRs in `cut`, and leaves there the ones that fail.
+    fn more_files(&self, repo: &mut Repo, cut: &mut BTreeSet<String>) -> Result<(), Fault> {
+        let mut result = Ok(());
+        cut.retain(|id| {
+            // Only what is wrong with one PR lets the others be read.
+            if !matches!(result, Ok(()) | Err(Fault::Gone | Fault::Other(_))) {
+                return true;
+            }
+            let Some(pr) = repo.items.iter_mut().find(|i| i.is_open(Kind::Pr) && i.id == *id)
+            else {
+                return false;
+            };
+            let field = format!("pullRequest(number:{id}){{files(first:{FILES}AFTER)");
             let mut files = vec![];
-            self.pages(&repo.name, &field, "pageInfo{hasNextPage endCursor} nodes{path}", |f| {
-                files.push(text(f, "/path").into());
-                files.len() < MOST_FILES
-            })?;
-            pr.files = files;
-        }
-        Ok(())
+            let read = self.pages(
+                &repo.name,
+                &field,
+                "pageInfo{hasNextPage endCursor} nodes{path}",
+                |f| {
+                    files.push(text(f, "/path").into());
+                    files.len() < MOST_FILES
+                },
+            );
+            match read {
+                Ok(()) => pr.files = files,
+                Err(fault) => {
+                    result = Err(fault);
+                    return true;
+                }
+            }
+            false
+        });
+        result
     }
 
     /// Adds the commits between the known head and the new one. A merge brings old dates, so
@@ -811,6 +835,18 @@ fn elsewhere(
     repos.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
     repos.iter_mut().for_each(|r| r.items.sort_by_key(|i| -i.opened));
     Ok(repos)
+}
+
+/// Like `put`, but keeps the files known past the first page until all are read again.
+fn put_listed(repo: &mut Repo, mut new: Item, cut: &mut BTreeSet<String>) {
+    if new.files.len() == FILES {
+        cut.insert(new.id.clone());
+        let old = repo.items.iter_mut().find(|i| i.kind == new.kind && i.id == new.id);
+        if let Some(old) = old.filter(|old| old.files.len() > FILES) {
+            new.files = std::mem::take(&mut old.files);
+        }
+    }
+    put(repo, new);
 }
 
 /// Adds an item, or changes the one that was there without losing what only the pulse knows.

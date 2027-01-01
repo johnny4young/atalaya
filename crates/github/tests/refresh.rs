@@ -724,25 +724,81 @@ fn an_overlap_past_the_first_page_of_files_is_found() {
 }
 
 #[test]
-fn files_that_fail_halfway_are_asked_again() {
+fn files_that_cannot_be_read_do_not_hold_back_the_rest() {
+    // What breaks one PR lets the others be read; what stops them all is not asked again.
+    for (fault, asked, left) in [(Fault::Other("too slow".into()), 4, 1), (Fault::Offline, 2, 2)] {
+        let (mut fake, mut saved) = large();
+        fake.answers.insert(0, ("number:2){files(first:100,after", Err(fault)));
+        let mut other = large_pull();
+        other["number"] = json!(4);
+        let open = vec![checks(2, "SUCCESS", "SUCCESS"), checks(4, "SUCCESS", "SUCCESS")];
+        let list = page("pullRequests", vec![large_pull(), other]);
+        let fake = fake
+            .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
+            .says("pullRequests(states:OPEN", list.clone())
+            .says("pullRequests(first:40", list)
+            .says("after:\"f100\"", file_page(100..180, false))
+            .says("){files(first:100", file_page(0..100, true));
+        let report = refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        let count = |asked: &[String], about| asked.iter().filter(|q| q.contains(about)).count();
+        assert_eq!(count(&fake.asked(), "pullRequest("), asked);
+        assert!(!saved.board.spaces[0].repos[0].unread);
+        assert_eq!(find(&saved, Kind::Commit, "aaaaaaa").title, "feat: one");
+
+        let fake = fake.says("number:2){files(first:100,after", file_page(100..180, false));
+        let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        let again = fake.asked();
+        assert_eq!(count(&again, "pullRequest("), 2 * left, "only what was left is read");
+        assert_eq!(count(&again, "pullRequests(first:40"), 0);
+        for id in ["2", "4"] {
+            assert_eq!(find(&saved, Kind::Pr, id).files.len(), 180);
+        }
+    }
+}
+
+#[test]
+fn files_known_before_stay_until_all_are_read_again() {
     let (fake, mut saved) = large();
     let fake = fake
         .says("after:\"f100\"", file_page(100..180, false))
         .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
     refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
-    // The other PR leaves without a trace, so the open ones are listed again.
-    let left = large_pull();
-    let open = vec![checks(2, "SUCCESS", "SUCCESS")];
+    let mut open = vec![checks(1, "SUCCESS", "SUCCESS"), checks(2, "SUCCESS", "SUCCESS")];
     let fake = fake
-        .says("rateLimit", pulse("aaaaaaa1", NOW - 100, open))
-        .says("pullRequests(states:OPEN", page("pullRequests", vec![left.clone()]))
-        .says("pullRequests(first:40", page("pullRequests", vec![left]))
+        .says("rateLimit", pulse("aaaaaaa1", NOW, open.clone()))
         .fails("after:\"f100\"", Fault::Offline);
     let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert_eq!(report.failed.len(), 1);
-    let fake = fake.says("after:\"f100\"", file_page(100..180, false));
+    assert_eq!(saved.board.spaces[0].repos[0].clashes().len(), 1);
+
+    // The PR gets smaller, and the other one leaves without a trace.
+    open.remove(0);
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW, open))
+        .says("pullRequests(states:OPEN", page("pullRequests", vec![large_pull()]))
+        .says("after:\"f100\"", file_page(100..120, false));
     refresh(&fake, &mut saved, NOW + 120, &mut |_, _| {}).unwrap();
+    assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 120);
+}
+
+#[test]
+fn a_board_stored_with_cut_files_gets_the_rest() {
+    let (fake, mut saved) = large();
+    let fake = fake
+        .says("after:\"f100\"", file_page(100..180, false))
+        .says("pullRequest(number:2){files(first:100", file_page(0..100, true));
+    refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+    let repo = &mut saved.board.spaces[0].repos[0];
+    repo.items.iter_mut().for_each(|i| i.files.truncate(100));
+    let mut stored = serde_json::to_value(&saved).unwrap();
+    stored["marks"]["me/app"].as_object_mut().unwrap().remove("files");
+    let mut saved: Saved = serde_json::from_value(stored).unwrap();
+    fake.asked();
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     assert_eq!(find(&saved, Kind::Pr, "2").files.len(), 180);
+    assert_eq!(fake.asked().len(), 3, "the PRs are not listed again");
 }
 
 #[test]
@@ -790,6 +846,19 @@ fn a_text_brings_the_files_past_the_first_page() {
     assert_eq!(read(100), (100, Some(100), 1));
     assert_eq!(read(180), (180, Some(180), 2));
     assert_eq!(read(650), (500, Some(650), 5));
+}
+
+#[test]
+fn a_page_of_files_that_fails_keeps_the_text() {
+    let (_, saved) = first();
+    let it = json!({"body": "Text", "updatedAt": iso(NOW), "changedFiles": 450});
+    let fake = Fake::default()
+        .says("changedFiles", json!({"repository": {"it": it}}))
+        .fails("&page=2", Fault::Offline)
+        .says("/pulls/1/files", json!(vec![json!({"filename": "a.rs", "patch": "+a"}); 100]));
+    let (detail, _) = fetch(&fake, "me", "app", find(&saved, Kind::Pr, "1"), NOW).unwrap();
+    assert_eq!((detail.body.as_str(), detail.files.len()), ("Text", 100));
+    assert_eq!((detail.total_files, detail.as_of), (Some(450), 0), "it is read again");
 }
 
 fn vuln(number: usize, severity: &str) -> Value {

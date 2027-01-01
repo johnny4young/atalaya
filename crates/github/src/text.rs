@@ -107,7 +107,15 @@ pub fn fetch(
                 for page in 1..=MOST_FILES / FILES {
                     let path =
                         format!("{place}/pulls/{}/files?per_page={FILES}&page={page}", item.id);
-                    detail.files.extend(files(&json(source.rest(&path)?)));
+                    match source.rest(&path) {
+                        Ok(list) => detail.files.extend(files(&json(list))),
+                        Err(fault) if page == 1 => return Err(fault),
+                        Err(_) => {
+                            // What was read is shown, and read again next time.
+                            detail.as_of = 0;
+                            break;
+                        }
+                    }
                     if page * FILES >= total {
                         break;
                     }
