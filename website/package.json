@@ -14,7 +14,7 @@
   "dependencies": {
     "@fontsource-variable/chivo": "^5.3.1",
     "@fontsource-variable/chivo-mono": "^5.3.1",
-    "astro": "^7.5.3"
+    "astro": "^7.5.8"
   },
   "overrides": {
     "svgo": {
