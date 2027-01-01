@@ -670,3 +670,64 @@ fn the_list_has_every_owner_and_page() {
     let fake = fake.says("\"me\"", json!({"repositoryOwner": "a stumble"}));
     assert_eq!(list(&fake), Err(Fault::Other("a stumble".into())));
 }
+
+#[test]
+fn graphql_literals_escape_quotes_and_backslashes() {
+    let tricky = "a\"b\\c";
+    let repo_node = |name: &str| json!({"name": name, "isPrivate": false, "isArchived": false, "isFork": false, "pushedAt": iso(NOW), "createdAt": iso(NOW)});
+    let (_, base) = first();
+    let base_release = find(&base, Kind::Release, "v1").clone();
+    let base_pr = find(&base, Kind::Pr, "1").clone();
+    let fake = Fake::default()
+        .says("{viewer{", json!({"viewer": {"login": tricky, "organizations": {"nodes": []}}}))
+        .says("after:\"p\\\"2\\\\x\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": false}, "nodes": [repo_node("two")]}}}))
+        .says("login:\"a\\\"b\\\\c\"", json!({"repositoryOwner": {"repositories": {"pageInfo": {"hasNextPage": true, "endCursor": "p\"2\\x"}, "nodes": [repo_node("one")]}}}))
+        .says("release(", json!({"repository": {"release": {"description": "ok", "descriptionHTML": "", "author": {"__typename": "User", "login": "me"}}}}))
+        .says("issue(number:", json!({"repository": {"it": {"author": {"__typename": "User", "login": "me"}, "body": "ok", "bodyHTML": "", "updatedAt": iso(NOW), "comments": {"nodes": []}}}}))
+        .says("rateLimit", {
+            let mut p = pulse("aaaaaaa1", NOW - 100, vec![]);
+            p["viewer"]["login"] = json!(tricky);
+            p
+        })
+        .says("recent:search(", json!({"recent": {"nodes": []}, "open": {"nodes": []}}))
+        .says("history(", json!({"repository": {"defaultBranchRef": {"target": {"history": {"pageInfo": {"hasNextPage": false}, "nodes": []}}}}}))
+        .says("after:\"r\\\"1\\\\x\"", page("releases", vec![]))
+        .says("releases(", json!({"repository": {"releases": {"pageInfo": {"hasNextPage": true, "endCursor": "r\"1\\x"}, "nodes": []}}}))
+        .says("issues(", page("issues", vec![]))
+        .says("pullRequests(", page("pullRequests", vec![]))
+        .says("compare(", json!({"repository": {"ref": {"compare": {"aheadBy": 0}}}}));
+
+    let (me, listed) = list(&fake).unwrap();
+    assert_eq!(me, tricky);
+    assert_eq!(listed.len(), 2);
+    let asked_list = fake.asked();
+    assert!(asked_list.iter().any(|q| q.contains("login:\"a\\\"b\\\\c\"")), "{asked_list:?}");
+    assert!(asked_list.iter().any(|q| q.contains("after:\"p\\\"2\\\\x\"")), "{asked_list:?}");
+
+    let release = Item { id: "v1\"\\a".into(), ..base_release };
+    fetch(&fake, tricky, "app\"\\x", &release, NOW).unwrap();
+    let asked_rel = fake.asked();
+    assert!(asked_rel[0].contains("owner:\"a\\\"b\\\\c\",name:\"app\\\"\\\\x\""), "{asked_rel:?}");
+    assert!(asked_rel[0].contains("tagName:\"v1\\\"\\\\a\""), "{asked_rel:?}");
+
+    let issue = Item { id: "1".into(), kind: Kind::Issue, ..base_pr };
+    fetch(&fake, tricky, "app\"\\x", &issue, NOW).unwrap();
+    let asked_issue = fake.asked();
+    assert!(
+        asked_issue[0].contains("owner:\"a\\\"b\\\\c\",name:\"app\\\"\\\\x\""),
+        "{asked_issue:?}"
+    );
+
+    let mut saved = Saved::new(NOW);
+    saved.me = tricky.into();
+    let picks = vec![Pick { owner: tricky.into(), repos: vec!["app\"\\x".into()] }];
+    atalaya_github::arrange(&mut saved.board, tricky, &picks);
+    let _ = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {});
+    let asked_sync = fake.asked();
+    assert!(
+        asked_sync.iter().any(|q| q.contains("owner:\"a\\\"b\\\\c\",name:\"app\\\"\\\\x\"")),
+        "{asked_sync:?}"
+    );
+    assert!(asked_sync.iter().any(|q| q.contains("after:\"r\\\"1\\\\x\"")), "{asked_sync:?}");
+    assert!(asked_sync.iter().any(|q| q.contains("query:\"author:a\\\"b\\\\c")), "{asked_sync:?}");
+}

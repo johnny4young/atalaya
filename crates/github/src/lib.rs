@@ -22,8 +22,15 @@ fn text<'a>(node: &'a Value, path: &str) -> &'a str {
     node.pointer(path).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// Quotes a string as a GraphQL double-quoted string literal.
+fn quote(text: &str) -> String {
+    serde_json::to_string(text).expect("string serializes")
+}
+
 fn number(node: &Value, path: &str) -> usize {
-    node.pointer(path).and_then(Value::as_u64).unwrap_or_default() as usize
+    node.pointer(path)
+        .and_then(Value::as_u64)
+        .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 /// GitHub leaves as null what it could not answer. That is not an empty list.
@@ -57,5 +64,27 @@ fn login(author: &Value) -> String {
             format!("{name}[bot]")
         }
         _ => name.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn quote_escapes_graphql_string_literals() {
+        assert_eq!(quote("plain"), "\"plain\"");
+        assert_eq!(quote("a\"b\\c\n\r\t\x01"), "\"a\\\"b\\\\c\\n\\r\\t\\u0001\"");
+    }
+
+    #[test]
+    fn number_handles_missing_negative_normal_and_max_u64() {
+        let value = json!({"neg": -3, "zero": 0, "ok": 42, "max": u64::MAX});
+        assert_eq!(number(&value, "/missing"), 0);
+        assert_eq!(number(&value, "/neg"), 0);
+        assert_eq!(number(&value, "/zero"), 0);
+        assert_eq!(number(&value, "/ok"), 42);
+        assert_eq!(number(&value, "/max"), usize::try_from(u64::MAX).unwrap_or(usize::MAX));
     }
 }
