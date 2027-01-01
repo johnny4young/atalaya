@@ -447,12 +447,12 @@ impl Reader<'_> {
         counted.and(checked)
     }
 
-    fn pages(
+    fn pages_of(
         &self,
         repo: &str,
         field: &str,
         fields: &str,
-        mut each: impl FnMut(&Value) -> bool,
+        mut on_page: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
         let mut after = String::new();
         let mut seen = HashSet::new();
@@ -469,8 +469,12 @@ impl Reader<'_> {
                 let inner = page.as_object().and_then(|o| o.values().next());
                 page = inner.ok_or_else(incomplete)?;
             }
-            let more = nodes(page, "/nodes").all(&mut each);
-            if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
+            let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+            if has_next && nodes(page, "/nodes").next().is_none() {
+                return Err(incomplete());
+            }
+            let more = on_page(page);
+            if !more || !has_next {
                 return Ok(());
             }
             let cursor = text(page, "/pageInfo/endCursor");
@@ -479,6 +483,16 @@ impl Reader<'_> {
             }
             after = format!(",after:\"{cursor}\"");
         }
+    }
+
+    fn pages(
+        &self,
+        repo: &str,
+        field: &str,
+        fields: &str,
+        mut each: impl FnMut(&Value) -> bool,
+    ) -> Result<(), Fault> {
+        self.pages_of(repo, field, fields, |page| nodes(page, "/nodes").all(&mut each))
     }
 
     /// PRs or issues that changed after `known`, or since the oldest day shown.
@@ -624,34 +638,70 @@ impl Reader<'_> {
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
         let mut loaded: Vec<Value> = nodes(pulse, "/vulnerabilityAlerts/nodes").cloned().collect();
-        let total = number(pulse, "/vulnerabilityAlerts/totalCount");
-        let more = total > loaded.len()
-            || pulse.pointer("/vulnerabilityAlerts/pageInfo/hasNextPage")
-                == Some(&Value::Bool(true));
+        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let pulse_has_next =
+            pulse.pointer("/vulnerabilityAlerts/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+        let more = total > loaded.len() || pulse_has_next;
+        let mut has_more = pulse_has_next;
         let mut alerts_whole = Ok(());
         if more {
             let mut all = vec![];
-            let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
-            alerts_whole = self.pages(
+            let mut seen_numbers = HashSet::new();
+            let mut page_total = total;
+            let mut page_more = false;
+            let fields = format!("totalCount pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
+            alerts_whole = self.pages_of(
                 &repo.name,
                 "vulnerabilityAlerts(first:100,states:OPENAFTER)",
                 &fields,
-                |node| {
-                    all.push(node.clone());
-                    all.len() < MOST_ALERTS
+                |page| {
+                    if let Some(count) = page.pointer("/totalCount").and_then(Value::as_u64) {
+                        page_total = count as usize;
+                    }
+                    let page_has_next =
+                        page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+                    let mut keep = true;
+                    page_more = page_has_next;
+                    for node in nodes(page, "/nodes") {
+                        let n = number(node, "/number");
+                        if n > 0 && seen_numbers.contains(&n) {
+                            continue;
+                        }
+                        if all.len() >= MOST_ALERTS {
+                            page_more = true;
+                            keep = false;
+                            break;
+                        }
+                        if n > 0 {
+                            seen_numbers.insert(n);
+                        }
+                        all.push(node.clone());
+                    }
+                    keep && page_has_next && all.len() < MOST_ALERTS
                 },
             );
             if alerts_whole.is_ok() {
                 loaded = all;
+                total = page_total;
+                has_more = page_more;
             }
         }
-        repo.alerts = loaded.iter().map(alert).collect();
+        let mut seen_numbers = HashSet::new();
+        repo.alerts = loaded
+            .iter()
+            .map(alert)
+            .filter(|a| a.number.is_none_or(|n| seen_numbers.insert(n)))
+            .collect();
         repo.alerts.sort_by_key(|a| a.severity);
-        repo.alerts_total = (total > repo.alerts.len()).then_some(total);
+        repo.alerts_total = if total > repo.alerts.len() || has_more {
+            Some(total.max(repo.alerts.len() + usize::from(has_more)))
+        } else {
+            None
+        };
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
-        repo.alerts_hidden = !read && repo.alerts.is_empty();
+        repo.alerts_hidden = !read && repo.alerts.is_empty() && repo.alerts_total.is_none();
         repo.ready.clear();
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());
