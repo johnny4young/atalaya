@@ -202,6 +202,11 @@ words! {
     author: "Author", "Autor";
     date_word: "Date", "Fecha";
     comments: "Comments", "Comentarios";
+    failing_checks: "Failing checks", "CI fallando";
+    description: "Description", "Descripción";
+    changed_files_heading: "Changed files", "Archivos cambiados";
+    resolved: "resolved", "resuelto";
+    outdated: "outdated", "desactualizado";
     published: "published", "publicado";
     merged: "merged", "mergeado";
     closed: "closed", "cerrado";

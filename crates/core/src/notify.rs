@@ -197,7 +197,7 @@ fn is_high(severity: Severity) -> bool {
 }
 
 fn own_repos(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &Repo)> {
-    snapshot.spaces.iter().filter(|space| !space.is_all()).flat_map(|space| {
+    snapshot.spaces.iter().filter(|space| !space.is_virtual()).flat_map(|space| {
         space
             .own()
             .iter()
@@ -210,7 +210,7 @@ fn own_repos(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &Repo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Alert, Item, Kind, Space};
+    use crate::{Alert, Group, Item, Kind, Space};
 
     fn pr(id: &str, title: &str, ci: Option<Ci>) -> Item {
         Item {
@@ -244,26 +244,11 @@ mod tests {
     }
 
     fn repo(name: &str) -> Repo {
-        Repo {
-            name: name.into(),
-            owner: None,
-            from: None,
-            main_failing: false,
-            main_cancelled: false,
-            release: None,
-            released_at: None,
-            ahead: 0,
-            release_pending: false,
-            last_commit: None,
-            ready: vec![],
-            alerts_on: true,
-            alerts_hidden: false,
-            unread: false,
-            alerts: vec![],
-            alerts_total: None,
-            batches: vec![],
-            items: vec![],
-        }
+        Repo { alerts_hidden: false, unread: false, ..Repo::empty(name) }
+    }
+
+    fn space(owner: &str, repos: Vec<Repo>) -> Space {
+        Space { name: owner.into(), owner: owner.into(), repos, group: false }
     }
 
     fn board(spaces: Vec<Space>) -> Snapshot {
@@ -279,11 +264,7 @@ mod tests {
     }
 
     fn alone(repo: &Repo) -> Snapshot {
-        board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![repo.clone()],
-        }])
+        board(vec![space("ana", vec![repo.clone()])])
     }
 
     fn alerts_told(baseline: &Baseline, repo: &Repo) -> Vec<String> {
@@ -303,11 +284,7 @@ mod tests {
         let mut unread = repo("new");
         unread.unread = true;
         unread.main_failing = true;
-        let snap = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![r, unread],
-        }]);
+        let snap = board(vec![space("ana", vec![r, unread])]);
 
         let mut base = Baseline::default();
         assert!(detect(&base, &snap).is_empty(), "empty baseline emits nothing");
@@ -324,12 +301,8 @@ mod tests {
         let mut collab = repo("ext");
         collab.owner = Some("someone".into());
         let first = board(vec![
-            Space {
-                name: "Personal".into(),
-                owner: "ana".into(),
-                repos: vec![own.clone(), collab.clone()],
-            },
-            Space { name: "org".into(), owner: "org".into(), repos: vec![repo("app")] },
+            space("ana", vec![own.clone(), collab.clone()]),
+            space("org", vec![repo("app")]),
         ]);
         assert!(first.spaces[0].is_all());
 
@@ -338,10 +311,7 @@ mod tests {
         collab.main_failing = true;
         let mut org_app = repo("app");
         org_app.main_failing = true;
-        let next = board(vec![
-            Space { name: "Personal".into(), owner: "ana".into(), repos: vec![own, collab] },
-            Space { name: "org".into(), owner: "org".into(), repos: vec![org_app] },
-        ]);
+        let next = board(vec![space("ana", vec![own, collab]), space("org", vec![org_app])]);
 
         let notices = detect(&base, &next);
         assert_eq!(
@@ -356,20 +326,31 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_of_a_group_notifies_once() {
+        let of = |repo: Repo| {
+            let mut snapshot = alone(&repo);
+            snapshot
+                .gather_groups(&[Group { name: "Focus".into(), repos: vec!["ana/api".into()] }]);
+            assert!(snapshot.spaces.iter().any(Space::is_group));
+            snapshot
+        };
+        let broken = Repo { main_failing: true, ..repo("api") };
+        assert_eq!(detect(&baseline(&of(repo("api"))), &of(broken)).len(), 1);
+    }
+
+    #[test]
     fn detects_pr_transitions_new_failing_pr_and_reentry() {
         let mut r = repo("web");
         r.items.push(pr("1", "was passing", Some(Ci::Success)));
         r.items.push(pr("2", "already failing", Some(Ci::Failure)));
-        let first =
-            board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r] }]);
+        let first = board(vec![space("ana", vec![r])]);
         let mut base = baseline(&first);
 
         let mut r2 = repo("web");
         r2.items.push(pr("1", "was passing", Some(Ci::Failure)));
         r2.items.push(pr("2", "already failing", Some(Ci::Failure)));
         r2.items.push(pr("3", "brand new failing", Some(Ci::Failure)));
-        let second =
-            board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r2] }]);
+        let second = board(vec![space("ana", vec![r2])]);
         assert_eq!(
             detect(&base, &second),
             vec![
@@ -391,14 +372,12 @@ mod tests {
 
         let mut r3 = repo("web");
         r3.items.push(pr("1", "was passing", Some(Ci::Pending)));
-        let third =
-            board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r3] }]);
+        let third = board(vec![space("ana", vec![r3])]);
         base.advance(&third, &HashSet::new());
 
         let mut r4 = repo("web");
         r4.items.push(pr("1", "was passing", Some(Ci::Failure)));
-        let fourth =
-            board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r4] }]);
+        let fourth = board(vec![space("ana", vec![r4])]);
         assert_eq!(
             detect(&base, &fourth),
             vec![Notice::PrFailing {
@@ -472,11 +451,7 @@ mod tests {
         let r_new = repo("fresh");
         let r_mixed = repo("MyRepo");
         let mut r_old = repo("old");
-        let first = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![r_new.clone(), r_mixed.clone(), r_old.clone()],
-        }]);
+        let first = board(vec![space("ana", vec![r_new.clone(), r_mixed.clone(), r_old.clone()])]);
         let mut failed = HashSet::new();
         failed.insert("ana/fresh".into());
         failed.insert("ana/MyRepo".into());
@@ -487,11 +462,7 @@ mod tests {
         let mut r_mixed_fail = r_mixed;
         r_mixed_fail.main_failing = true;
         r_old.main_failing = true;
-        let second = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![r_new_fail, r_mixed_fail, r_old],
-        }]);
+        let second = board(vec![space("ana", vec![r_new_fail, r_mixed_fail, r_old])]);
         assert_eq!(
             detect(&base, &second),
             vec![Notice::MainFailing { owner: "ana".into(), repo: "old".into() }],
@@ -509,23 +480,14 @@ mod tests {
 
     #[test]
     fn removed_and_readded_repo_is_silent() {
-        let first = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![repo("api")],
-        }]);
+        let first = board(vec![space("ana", vec![repo("api")])]);
         let mut base = baseline(&first);
-        let empty =
-            board(vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![] }]);
+        let empty = board(vec![space("ana", vec![])]);
         base.advance(&empty, &HashSet::new());
 
         let mut readded = repo("api");
         readded.main_failing = true;
-        let back = board(vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![readded],
-        }]);
+        let back = board(vec![space("ana", vec![readded])]);
         assert!(detect(&base, &back).is_empty());
     }
 

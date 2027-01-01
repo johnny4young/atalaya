@@ -1,5 +1,5 @@
 use crate::{
-    columns::{COUNT, Columns, Room},
+    columns::{BoardColumn, COUNT, Columns, Room},
     icons::Icon,
     palette::Tone,
     theme::{icon, text},
@@ -155,7 +155,7 @@ impl Widths {
 impl Frame {
     pub fn new(input: Input) -> Self {
         let Input { space, clock, period, sort, reversed, refresh, before, measure } = input;
-        let order = space.order(sort, reversed, clock, period);
+        let order = space.order(sort, reversed, clock, period, &[]);
         let mut rows = vec![totals(&input, before.and_then(|f| f.rows.first()))];
         for (n, &index) in order.iter().enumerate() {
             let repo = &space.repos[index];
@@ -202,26 +202,38 @@ impl Frame {
         let head = |text: &str| measure(text, text::SM, FontWeight::NORMAL) + 12.;
         let chips = widest(&|r| chips_width(r, measure));
         let mut needed = [0.; COUNT];
-        needed[0] = widest(&|r| r.name_w).max(110.) + 8.;
-        needed[1] = widest(&|r| r.status.width(2)) + 8.;
-        let second = needed[1] - widest(&|r| r.status.width(1)) - 8.;
-        for (i, column) in Column::ALL.into_iter().enumerate() {
+        let mut last_title = [0.; COUNT];
+        let project = BoardColumn::Project.index();
+        let status = BoardColumn::Status.index();
+        needed[project] = widest(&|r| r.name_w).max(110.) + 8.;
+        needed[status] = widest(&|r| r.status.width(2)) + 8.;
+        last_title[project] = head(clock.lang.project()) + 26.;
+        last_title[status] = head(clock.lang.status()) + 26.;
+        let second = needed[status] - widest(&|r| r.status.width(1)) - 8.;
+        for column in Column::ALL {
+            let index = BoardColumn::from_column(column).index();
             let extra = match column {
                 Column::Prs => chips.max(ALL_STATES) + 4.,
                 Column::Unreleased => release,
                 _ => 0.,
             };
-            needed[i + 2] = (widths.cell(column) + extra).max(head(clock.lang.column(column))) + 8.;
+            let title = head(clock.lang.column(column));
+            needed[index] = (widths.cell(column) + extra).max(title) + 8.;
+            last_title[index] = title + 26.;
         }
-        needed[COUNT - 1] =
+        let last_head = head(clock.lang.last());
+        let last_commit = BoardColumn::LastCommit.index();
+        needed[last_commit] =
             widest(&|r| measure(&r.last_commit, text::SM, FontWeight::NORMAL) + 20.)
-                .max(head(clock.lang.last()) + 26.);
+                .max(last_head + 8.);
+        last_title[last_commit] = last_head + 26.;
         let mut words = [0.; COUNT];
-        for (i, column) in Column::ALL.into_iter().enumerate() {
-            words[i + 2] = (widths.cell(column) - tight.cell(column)).max(0.);
+        for column in Column::ALL {
+            let index = BoardColumn::from_column(column).index();
+            words[index] = (widths.cell(column) - tight.cell(column)).max(0.);
         }
         let spare = (ALL_STATES - chips).max(0.);
-        let room = Room { needed, second, release, spare, words };
+        let room = Room { needed, second, release, spare, words, last_title };
         Self { rows, widths, tight, room }
     }
 
@@ -239,13 +251,18 @@ impl Frame {
         let (index, view) = at;
         let row = &self.rows[index];
         let (x, w, h) = match view {
-            View::History => (columns.x[0], row.name_w, row_h.min(40.) - 4.),
-            View::Status => (
-                columns.x[1],
-                row.status.fit(columns.w[1] - 8.).map_or(columns.w[1] - 8., |f| f.1),
-                row_h.min(40.) - 4.,
-            ),
-            View::Column(c) => (columns.x[2 + slot(c)], self.widths(columns).cell(c), 30.),
+            View::History => (columns.x(BoardColumn::Project), row.name_w, row_h.min(40.) - 4.),
+            View::Status => {
+                let sw = columns.w(BoardColumn::Status);
+                (
+                    columns.x(BoardColumn::Status),
+                    row.status.fit(sw - 8.).map_or(sw - 8., |f| f.1),
+                    row_h.min(40.) - 4.,
+                )
+            }
+            View::Column(c) => {
+                (columns.x(BoardColumn::from_column(c)), self.widths(columns).cell(c), 30.)
+            }
             View::Shared => return None,
         };
         Some([x, index as f32 * row_h + (row_h - h) / 2., w, h])

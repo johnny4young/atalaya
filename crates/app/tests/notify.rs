@@ -206,26 +206,11 @@ fn seed_account(home: &Home, me: &str, picks: Vec<Pick>, board: Option<Snapshot>
 }
 
 fn repo(name: &str) -> Repo {
-    Repo {
-        name: name.into(),
-        owner: None,
-        from: None,
-        main_failing: false,
-        main_cancelled: false,
-        release: None,
-        released_at: None,
-        ahead: 0,
-        release_pending: false,
-        last_commit: None,
-        ready: vec![],
-        alerts_on: true,
-        alerts_hidden: false,
-        unread: false,
-        alerts: vec![],
-        alerts_total: None,
-        batches: vec![],
-        items: vec![],
-    }
+    Repo { alerts_hidden: false, unread: false, ..Repo::empty(name) }
+}
+
+fn space(owner: &str, repos: Vec<Repo>) -> Space {
+    Space { name: owner.into(), owner: owner.into(), repos, group: false }
 }
 
 fn pr_item(id: &str, title: &str, ci: Option<Ci>) -> Item {
@@ -410,11 +395,8 @@ async fn restart_from_saved_board_does_not_realert(cx: &mut TestAppContext) {
     state.lock().unwrap().main_state = "FAILURE";
     let mut r = repo("api");
     r.main_failing = true;
-    let board = Snapshot {
-        now: START,
-        last_visit: START - 10,
-        spaces: vec![Space { name: "Personal".into(), owner: "ana".into(), repos: vec![r] }],
-    };
+    let board =
+        Snapshot { now: START, last_visit: START - 10, spaces: vec![space("ana", vec![r])] };
     seed_account(
         &home,
         "ana",
@@ -473,11 +455,7 @@ async fn told_after_restart(
     let board = Snapshot {
         now: START,
         last_visit: START - 10,
-        spaces: vec![Space {
-            name: "Personal".into(),
-            owner: "ana".into(),
-            repos: vec![repo("api")],
-        }],
+        spaces: vec![space("ana", vec![repo("api")])],
     };
     seed_account(
         &home,
@@ -548,10 +526,7 @@ async fn click_routing_handles_pending_all_space_overlays_and_missing_pr(cx: &mu
     let board = Snapshot {
         now: START,
         last_visit: START - 10,
-        spaces: vec![
-            Space { name: "Personal".into(), owner: "ana".into(), repos: vec![ana_app] },
-            Space { name: "taller".into(), owner: "taller".into(), repos: vec![taller_app] },
-        ],
+        spaces: vec![space("ana", vec![ana_app]), space("taller", vec![taller_app])],
     };
     seed_account(
         &home,

@@ -1,11 +1,25 @@
-use crate::{Clock, Level};
+use crate::{Clock, Lang, Level};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Snapshot {
     pub now: i64,
     pub last_visit: i64,
+    #[serde(serialize_with = "real")]
     pub spaces: Vec<Space>,
+}
+
+/// What `gather` and `gather_groups` add is made again each time, never kept.
+fn real<S: serde::Serializer>(spaces: &[Space], to: S) -> Result<S::Ok, S::Error> {
+    to.collect_seq(spaces.iter().filter(|s| !s.is_virtual()))
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
+pub struct Group {
+    pub name: String,
+    pub repos: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -13,6 +27,9 @@ pub struct Space {
     pub name: String,
     pub owner: String,
     pub repos: Vec<Repo>,
+    /// Made from a `Group` of the user, not from an owner.
+    #[serde(skip)]
+    pub group: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -264,31 +281,60 @@ fn yes() -> bool {
 
 impl Snapshot {
     /// Puts first a space with the repos of all the others, when there are several.
+    /// Call `gather_groups` after `gather` so custom groups stay appended at the end.
     pub fn gather(&mut self) {
-        self.spaces.retain(|s| !s.is_all());
+        self.spaces.retain(|s| !s.is_virtual());
         if self.spaces.len() < 2 {
             return;
         }
-        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for space in &self.spaces {
-            for repo in space.own() {
-                *counts.entry(repo.name.as_str()).or_default() += 1;
-            }
-        }
-        let own = self.spaces.iter().flat_map(|s| s.own().iter().map(move |r| (s, r)));
-        let mut repos: Vec<Repo> = own
-            .map(|(space, repo)| {
-                let twice = counts[repo.name.as_str()] > 1;
-                let name = match twice {
-                    true => format!("{}/{}", space.owner, repo.name),
-                    false => repo.name.clone(),
-                };
-                Repo { name, from: Some(space.owner.clone()), ..repo.clone() }
-            })
-            .collect();
+        let own = self.spaces.iter().flat_map(|s| s.own().iter().map(|r| (s.owner.as_str(), r)));
+        let mut repos = side_by_side(own.collect());
         repos.extend(self.spaces.iter().flat_map(|s| &s.repos[s.own().len()..]).cloned());
-        self.spaces.insert(0, Space { name: String::new(), owner: String::new(), repos });
+        self.spaces
+            .insert(0, Space { name: String::new(), owner: String::new(), repos, group: false });
     }
+
+    /// Puts last a space for each group, with the repos it names that are on the board. A group
+    /// with the name of another space is left out.
+    pub fn gather_groups(&mut self, groups: &[Group]) {
+        self.spaces.retain(|s| !s.is_group());
+        let mut known: HashMap<String, (&str, &Repo)> = HashMap::new();
+        let mut names = HashSet::from([Lang::En, Lang::Es].map(|l| l.all().to_lowercase()));
+        for space in self.spaces.iter().filter(|s| !s.is_virtual()) {
+            let own = space.own().iter().enumerate();
+            known.extend(own.map(|(i, r)| (space.key_of(i), (space.owner.as_str(), r))));
+            names.extend([space.name.to_lowercase(), space.owner.to_lowercase()]);
+        }
+        let mut added = vec![];
+        for group in groups {
+            let name = group.name.trim();
+            if name.is_empty() || !names.insert(name.to_lowercase()) {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let keys = group.repos.iter().map(|key| key.to_lowercase());
+            let found = keys.filter(|key| seen.insert(key.clone()));
+            let repos = side_by_side(found.filter_map(|key| known.get(&key).copied()).collect());
+            added.push(Space { name: name.into(), owner: String::new(), repos, group: true });
+        }
+        self.spaces.extend(added);
+    }
+}
+
+/// Repos of several owners in one space. Those of the same name say whose they are.
+fn side_by_side(repos: Vec<(&str, &Repo)>) -> Vec<Repo> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, repo) in &repos {
+        *counts.entry(&repo.name).or_default() += 1;
+    }
+    let named = repos.iter().map(|&(owner, repo)| {
+        let name = match counts[repo.name.as_str()] > 1 {
+            true => format!("{owner}/{}", repo.name),
+            false => repo.name.clone(),
+        };
+        Repo { name, from: Some(owner.into()), ..repo.clone() }
+    });
+    named.collect()
 }
 
 impl Repo {
@@ -352,6 +398,19 @@ impl Space {
         self.name.is_empty()
     }
 
+    pub fn is_group(&self) -> bool {
+        self.group
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        self.is_all() || self.is_group()
+    }
+
+    /// `owner/repo` in lower case, the same in every space the repo is in.
+    pub fn key_of(&self, repo: usize) -> String {
+        format!("{}/{}", self.owner_of(repo), self.repos[repo].plain_name()).to_lowercase()
+    }
+
     /// The repos of the board; the ones after them belong to someone else.
     pub fn own(&self) -> &[Repo] {
         let n = self.repos.iter().take_while(|r| r.owner.is_none()).count();
@@ -376,10 +435,20 @@ impl Space {
         repos.iter().map(|r| r.items.iter().filter(|i| counts(r, i)).count()).sum()
     }
 
-    /// Row order. Ties always fall back to status, so what is broken stays on top.
-    pub fn order(&self, sort: Sort, reversed: bool, clock: &Clock, period: Period) -> Vec<usize> {
-        let status: Vec<(Level, usize)> = self
-            .own()
+    /// Row order. Pinned repos stay on top; ties fall back to status so what is broken surfaces.
+    pub fn order(
+        &self,
+        sort: Sort,
+        reversed: bool,
+        clock: &Clock,
+        period: Period,
+        pinned: &[String],
+    ) -> Vec<usize> {
+        let own = self.own();
+        let pinned: HashSet<String> = pinned.iter().map(|key| key.to_lowercase()).collect();
+        let is_pinned: Vec<bool> =
+            (0..own.len()).map(|r| pinned.contains(&self.key_of(r))).collect();
+        let status: Vec<(Level, usize)> = own
             .iter()
             .map(|r| {
                 let s = r.signals(clock);
@@ -396,7 +465,7 @@ impl Space {
                 Sort::LastCommit => y.last_commit.cmp(&x.last_commit),
             };
             let main = if reversed { main.reverse() } else { main };
-            main.then_with(|| status[a].cmp(&status[b]))
+            is_pinned[b].cmp(&is_pinned[a]).then(main).then_with(|| status[a].cmp(&status[b]))
         });
         order
     }

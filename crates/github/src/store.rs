@@ -1,5 +1,5 @@
 use crate::{Fault, Saved, picture_file};
-use atalaya_core::{Detail, Item, Snapshot, Space, epoch, iso};
+use atalaya_core::{Detail, Group, Item, Snapshot, Space, epoch, iso};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +24,7 @@ pub struct Settings {
     pub dark: Option<bool>,
     pub lang: Option<String>,
     pub split: Option<f32>,
+    pub column_order: Option<Vec<String>>,
     /// The last one used, to show its board before GitHub answers.
     pub account: String,
     pub notifications: bool,
@@ -39,6 +40,10 @@ pub struct Own {
     pub last_seen: i64,
     /// Repos created after this are announced as new.
     pub repos_seen: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
 }
 
 impl Own {
@@ -49,6 +54,22 @@ impl Own {
             repos: s.own().iter().map(|r| r.name.clone()).collect(),
         });
         Self { picks: picks.collect(), repos_seen: board.now, ..Self::default() }
+    }
+
+    /// Drops pinned and grouped refs that are no longer picked, keeping emptied groups.
+    pub fn prune_unpicked(&mut self) {
+        let picked: HashSet<String> = self
+            .picks
+            .iter()
+            .flat_map(|pick| {
+                pick.repos.iter().map(move |repo| format!("{}/{repo}", pick.owner).to_lowercase())
+            })
+            .collect();
+        let keeps = |key: &String| picked.contains(&key.to_lowercase());
+        self.pinned.retain(keeps);
+        for group in &mut self.groups {
+            group.repos.retain(keeps);
+        }
     }
 }
 
@@ -462,10 +483,7 @@ fn is_name(name: &str) -> bool {
 
 /// Every repo with something on a board, also the ones of others.
 fn on(board: &Snapshot) -> HashSet<String> {
-    let of = |s: &Space| -> Vec<String> {
-        let name = |r: usize| format!("{}/{}", s.owner_of(r), s.repos[r].name).to_lowercase();
-        (0..s.repos.len()).map(name).collect()
-    };
+    let of = |s: &Space| -> Vec<String> { (0..s.repos.len()).map(|r| s.key_of(r)).collect() };
     board.spaces.iter().flat_map(of).collect()
 }
 

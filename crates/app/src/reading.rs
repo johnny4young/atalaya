@@ -299,7 +299,10 @@ impl Dashboard {
         let repo = &space.repos[reading.at.0];
         let item = &repo.items[reading.at.1];
         let state = (item.updated, item.ci);
-        let old = |page: &Page| page.detail.as_of == 0 || page.detail.as_of < item.updated;
+        let old = |page: &Page| {
+            let detail = &page.detail;
+            detail.as_of == 0 || detail.as_of < item.updated || detail.lacks_thread_state()
+        };
         let stale = match reading.asked {
             Some(asked) => asked != state,
             // Checks fail without the PR itself changing.
@@ -440,6 +443,7 @@ impl Dashboard {
     }
 
     pub(crate) fn expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_column_drag(cx);
         self.big = !self.big;
         self.focus_board(window, cx);
         cx.notify();
@@ -694,6 +698,8 @@ impl Dashboard {
             .children(self.text("body".into(), &page.body, reading, page, cx))
             .children(page.comments.iter().enumerate().map(|(n, text)| {
                 let comment = &page.detail.comments[n];
+                let resolved = comment.resolved == Some(true);
+                let outdated = comment.outdated == Some(true);
                 div()
                     .mt(px(18.))
                     .pt(px(12.))
@@ -709,13 +715,32 @@ impl Dashboard {
                             .text_color(p.mid)
                             .child(
                                 div()
-                                    .text_color(p.ink)
+                                    .text_color(if resolved { p.mid } else { p.ink })
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(comment.author.clone()),
                             )
                             .child(lang.ago(&self.clock.age(comment.at)))
                             .child(
-                                div().flex_1().min_w_0().truncate().children(comment.path.clone()),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(8.))
+                                    .gap_y(px(4.))
+                                    .children(
+                                        comment.path.as_ref().map(|path| {
+                                            div().min_w_0().truncate().child(path.clone())
+                                        }),
+                                    )
+                                    .when(resolved, |d| {
+                                        d.child(ui::badge(p, lang.resolved(), None))
+                                    })
+                                    .when(outdated, |d| {
+                                        d.child(ui::badge(p, lang.outdated(), None))
+                                    }),
                             )
                             .child(
                                 ui::button(p, ("copy-comment", n), copy(n), On::Card)
@@ -733,7 +758,13 @@ impl Dashboard {
                                     .test_support(),
                             ),
                     )
-                    .children(self.text(format!("comment/{n}"), text, reading, page, cx))
+                    .child(div().when(resolved, |d| d.opacity(0.7)).children(self.text(
+                        format!("comment/{n}"),
+                        text,
+                        reading,
+                        page,
+                        cx,
+                    )))
             }))
     }
 
@@ -986,7 +1017,7 @@ impl Dashboard {
         }
 
         for (n, failure) in page.detail.failures.iter().enumerate() {
-            let notes = failure.notes.iter().take(3).enumerate().map(|(i, note)| {
+            let notes = failure.shown().enumerate().map(|(i, note)| {
                 div()
                     .id(SharedString::from(format!("note/{n}/{i}")))
                     .mt(px(8.))

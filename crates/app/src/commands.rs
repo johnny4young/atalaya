@@ -124,6 +124,7 @@ impl Dashboard {
         if self.zoom.is_some() {
             return;
         }
+        self.cancel_column_drag(cx);
         if self.picker.is_some() {
             self.close_picker(window, cx);
         }
