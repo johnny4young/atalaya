@@ -72,6 +72,9 @@ words! {
     refresh: "Refresh", "Actualizar";
     offline: "No connection", "Sin conexión";
     limited: "GitHub asked for a pause", "GitHub pidió una pausa";
+    sso: "SSO required", "Requiere SSO";
+    sso_help: "Authorize SSO for your gh session (gh auth refresh -h github.com) or in GitHub token settings",
+        "Autoriza SSO en tu sesión de gh (gh auth refresh -h github.com) o en los ajustes de tokens en GitHub";
     trouble: "Could not refresh", "No se pudo actualizar";
     connect: "Connect GitHub", "Conectar GitHub";
     install_gh: "Install GitHub CLI", "Instala GitHub CLI";
@@ -421,6 +424,13 @@ impl Lang {
         match self {
             Lang::En => format!("{n} of {total}"),
             Lang::Es => format!("{n} de {total}"),
+        }
+    }
+
+    pub fn changed_files_of(self, shown: usize, total: usize) -> String {
+        match self {
+            Lang::En => format!("{shown} of {total} files"),
+            Lang::Es => format!("{shown} de {total} archivos"),
         }
     }
 

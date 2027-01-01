@@ -1,4 +1,8 @@
-use crate::{Fault, Source, login, nodes, number, part, quote, text, when};
+use crate::{
+    Fault, Source, login, nodes, number, part, quote,
+    sync::{FILES, MOST_FILES},
+    text, when,
+};
 use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
 use std::{
@@ -60,7 +64,7 @@ pub fn fetch(
                 Kind::Pr => (
                     "pullRequest",
                     format!(
-                        "additions deletions reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
+                        "additions deletions changedFiles reviews(last:40){{nodes{{{SAID} submittedAt}}}} reviewThreads(last:60){{nodes{{path comments(first:20){{nodes{{{SAID} createdAt}}}}}}}} statusCheckRollup{{contexts(first:100){{nodes{{... on CheckRun{{name conclusion databaseId annotations(first:5){{nodes{{path message}}}}}} ... on StatusContext{{context state description}}}}}}}}"
                     ),
                 ),
                 _ => ("issue", String::new()),
@@ -99,8 +103,24 @@ pub fn fetch(
             }
             detail.comments.sort_by_key(|c| c.at);
             if item.kind == Kind::Pr {
-                let path = format!("{place}/pulls/{}/files?per_page=100", item.id);
-                detail.files = files(&json(source.rest(&path)?));
+                let total = number(it, "/changedFiles");
+                for page in 1..=MOST_FILES / FILES {
+                    let path =
+                        format!("{place}/pulls/{}/files?per_page={FILES}&page={page}", item.id);
+                    match source.rest(&path) {
+                        Ok(list) => detail.files.extend(files(&json(list))),
+                        Err(fault) if page == 1 => return Err(fault),
+                        Err(_) => {
+                            // What was read is shown, and read again next time.
+                            detail.as_of = 0;
+                            break;
+                        }
+                    }
+                    if page * FILES >= total {
+                        break;
+                    }
+                }
+                detail.total_files = Some(total);
                 if item.closed.is_none() {
                     detail.failures = failures(source, &place, it);
                 }

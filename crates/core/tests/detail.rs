@@ -1,4 +1,4 @@
-use atalaya_core::{Detail, Space, issue_in};
+use atalaya_core::{Detail, Lang, Space, issue_in};
 use serde_json::json;
 
 #[test]
@@ -36,4 +36,16 @@ fn a_fix_names_the_whole_package() {
     assert_eq!(space.solved("yaml", None), Some((0, 0)));
     assert_eq!(space.solved("yaml", Some((0, 0))), None);
     assert_eq!(space.solved("", None), None);
+}
+
+#[test]
+fn a_text_stored_without_its_total_of_files_still_opens() {
+    let old: Detail = serde_json::from_value(json!({"body": "hi"})).unwrap();
+    assert_eq!((old.body.as_str(), old.total_files), ("hi", None));
+}
+
+#[test]
+fn changed_files_of_formats_en_and_es() {
+    assert_eq!(Lang::En.changed_files_of(100, 180), "100 of 180 files");
+    assert_eq!(Lang::Es.changed_files_of(100, 180), "100 de 180 archivos");
 }
