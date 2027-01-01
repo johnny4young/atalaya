@@ -237,6 +237,12 @@ impl<'a> Teller<'a> {
             let mark = Some((Icon::Cancelled, Tone::Muted));
             notes.push(Note { mark, text: format!("{what}: {who}"), quiet: false });
         }
+        let truncated = if self.all { named(|r| r.alerts_total.is_some()) } else { vec![] };
+        if !truncated.is_empty() {
+            let mark = Some((Icon::Attention, Tone::Attention));
+            let text = format!("{}: {}", lang.alerts_incomplete(), self.list(truncated));
+            notes.push(Note { mark, text, quiet: false });
+        }
         Help { title: title.into(), notes }
     }
 
@@ -552,5 +558,22 @@ mod tests {
         assert!(status[1].contains("failing: almacen, brujula"), "{status:?}");
         let ahead = say(cell(space, None, View::Column(Column::Unreleased), Since::Day, &clock));
         assert!(ahead[1].starts_with("Last 24 hours: ") && ahead[2].starts_with("cometa 46, "));
+    }
+
+    #[test]
+    fn truncated_alerts_explain_in_status_tooltip() {
+        let (mut board, clock) = board(Lang::En);
+        let huerto = board.spaces[0].repos.iter().position(|r| r.name == "huerto").unwrap();
+        let repo = &mut board.spaces[0].repos[huerto];
+        repo.alerts_hidden = false;
+        repo.alerts = vec![];
+        repo.alerts_total = Some(5);
+        let single =
+            say(cell(&board.spaces[0], Some("huerto"), View::Status, Since::Today, &clock));
+        assert!(single.iter().any(|s| s == "0 of 5 alerts"), "{single:?}");
+        assert!(single.iter().all(|s| !s.contains("no security alerts")), "{single:?}");
+
+        let all = say(cell(&board.spaces[0], None, View::Status, Since::Today, &clock));
+        assert!(all.iter().any(|s| s == "Incomplete security alerts: huerto"), "{all:?}");
     }
 }

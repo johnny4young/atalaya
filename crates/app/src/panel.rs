@@ -6,11 +6,21 @@ use crate::{
     theme::{control, ease, icon, motion, text},
     ui::{self, On, Pressable},
 };
-use atalaya_core::{Column, Item, Kind, Line, View};
-use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
+use atalaya_core::{Column, Item, Kind, Lang, Line, View};
+use gpui_kit::{base::TestSupportExt as _, component::ActiveTheme as _, prelude::*, *};
 use std::ops::Range;
 
 const LINE_H: f32 = control::ROW;
+
+/// Panel tabs in the order shown below the board and in the command palette.
+pub(crate) fn tabs(lang: Lang) -> Vec<(View, &'static str)> {
+    let mut all = Vec::with_capacity(Column::COUNT + 3);
+    all.push((View::Status, lang.status()));
+    all.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
+    all.push((View::Shared, lang.shared()));
+    all.push((View::History, lang.history()));
+    all
+}
 
 impl Dashboard {
     fn tab_count(&self, row: &Row, view: View) -> Option<SharedString> {
@@ -31,10 +41,7 @@ impl Dashboard {
         let lang = self.clock.lang;
         let home = self.selected == Selected::home();
         let title = self.selected.repo.clone().unwrap_or_else(|| lang.all().into());
-        let mut tabs = vec![(View::Status, lang.status())];
-        tabs.extend(Column::ALL.map(|c| (View::Column(c), lang.column(c))));
-        tabs.push((View::Shared, lang.shared()));
-        tabs.push((View::History, lang.history()));
+        let tabs = tabs(lang);
         let chosen = tabs.iter().position(|(view, _)| *view == self.selected.view);
         let list = uniform_list(
             "lines",
@@ -168,16 +175,26 @@ impl Dashboard {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                 .children(count(n))
                 .into_any_element(),
-            Line::Item { repo, item, rank, note } => {
+            Line::Item { repo, item, rank, note, files } => {
                 let at = (*repo, *item);
                 let repo = &self.snapshot.spaces[self.space].repos[at.0];
                 let item = &repo.items[at.1];
-                let row = self.item(base, &repo.name, item, *rank, note);
-                self.opens(row, index, format!("{} {}", item.reference(), item.title), at, cx)
+                let mono = (!files.is_empty()).then(|| cx.theme().mono_font_family.clone());
+                let row = self.item(base, &repo.name, item, *rank, note, files, mono);
+                let label = if files.is_empty() {
+                    format!("{} {}", item.reference(), item.title)
+                } else {
+                    format!("{} {}, {}, {note}", item.reference(), item.title, files.join(", "))
+                };
+                let tip = (!files.is_empty()).then(|| ui::tip_files(p, self.clock.lang, files));
+                let el = self.opens(row, index, label, at, cx);
+                el.when_some(tip, |d, tip| d.tooltip(tip)).test_support().into_any_element()
             }
             Line::Link { repo, item, text } => {
                 let row = base.pl(px(38.)).child(Icon::Ok.draw(icon::LG, p.ok)).child(text.clone());
                 self.opens(row, index, text.clone(), (*repo, *item), cx)
+                    .test_support()
+                    .into_any_element()
             }
             Line::Fact { title, text } => base
                 .when(!title.is_empty(), |d| d.child(self.repo_name(title)))
@@ -189,7 +206,13 @@ impl Dashboard {
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(package.clone()))
                 .child(div().flex_1().min_w_0().truncate().text_color(p.mid).child(detail.clone()))
                 .into_any_element(),
-            Line::Note(text) => base.text_color(p.mid).child(text.clone()).into_any_element(),
+            Line::Note(text) => base
+                .id(("note", index))
+                .aria_label(text.clone())
+                .text_color(p.mid)
+                .child(text.clone())
+                .test_support()
+                .into_any_element(),
         }
     }
 
@@ -200,15 +223,13 @@ impl Dashboard {
         label: String,
         at: (usize, usize),
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let p = self.palette;
         row.id(("line", index))
             .role(Role::Button)
             .aria_label(label)
             .pressable(p, On::Card)
             .on_click(cx.listener(move |this, _, window, cx| this.open_item(at, window, cx)))
-            .test_support()
-            .into_any_element()
     }
 
     fn repo_name(&self, name: &str) -> Div {
@@ -225,7 +246,17 @@ impl Dashboard {
         }
     }
 
-    fn item(&self, base: Div, repo: &str, item: &Item, rank: Option<usize>, note: &str) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn item(
+        &self,
+        base: Div,
+        repo: &str,
+        item: &Item,
+        rank: Option<usize>,
+        note: &str,
+        files: &[String],
+        mono: Option<SharedString>,
+    ) -> Div {
         let p = self.palette;
         let (mark, tone) = Icon::of(item);
         // Suggested merge orders already say the repo in their heading.
@@ -261,15 +292,19 @@ impl Dashboard {
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
         .when(bug, |d| d.child(ui::badge(p, "bug", None)))
+        .when_some(mono.filter(|_| !files.is_empty()), |d, mono| {
+            d.child(ui::file_chip(p, mono, files[0].clone(), files.len().saturating_sub(1)))
+        })
         .child(
             div()
                 .flex_none()
                 .min_w(px(52.))
+                .max_w(px(180.))
                 .flex()
                 .justify_end()
                 .text_size(px(text::SM))
                 .text_color(p.mid)
-                .child(note.to_string()),
+                .child(div().truncate().child(note.to_string())),
         )
     }
 }

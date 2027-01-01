@@ -4,9 +4,10 @@ use std::{
     fmt,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{self, Receiver},
     },
     time::{Duration, Instant},
@@ -63,12 +64,19 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+/// Reads an answer until it has what it looks for.
+pub type Seek = fn(&mut dyn BufRead) -> Option<String>;
+
 /// Where answers come from, so the rules can be tested without a network.
 pub trait Source: Send + Sync {
     /// The `data` of a query. What GitHub could not find comes as null, and in place of a part it
     /// could not answer comes the reason. `part` tells them apart.
     fn graphql(&self, query: &str) -> Result<Value, Fault>;
     fn rest(&self, path: &str) -> Result<String, Fault>;
+    /// What `seek` finds in an answer too long to hold. The rest of it is not read.
+    fn rest_until(&self, path: &str, seek: Seek) -> Result<Option<String>, Fault> {
+        Ok(seek(&mut self.rest(path)?.as_bytes()))
+    }
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
 }
 
@@ -117,7 +125,7 @@ impl Gh {
     }
 
     fn check_age(&self) -> Result<(), Fault> {
-        let said = self.run(&["--version"], None);
+        let said = self.run(&["--version"], None, whole);
         let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
         let old = version.is_some_and(|version| version < NEEDED);
         if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
@@ -145,8 +153,13 @@ impl Gh {
     }
 
     /// Asks twice when GitHub itself stumbles, which passes at once.
-    fn ask(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
-        let answer = self.run(args, input)?;
+    fn ask<T: Send>(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        read: impl Fn(ChildStdout) -> std::io::Result<(T, bool)> + Copy + Send,
+    ) -> Result<(bool, T, String), Fault> {
+        let answer = self.run(args, input, read)?;
         if answer.0
             || !["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"]
                 .iter()
@@ -155,10 +168,16 @@ impl Gh {
             return Ok(answer);
         }
         std::thread::sleep(AGAIN);
-        self.run(args, input)
+        self.run(args, input, read)
     }
 
-    fn run(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
+    /// `read` also says whether it has enough, and then `gh` does not go on.
+    fn run<T: Send>(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        read: impl FnOnce(ChildStdout) -> std::io::Result<(T, bool)> + Send,
+    ) -> Result<(bool, T, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
         let mut command = self.command(args);
         if input.is_some() {
@@ -169,18 +188,20 @@ impl Gh {
             // A process that already ended explains itself in its own output.
             pipe.write_all(input.as_bytes()).ok();
         }
-        let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let enough = &AtomicBool::new(false);
         std::thread::scope(|threads| {
             let out = threads.spawn(move || {
-                let mut all = vec![];
-                out.read_to_end(&mut all).map(|_| all)
+                let (out, stop) = read(out)?;
+                enough.store(stop, Relaxed);
+                Ok(out)
             });
             let err = threads.spawn(move || {
                 let mut all = String::new();
                 err.read_to_string(&mut all).ok();
                 all
             });
-            let done = wait(&mut child).map_err(broken)?;
+            let done = wait(&mut child, enough).map_err(broken)?;
             let out = out.join().unwrap().map_err(broken)?;
             Ok((done, out, err.join().unwrap()))
         })
@@ -198,15 +219,31 @@ fn send_term(child: &Child) {
     }
 }
 
-fn wait(child: &mut Child) -> std::io::Result<bool> {
-    wait_with(child, PATIENCE, GRACE)
+fn whole(mut out: ChildStdout) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut all = vec![];
+    out.read_to_end(&mut all).map(|_| (all, false))
 }
 
-fn wait_with(child: &mut Child, patience: Duration, grace: Duration) -> std::io::Result<bool> {
+fn wait(child: &mut Child, enough: &AtomicBool) -> std::io::Result<bool> {
+    wait_with(child, enough, PATIENCE, GRACE)
+}
+
+fn wait_with(
+    child: &mut Child,
+    enough: &AtomicBool,
+    patience: Duration,
+    grace: Duration,
+) -> std::io::Result<bool> {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
+        }
+        // Its answer is already flowing, so no token refresh is left to interrupt.
+        if enough.load(Relaxed) {
+            child.kill()?;
+            child.wait()?;
+            return Ok(false);
         }
         if start.elapsed() > patience {
             break;
@@ -283,7 +320,8 @@ fn lost(error: ureq::Error) -> Fault {
 impl Source for Gh {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let body = json!({ "query": query }).to_string();
-        let (_, out, err) = self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body))?;
+        let (_, out, err) =
+            self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body), whole)?;
         let mut answer: Value = serde_json::from_slice(&out).unwrap_or_default();
         // A repo that is gone fails the command but still brings the others.
         let mut data = match answer.get_mut("data").map(Value::take) {
@@ -308,9 +346,27 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None)?;
+        let (done, out, err) = self.ask(&["api", HOST, path], None, whole)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
+    }
+
+    fn rest_until(&self, path: &str, seek: Seek) -> Result<Option<String>, Fault> {
+        let read = |out| {
+            let found = seek(&mut BufReader::new(out));
+            let enough = found.is_some();
+            Ok((found, enough))
+        };
+        // Without it a newer `gh` refuses an answer with colours, and an older one does not know it.
+        let colours = "--allow-escape-sequences";
+        let mut answer = self.ask(&["api", HOST, colours, path], None, read)?;
+        if answer.2.contains("unknown flag") {
+            answer = self.ask(&["api", HOST, path], None, read)?;
+        }
+        match answer {
+            (false, None, err) => Err(fault(&err)),
+            (_, found, _) => Ok(found),
+        }
     }
 
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
@@ -404,7 +460,7 @@ fn check(gh: &Gh, args: &[&str]) -> std::io::Result<(bool, String)> {
     // The token goes nowhere: only whether there is one matters.
     let mut child = command.stdout(Stdio::null()).spawn()?;
     let said = drain(child.stderr.take().unwrap());
-    if wait(&mut child)? {
+    if wait(&mut child, &AtomicBool::new(false))? {
         return Ok((true, String::new()));
     }
     let until = Instant::now() + LINGER;
@@ -460,7 +516,7 @@ fn code(line: &str) -> Option<&str> {
 pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
     // The login writes a protocol for every account of the host: the one it had stays.
-    let had = gh.run(&["config", "get", "git_protocol", "--host", "github.com"], None);
+    let had = gh.run(&["config", "get", "git_protocol", "--host", "github.com"], None, whole);
     let ssh = had.is_ok_and(|(done, out, _)| done && out.trim_ascii() == b"ssh");
     let protocol = if ssh { "ssh" } else { "https" };
     let args = ["auth", "login", HOST, "--git-protocol", protocol, "--web", "--skip-ssh-key"];
@@ -566,7 +622,12 @@ wait "$p""#;
             .spawn()
             .unwrap();
         wait_ready(&mut child);
-        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
         assert!(matches!(done, Ok(true)), "got {done:?}");
         assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "done");
     }
@@ -581,7 +642,12 @@ wait "$p""#;
         let mut child =
             Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
         wait_ready(&mut child);
-        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
         assert!(matches!(done, Ok(false)), "got {done:?}");
     }
 
@@ -593,7 +659,12 @@ wait "$p""#;
             Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
         wait_ready(&mut child);
         let start = Instant::now();
-        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_millis(200));
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_millis(200),
+        );
         let elapsed = start.elapsed();
         assert!(
             matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
@@ -607,7 +678,12 @@ wait "$p""#;
     #[test]
     fn wait_with_times_out_when_killed_by_sigterm() {
         let mut child = Command::new("sleep").arg("10").spawn().unwrap();
-        let done = wait_with(&mut child, Duration::from_millis(80), Duration::from_secs(2));
+        let done = wait_with(
+            &mut child,
+            &AtomicBool::new(false),
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        );
         assert!(
             matches!(done, Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut),
             "got {done:?}"

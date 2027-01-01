@@ -1,5 +1,5 @@
 use crate::{Fault, Saved, picture_file};
-use atalaya_core::{Detail, Item, Snapshot, Space};
+use atalaya_core::{Detail, Item, Snapshot, Space, epoch, iso};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -124,8 +124,16 @@ fn tighten(path: &Path) -> io::Result<()> {
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     private_folder(path.parent().unwrap())?;
     let half = path.with_extension("part");
-    private_file().write(true).truncate(true).open(&half)?.write_all(bytes)?;
-    fs::rename(half, path)
+    let done = private_file()
+        .write(true)
+        .truncate(true)
+        .open(&half)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| fs::rename(&half, path));
+    if done.is_err() {
+        fs::remove_file(&half).ok();
+    }
+    done
 }
 
 impl Home {
@@ -248,7 +256,13 @@ impl Home {
             return Ok(());
         }
         let from = board.parent().unwrap_or(Path::new(""));
-        let board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        let mut board: Snapshot = serde_json::from_slice(&fs::read(board)?)?;
+        // Every mark starts at `now`: one that is no date would hide all later changes.
+        if epoch(&iso(board.now)) != Some(board.now) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // The gathered space only repeats the others, and has no owner to pick.
+        board.spaces.retain(|s| !s.is_all());
         let own = Own { last_visit: board.last_visit, ..Own::of(&board) };
         let saved = Saved::adopted(board);
         let store = self.store(&saved.me).ok_or(io::ErrorKind::InvalidData)?;
@@ -347,6 +361,9 @@ impl Store {
 
     /// Whether a picture is already there for a text that is about to be saved.
     pub fn has_picture(&self, file: &str) -> bool {
+        if !is_name(file) {
+            return false;
+        }
         let mut guard = self.guard.lock().unwrap();
         let has = self.folder.join("images").join(file).is_file();
         if has {
