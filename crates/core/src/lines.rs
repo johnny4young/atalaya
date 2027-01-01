@@ -1,5 +1,5 @@
 use crate::{Batch, Clock, Column, Item, Kind, Period, Repo, Severity, Since, Space, View};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One line of the panel below the board. Items point back into the space.
 #[derive(Clone, PartialEq, Debug)]
@@ -221,9 +221,16 @@ impl<'a> Builder<'a> {
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
-                let fix = match alerts.iter().filter_map(|a| a.fixed_in.as_deref()).next_back() {
+                // A version named beside an alert without a fix covers only part of the package.
+                let known: BTreeSet<_> =
+                    alerts.iter().filter_map(|a| a.fixed_in.as_deref()).collect();
+                let partly = alerts.iter().any(|a| a.fixed_in.is_none());
+                let fix = match highest(&known) {
+                    _ if known.is_empty() => lang.no_fix().into(),
+                    Some(version) if partly => lang.partly_fixed_in(version),
+                    None if partly => lang.partly_fixed().into(),
                     Some(version) => lang.fixed_in(version),
-                    None => lang.no_fix().into(),
+                    None => lang.several_fixes().into(),
                 };
                 let what = if alerts.len() == 1 {
                     alerts[0].title.clone()
@@ -508,4 +515,24 @@ fn inline_code(text: &str) -> String {
         ""
     };
     format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// The highest of the versions, if there is only one or all are plain numbers.
+fn highest<'a>(versions: &BTreeSet<&'a str>) -> Option<&'a str> {
+    if versions.len() == 1 {
+        return versions.first().copied();
+    }
+    // Suffixes rank differently in each ecosystem, and an alert does not say its own.
+    let read = versions.iter().map(|&v| Some((numbers(v)?, v)));
+    read.collect::<Option<Vec<_>>>()?.into_iter().max().map(|(_, v)| v)
+}
+
+/// The numbers of `v1.2.0`, without the zeros at the end: `1.0` is `1.0.0`.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let mut numbers = parts.map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
 }

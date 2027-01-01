@@ -278,3 +278,53 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert_eq!(legacy.alerts_total, None);
     assert_eq!(legacy.alerts[0].number, None);
 }
+
+fn fix_said(fixes: &[Option<&str>]) -> String {
+    let alerts = fixes.iter().enumerate().map(|(n, fixed_in)| Alert {
+        number: Some(n + 1),
+        package: "openssl".into(),
+        severity: if n == 0 { Severity::Critical } else { Severity::Low },
+        fixed_in: fixed_in.map(Into::into),
+        title: "t".into(),
+    });
+    let repo = Repo { alerts: alerts.collect(), ..repo("a", json!([])) };
+    let space = Space { name: "s".into(), owner: "s".into(), repos: vec![repo] };
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let panel = lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    let detail = panel.into_iter().find_map(|line| match line {
+        Line::Alert { detail, .. } => Some(detail),
+        _ => None,
+    });
+    detail.expect("an alert line").rsplit(", ").next().unwrap().into()
+}
+
+#[test]
+fn a_package_names_the_highest_fix_only_when_the_numbers_tell() {
+    let several = "several fixed versions";
+    for (a, b, said) in [
+        ("3.0.14", "3.0.7", "fixed in 3.0.14"),
+        ("10.0", "9.9", "fixed in 10.0"),
+        ("v1.10.0", "1.2.0", "fixed in v1.10.0"),
+        ("1.0", "1.0.0", "fixed in 1.0.0"),
+        ("latest", "latest", "fixed in latest"),
+        // Suffixes rank differently in each ecosystem, so none of these is ranked.
+        ("1.0.0-1", "1.0.0", several),
+        ("2.0.0-beta.1", "2.0.0-dev.5", several),
+        ("2.0.0rc1.dev2", "2.0.0rc1", several),
+        ("1!2.0", "3.0", several),
+        ("1.2.0+security-01", "v1.2.0", several),
+        ("99999999999999999999.0", "1.0", several),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            assert_eq!(fix_said(&[Some(a), Some(b)]), said, "{a} {b}");
+        }
+    }
+}
+
+#[test]
+fn an_alert_without_a_fix_makes_the_fix_partial() {
+    let partly = fix_said(&[None, Some("3.0.14"), Some("3.0.7")]);
+    assert_eq!(partly, "partly fixed in 3.0.14");
+    assert_eq!(fix_said(&[Some("1.0.0-1"), None, Some("1.0.0")]), "partly fixed");
+    assert_eq!(fix_said(&[None, None]), "no fixed version");
+}
