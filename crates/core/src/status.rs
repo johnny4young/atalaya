@@ -59,6 +59,11 @@ impl Repo {
         self.open_prs().filter(|p| p.ci == Some(Ci::Failure))
     }
 
+    /// Total open alerts when only a subset could be loaded.
+    pub fn alerts_truncated(&self) -> Option<usize> {
+        self.alerts_total.filter(|&total| total > self.alerts.len())
+    }
+
     /// Nobody can tell whether it has alerts.
     pub fn hides_alerts(&self) -> bool {
         self.alerts_hidden && self.alerts.is_empty() && !self.unread
@@ -142,10 +147,17 @@ impl Repo {
         if !failing.is_empty() {
             out.push(bad(lang.prs_failing(failing.len()), ids(&failing)));
         }
+        let truncated = self.alerts_truncated();
         let high = self.alerts.iter().filter(|a| a.severity <= Severity::High).count();
         let mut attention = |text, ids| out.push(Signal { level: Level::Attention, text, ids });
         if high > 0 {
-            attention(lang.high_alerts(high), vec![]);
+            let text = match truncated {
+                Some(total) => {
+                    format!("{} ({})", lang.high_alerts(high), lang.of(self.alerts.len(), total))
+                }
+                None => lang.high_alerts(high),
+            };
+            attention(text, vec![]);
         }
         let overlap: Vec<_> = self.merge_order().into_iter().map(|o| o.pr).collect();
         if !overlap.is_empty() {
@@ -161,8 +173,12 @@ impl Repo {
         if self.last_commit.is_some_and(|t| clock.now - t > ASLEEP_DAYS * 86_400) {
             attention(lang.asleep().into(), vec![]);
         }
-        if high == 0 && !self.alerts.is_empty() {
-            attention(lang.alerts(self.alerts.len()), vec![]);
+        if high == 0 {
+            if let Some(total) = truncated {
+                attention(lang.alerts_of(self.alerts.len(), total), vec![]);
+            } else if !self.alerts.is_empty() {
+                attention(lang.alerts(self.alerts.len()), vec![]);
+            }
         }
         out
     }

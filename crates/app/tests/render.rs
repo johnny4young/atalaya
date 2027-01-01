@@ -193,6 +193,7 @@ fn main() {
 
     reading();
     overlap_caps();
+    truncated_alerts();
     keyboard();
     twins();
     if cfg!(target_os = "macos") {
@@ -420,6 +421,56 @@ fn overlap_caps() {
     assert!(s.shows("y 8 más"), "reader clash card caps chips at 4 with tail");
     s.point(&clash_row);
     assert!(s.explains(expected_tip), "reader clash tooltip caps at 10 files with tail");
+}
+
+/// Truncated Dependabot alerts stay visible in the status row, tooltip, and folded Security panel.
+fn truncated_alerts() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut alerts: Vec<_> = (1..=199)
+        .map(|n| atalaya_core::Alert {
+            number: Some(n),
+            package: format!("pkg-{n}"),
+            severity: atalaya_core::Severity::Low,
+            fixed_in: Some("2.0.0".into()),
+            title: format!("Advisory {n}"),
+        })
+        .collect();
+    alerts.push(atalaya_core::Alert {
+        number: Some(200),
+        package: "openssl".into(),
+        severity: atalaya_core::Severity::High,
+        fixed_in: Some("3.0.14".into()),
+        title: "Buffer issue".into(),
+    });
+    board.spaces.truncate(1);
+    board.spaces[0].repos = vec![Repo {
+        alerts,
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..Repo::empty("alertrepo")
+    }];
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside(&path), Lang::En, false, window, cx)
+    });
+    let row = "alertrepo: 1 high alert (200 of 240)";
+    assert!(s.shows(row), "status cell shows partial alert count");
+    s.point(row);
+    s.capture("51-truncated-alerts-tip");
+    assert!(s.explains("alertrepo"), "status tooltip opens for alertrepo");
+
+    s.point("All: 1 to check");
+    s.capture("53-truncated-alerts-all-tip");
+    assert!(s.explains("Projects"), "All status tooltip opens for truncated repo");
+
+    s.click(row);
+    s.settle();
+    s.capture("52-truncated-alerts-panel");
+    assert!(
+        s.shows("Showing 200 of 240 open alerts"),
+        "folded security section still shows truncation note"
+    );
 }
 
 /// Opens items in place, looks at their pictures and copies them.

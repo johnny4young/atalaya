@@ -261,6 +261,16 @@ impl<'a> Builder<'a> {
                 }));
             }
         }
+        for repo in repos.iter().map(|&r| &space.repos[r]) {
+            if let Some(all_alerts) = repo.alerts_truncated() {
+                let note = lang.alerts_showing(repo.alerts.len(), all_alerts);
+                self.out.push(Line::Note(if self.all {
+                    format!("{}: {note}", repo.name)
+                } else {
+                    note
+                }));
+            }
+        }
     }
 
     /// What each repo finished in a week against the one before.

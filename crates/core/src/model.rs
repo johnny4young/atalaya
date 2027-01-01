@@ -40,12 +40,18 @@ pub struct Repo {
     #[serde(default)]
     pub unread: bool,
     pub alerts: Vec<Alert>,
+    /// Total open alerts on GitHub when only a subset was loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts_total: Option<usize>,
     pub batches: Vec<Batch>,
     pub items: Vec<Item>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Alert {
+    /// GitHub's alert number within the repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<usize>,
     pub package: String,
     pub severity: Severity,
     pub fixed_in: Option<String>,

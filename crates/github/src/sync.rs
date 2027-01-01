@@ -20,6 +20,8 @@ const MOST_COMMITS: usize = 1000;
 const EARLIER_RELEASES: i64 = 60 * DAY;
 /// Open PRs whose checks come with the question about a repo: the ones it had, up to a page.
 const CHECKED: std::ops::RangeInclusive<usize> = 30..=100;
+/// Open Dependabot alerts loaded per repo before reporting truncation.
+const MOST_ALERTS: usize = 200;
 /// Repos in one question. With too many, GitHub takes too long and gives up on all of them.
 const TOGETHER: usize = 10;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
@@ -148,7 +150,9 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){nodes{securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
+const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount pageInfo{hasNextPage endCursor} nodes{number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}}}}";
+
+const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
 const CHECKS: &str = "number isDraft mergeable statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
@@ -451,6 +455,7 @@ impl Reader<'_> {
         mut each: impl FnMut(&Value) -> bool,
     ) -> Result<(), Fault> {
         let mut after = String::new();
+        let mut seen = HashSet::new();
         loop {
             let list = field.replace("AFTER", &after);
             let query = format!(
@@ -468,7 +473,11 @@ impl Reader<'_> {
             if !more || page.pointer("/pageInfo/hasNextPage") != Some(&Value::Bool(true)) {
                 return Ok(());
             }
-            after = format!(",after:\"{}\"", text(page, "/pageInfo/endCursor"));
+            let cursor = text(page, "/pageInfo/endCursor");
+            if cursor.is_empty() || !seen.insert(cursor.to_string()) {
+                return Err(incomplete());
+            }
+            after = format!(",after:\"{cursor}\"");
         }
     }
 
@@ -614,8 +623,31 @@ impl Reader<'_> {
         repo.main_failing = matches!(main, "FAILURE" | "ERROR");
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
-        repo.alerts = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
+        let mut loaded: Vec<Value> = nodes(pulse, "/vulnerabilityAlerts/nodes").cloned().collect();
+        let total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let more = total > loaded.len()
+            || pulse.pointer("/vulnerabilityAlerts/pageInfo/hasNextPage")
+                == Some(&Value::Bool(true));
+        let mut alerts_whole = Ok(());
+        if more {
+            let mut all = vec![];
+            let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
+            alerts_whole = self.pages(
+                &repo.name,
+                "vulnerabilityAlerts(first:100,states:OPENAFTER)",
+                &fields,
+                |node| {
+                    all.push(node.clone());
+                    all.len() < MOST_ALERTS
+                },
+            );
+            if alerts_whole.is_ok() {
+                loaded = all;
+            }
+        }
+        repo.alerts = loaded.iter().map(alert).collect();
         repo.alerts.sort_by_key(|a| a.severity);
+        repo.alerts_total = (total > repo.alerts.len()).then_some(total);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
@@ -654,7 +686,7 @@ impl Reader<'_> {
                 repo.ready.push(id);
             }
         }
-        whole
+        alerts_whole.and(whole)
     }
 
     fn forget(&self, repo: &mut Repo) {
@@ -784,6 +816,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
 fn alert(node: &Value) -> Alert {
     let fixed = text(node, "/securityVulnerability/firstPatchedVersion/identifier");
     Alert {
+        number: Some(number(node, "/number")).filter(|&n| n > 0),
         package: text(node, "/securityVulnerability/package/name").into(),
         severity: match text(node, "/securityVulnerability/severity") {
             "CRITICAL" => Severity::Critical,
