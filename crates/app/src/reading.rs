@@ -1015,7 +1015,11 @@ impl Dashboard {
                     .when(open, |d| d.child(self.patch(n, &page.patches[n], cx)))
             });
             let list: Vec<_> = list.collect();
-            let count = heading(lang.changed_files(files.len())).mt(px(6.)).mb(px(4.)).px(px(6.));
+            let label = match page.detail.total_files {
+                Some(total) if files.len() < total => lang.changed_files_of(files.len(), total),
+                _ => lang.changed_files(files.len()),
+            };
+            let count = heading(label).mt(px(6.)).mb(px(4.)).px(px(6.));
             out.push(div().child(count).children(list).into_any_element());
         }
         out
