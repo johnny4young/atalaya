@@ -55,6 +55,34 @@ fn a_lost_session_is_told_apart() {
 }
 
 #[test]
+fn rest_separates_the_path_from_gh_flags() {
+    let gh = gh("rest-dash", r#"case "$*" in *' -- --flag-like') echo ok ;; *) exit 9 ;; esac"#);
+    assert_eq!(gh.rest("--flag-like"), Ok("ok\n".into()));
+    let first = |out: &mut dyn std::io::BufRead| {
+        let mut line = String::new();
+        out.read_line(&mut line).ok().filter(|read| *read > 0).map(|_| line)
+    };
+    assert_eq!(gh.rest_until("--flag-like", first), Ok(Some("ok\n".into())));
+}
+
+#[test]
+fn logging_in_survives_a_stderr_line_that_is_not_text() {
+    let gh = gh(
+        "login-bytes",
+        r#"[ "$1" = config ] && { echo https; exit 0; }
+[ "$1 $2" = "auth login" ] || exit 9
+printf '\377\376\n' >&2
+echo '! First copy your one-time code: 9Z8Y-7X6W' >&2
+echo 'gh: Bad credentials (HTTP 401)' >&2
+exit 1"#,
+    );
+    let said = Mutex::new(vec![]);
+    let got = log_in(&gh, |code| said.lock().unwrap().push(code));
+    assert_eq!(got, Err(Fault::LoggedOut));
+    assert_eq!(*said.lock().unwrap(), ["9Z8Y-7X6W"]);
+}
+
+#[test]
 fn a_stumble_of_github_is_asked_again() {
     let gh = gh(
         "stumble",

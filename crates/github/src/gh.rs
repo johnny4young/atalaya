@@ -346,7 +346,7 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None, whole)?;
+        let (done, out, err) = self.ask(&["api", HOST, "--", path], None, whole)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
@@ -359,9 +359,9 @@ impl Source for Gh {
         };
         // Without it a newer `gh` refuses an answer with colours, and an older one does not know it.
         let colours = "--allow-escape-sequences";
-        let mut answer = self.ask(&["api", HOST, colours, path], None, read)?;
+        let mut answer = self.ask(&["api", HOST, colours, "--", path], None, read)?;
         if answer.2.contains("unknown flag") {
-            answer = self.ask(&["api", HOST, path], None, read)?;
+            answer = self.ask(&["api", HOST, "--", path], None, read)?;
         }
         match answer {
             (false, None, err) => Err(fault(&err)),
@@ -523,7 +523,9 @@ pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let mut command = gh.command(&args);
     let mut child = command.stdout(Stdio::null()).spawn().map_err(broken)?;
     let mut said = String::new();
-    for line in BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok) {
+    // By bytes: a line that is not UTF-8 must not end the reading.
+    for line in BufReader::new(child.stderr.take().unwrap()).split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
         if let Some(code) = code(&line) {
             say(code.to_string());
         }
