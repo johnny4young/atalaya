@@ -1,12 +1,11 @@
 use crate::{nodes, text, text::picture_host};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
     fmt,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
-    sync::{Arc, mpsc},
+    process::{Child, ChildStdout, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,7 +15,6 @@ const HOPS: usize = 4;
 /// Said each time, because `GH_HOST` may point `gh` to another server.
 const HOST: &str = "--hostname=github.com";
 const LARGEST_PICTURE: u64 = 20 * 1024 * 1024;
-const MAX_ERROR: usize = 64 * 1024;
 /// The first `gh` whose login can skip the question about SSH keys, which a window cannot answer.
 pub const NEEDED: (u32, u32) = (2, 48);
 
@@ -56,25 +54,18 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+/// Reads an answer until it has what it looks for.
+pub type Seek = fn(&mut dyn BufRead) -> Option<String>;
+
 /// Where answers come from, so the rules can be tested without a network.
 pub trait Source: Send + Sync {
     /// The `data` of a query. What GitHub could not find comes as null, and in place of a part it
     /// could not answer comes the reason. `part` tells them apart.
     fn graphql(&self, query: &str) -> Result<Value, Fault>;
     fn rest(&self, path: &str) -> Result<String, Fault>;
-    /// Reads at most `limit` bytes of a REST response as a stream without buffering the whole body.
-    /// `read` must return `Some` only once it has found what it sought; returning `Some` stops early.
-    /// Returns `None` if `limit` bytes are read before `read` produces a value.
-    /// `read` may be called again if GitHub stumbles with a 5xx response.
-    fn rest_stream(
-        &self,
-        path: &str,
-        limit: u64,
-        read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
-    ) -> Result<Option<String>, Fault> {
-        let answer = self.rest(path)?;
-        let mut limited = std::io::Cursor::new(answer).take(limit);
-        Ok(read(&mut BufReader::new(&mut limited)))
+    /// What `seek` finds in an answer too long to hold. The rest of it is not read.
+    fn rest_until(&self, path: &str, seek: Seek) -> Result<Option<String>, Fault> {
+        Ok(seek(&mut self.rest(path)?.as_bytes()))
     }
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault>;
 }
@@ -124,7 +115,7 @@ impl Gh {
     }
 
     fn check_age(&self) -> Result<(), Fault> {
-        let said = self.run(&["--version"], None);
+        let said = self.run(&["--version"], None, whole);
         let version = said.ok().and_then(|(_, out, _)| version(&String::from_utf8_lossy(&out)));
         let old = version.is_some_and(|version| version < NEEDED);
         if old { Err(Fault::Outdated(self.program.clone())) } else { Ok(()) }
@@ -152,30 +143,31 @@ impl Gh {
     }
 
     /// Asks twice when GitHub itself stumbles, which passes at once.
-    fn ask(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
-        let answer = self.run(args, input)?;
-        if answer.0 || !transient(&answer.2) {
-            return Ok(answer);
-        }
-        std::thread::sleep(AGAIN);
-        self.run(args, input)
-    }
-
-    fn ask_stream(
+    fn ask<T: Send>(
         &self,
         args: &[&str],
-        limit: u64,
-        read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
-    ) -> Result<(bool, Option<String>, String), Fault> {
-        let answer = self.run_stream(args, limit, read)?;
-        if answer.0 || !transient(&answer.2) {
+        input: Option<&str>,
+        read: impl Fn(ChildStdout) -> std::io::Result<T> + Copy + Send,
+    ) -> Result<(bool, T, String), Fault> {
+        let answer = self.run(args, input, read)?;
+        if answer.0
+            || !["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"]
+                .iter()
+                .any(|e| answer.2.contains(e))
+        {
             return Ok(answer);
         }
         std::thread::sleep(AGAIN);
-        self.run_stream(args, limit, read)
+        self.run(args, input, read)
     }
 
-    fn run(&self, args: &[&str], input: Option<&str>) -> Result<(bool, Vec<u8>, String), Fault> {
+    /// `gh` ends by itself when `read` returns before the end, as nobody listens anymore.
+    fn run<T: Send>(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        read: impl FnOnce(ChildStdout) -> std::io::Result<T> + Send,
+    ) -> Result<(bool, T, String), Fault> {
         let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
         let mut command = self.command(args);
         if input.is_some() {
@@ -186,120 +178,35 @@ impl Gh {
             // A process that already ended explains itself in its own output.
             pipe.write_all(input.as_bytes()).ok();
         }
-        let (mut out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let (out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         std::thread::scope(|threads| {
-            let out = threads.spawn(move || {
-                let mut all = vec![];
-                out.read_to_end(&mut all).map(|_| all)
+            let out = threads.spawn(move || read(out));
+            let err = threads.spawn(move || {
+                let mut all = String::new();
+                err.read_to_string(&mut all).ok();
+                all
             });
-            let err = threads.spawn(move || read_err(err));
             let done = wait(&mut child).map_err(broken)?;
             let out = out.join().unwrap().map_err(broken)?;
             Ok((done, out, err.join().unwrap()))
         })
     }
-
-    fn run_stream(
-        &self,
-        args: &[&str],
-        limit: u64,
-        read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
-    ) -> Result<(bool, Option<String>, String), Fault> {
-        let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
-        let deadline = Instant::now() + PATIENCE;
-        let mut child = self.command(args).spawn().map_err(broken)?;
-        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let (err_tx, err_rx) = mpsc::channel();
-        // Detached so a grandchild holding stderr open cannot block an early stop.
-        std::thread::spawn(move || {
-            let _ = err_tx.send(read_err(err));
-        });
-        std::thread::scope(|threads| {
-            let (out_tx, out_rx) = mpsc::channel();
-            threads.spawn(move || {
-                let mut limited = out.take(limit);
-                let mut reader = BufReader::new(&mut limited);
-                let found = read(&mut reader);
-                drop(reader);
-                let exhausted = limit > 0 && limited.limit() == 0;
-                let mut out = limited.into_inner();
-                // Probe one byte past `limit` so exact-length failed responses still propagate faults.
-                let early = found.is_some() || (exhausted && has_more(&mut out));
-                let _ = out_tx.send((found, early));
-            });
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match out_rx.recv_timeout(remaining) {
-                Ok((found, true)) => {
-                    let _ = child.kill();
-                    child.wait().map_err(broken)?;
-                    Ok((true, found, String::new()))
-                }
-                Ok((found, false)) => {
-                    let done = wait_until(&mut child, deadline).map_err(broken)?;
-                    let err = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-                    Ok((done, found, err))
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(broken(std::io::ErrorKind::TimedOut.into()))
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(broken(std::io::ErrorKind::BrokenPipe.into()))
-                }
-            }
-        })
-    }
 }
 
-fn has_more(out: &mut impl Read) -> bool {
-    loop {
-        match out.read(&mut [0u8; 1]) {
-            Ok(n) => return n > 0,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        }
-    }
-}
-
-fn transient(err: &str) -> bool {
-    ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"].iter().any(|e| err.contains(e))
-}
-
-/// Drains stderr while retaining only the last `MAX_ERROR` bytes, where `gh` prints HTTP status.
-fn read_err(mut err: impl Read) -> String {
-    let mut tail = VecDeque::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match err.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let keep = &chunk[n.saturating_sub(MAX_ERROR)..n];
-                let drop = (tail.len() + keep.len()).saturating_sub(MAX_ERROR);
-                tail.drain(..drop);
-                tail.extend(keep);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    String::from_utf8_lossy(tail.make_contiguous()).into_owned()
+fn whole(mut out: ChildStdout) -> std::io::Result<Vec<u8>> {
+    let mut all = vec![];
+    out.read_to_end(&mut all).map(|_| all)
 }
 
 fn wait(child: &mut Child) -> std::io::Result<bool> {
-    wait_until(child, Instant::now() + PATIENCE)
-}
-
-fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<bool> {
+    let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status.success());
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+        if start.elapsed() > PATIENCE {
+            child.kill()?;
+            child.wait()?;
             return Err(std::io::ErrorKind::TimedOut.into());
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -346,7 +253,8 @@ fn lost(error: ureq::Error) -> Fault {
 impl Source for Gh {
     fn graphql(&self, query: &str) -> Result<Value, Fault> {
         let body = json!({ "query": query }).to_string();
-        let (_, out, err) = self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body))?;
+        let (_, out, err) =
+            self.ask(&["api", "graphql", HOST, "--input", "-"], Some(&body), whole)?;
         let mut answer: Value = serde_json::from_slice(&out).unwrap_or_default();
         // A repo that is gone fails the command but still brings the others.
         let mut data = match answer.get_mut("data").map(Value::take) {
@@ -371,25 +279,23 @@ impl Source for Gh {
     }
 
     fn rest(&self, path: &str) -> Result<String, Fault> {
-        let (done, out, err) = self.ask(&["api", HOST, path], None)?;
+        let (done, out, err) = self.ask(&["api", HOST, path], None, whole)?;
         let out = String::from_utf8_lossy(&out).into_owned();
         if done { Ok(out) } else { Err(fault(&err)) }
     }
 
-    fn rest_stream(
-        &self,
-        path: &str,
-        limit: u64,
-        read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
-    ) -> Result<Option<String>, Fault> {
-        // Newer `gh` buffers non-JSON responses unless escape sequences are allowed.
-        let (done, found, err) =
-            self.ask_stream(&["api", HOST, "--allow-escape-sequences", path], limit, read)?;
-        if !done && err.contains("unknown flag: --allow-escape-sequences") {
-            let (done, found, err) = self.ask_stream(&["api", HOST, path], limit, read)?;
-            return if done { Ok(found) } else { Err(fault(&err)) };
+    fn rest_until(&self, path: &str, seek: Seek) -> Result<Option<String>, Fault> {
+        let read = |out| Ok(seek(&mut BufReader::new(out)));
+        // Without it a newer `gh` refuses an answer with colours, and an older one does not know it.
+        let colours = "--allow-escape-sequences";
+        let mut answer = self.ask(&["api", HOST, colours, path], None, read)?;
+        if answer.2.contains("unknown flag") {
+            answer = self.ask(&["api", HOST, path], None, read)?;
         }
-        if done { Ok(found) } else { Err(fault(&err)) }
+        match answer {
+            (false, None, err) => Err(fault(&err)),
+            (_, found, _) => Ok(found),
+        }
     }
 
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
@@ -501,7 +407,7 @@ fn code(line: &str) -> Option<&str> {
 pub fn log_in(gh: &Gh, say: impl Fn(String)) -> Result<(), Fault> {
     let broken = |e: std::io::Error| Fault::Other(format!("gh: {e}"));
     // The login writes a protocol for every account of the host: the one it had stays.
-    let had = gh.run(&["config", "get", "git_protocol", "--host", "github.com"], None);
+    let had = gh.run(&["config", "get", "git_protocol", "--host", "github.com"], None, whole);
     let ssh = had.is_ok_and(|(done, out, _)| done && out.trim_ascii() == b"ssh");
     let protocol = if ssh { "ssh" } else { "https" };
     let args = ["auth", "login", HOST, "--git-protocol", protocol, "--web", "--skip-ssh-key"];
@@ -564,15 +470,5 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn wait_until_respects_a_shared_deadline() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let start = Instant::now();
-        let err = wait_until(&mut child, start + Duration::from_millis(50)).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
     }
 }

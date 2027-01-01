@@ -1,14 +1,8 @@
 //! A made-up `gh`, to check how the real one is called and understood.
 #![cfg(unix)]
-use atalaya_core::{Ci, Item, Kind, iso};
+use atalaya_core::{Ci, Item, Kind};
 use atalaya_github::{Fault, Gh, Source, access, fetch, first, log_in};
-use std::{
-    io::BufRead,
-    path::PathBuf,
-    process::Command,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, process::Command, sync::Mutex};
 
 fn at(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("atalaya-{}-{name}/gh", std::process::id()))
@@ -152,200 +146,27 @@ fn an_old_gh_gives_way_to_a_newer_one_in_another_folder() {
     assert_eq!(first([old(), new()].into_iter(), |gh| log_in(&gh, |_| {})), Ok(()));
 }
 
-fn read_until_error(reader: &mut dyn BufRead) -> Option<String> {
-    let mut buf = String::new();
-    loop {
-        let start = buf.len();
-        if reader.read_line(&mut buf).ok()? == 0 {
-            return None;
-        }
-        if buf[start..].contains("##[error]") {
-            return Some(buf);
-        }
-    }
-}
-
-struct KillOnDrop(PathBuf);
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Ok(pid) = std::fs::read_to_string(&self.0) {
-            let pid = pid.trim();
-            if !pid.is_empty() {
-                let _ = Command::new("kill").arg(pid).status();
-            }
-        }
-    }
-}
-
-#[test]
-fn an_early_error_kills_gh_without_waiting_for_grandchild_stderr() {
-    let pid_file = at("stream-early").with_extension("pid");
-    let _ = std::fs::remove_file(&pid_file);
-    let _cleanup = KillOnDrop(pid_file.clone());
+/// What `fetch` says of a PR whose only check failed, when `gh` answers its log with `log`.
+fn notes(name: &str, log: &str) -> Vec<String> {
+    let pr = r#"{"data":{"repository":{"it":{"updatedAt":"2026-12-22T10:00:00Z","statusCheckRollup":{"contexts":{"nodes":[{"name":"test","conclusion":"FAILURE","databaseId":7}]}}}}}}"#;
     let gh = gh(
-        "stream-early",
-        "sleep 30 >/dev/null &\necho $! > \"$0.pid\"\nprintf 'a\\n##[error]boom\\n'\nwait",
-    );
-    let start = Instant::now();
-    let got = gh.rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error);
-    assert_eq!(got, Ok(Some("a\n##[error]boom\n".into())));
-    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
-}
-
-#[test]
-fn an_oversized_log_without_error_stops_at_the_limit() {
-    let past_file = at("stream-limit").with_extension("past");
-    let _ = std::fs::remove_file(&past_file);
-    let gh = gh(
-        "stream-limit",
-        r#"awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 6144; i++) print s }' && touch "$0.past" && exec sleep 30"#,
-    );
-    let start = Instant::now();
-    let got =
-        gh.rest_stream("repos/me/app/actions/jobs/1/logs", 4 * 1024 * 1024, &read_until_error);
-    assert_eq!(got, Ok(None));
-    assert!(!past_file.exists(), "stream read past the limit");
-    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
-}
-
-#[test]
-fn a_zero_limit_or_exact_limit_failure_propagates_fault_and_retries() {
-    let missing = gh("stream-limit-zero-404", "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1");
-    assert_eq!(missing.rest_stream("missing", 0, &|_| None), Err(Fault::Gone));
-
-    let exact_404 =
-        gh("stream-limit-exact-404", "printf '1234'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1");
-    let got = exact_404.rest_stream("exact", 4, &|r| {
-        let mut buf = vec![];
-        let _ = std::io::Read::read_to_end(r, &mut buf);
-        None
-    });
-    assert_eq!(got, Err(Fault::Gone));
-
-    let once = at("stream-limit-exact-502").with_extension("once");
-    let _ = std::fs::remove_file(&once);
-    let exact_502 = gh(
-        "stream-limit-exact-502",
-        r#"[ -f "$0.once" ] && { printf '1234'; exit 0; }
-touch "$0.once"
-printf '1234'
-echo 'gh: HTTP 502' >&2
-exit 1"#,
-    );
-    let got = exact_502.rest_stream("retry-exact", 4, &|r| {
-        let mut buf = vec![];
-        let _ = std::io::Read::read_to_end(r, &mut buf);
-        None
-    });
-    assert_eq!(got, Ok(None));
-    assert!(once.exists(), "expected 502 retry at exact limit");
-}
-
-#[test]
-fn a_stream_passes_allow_escape_sequences_and_falls_back_on_old_gh() {
-    let modern = gh(
-        "stream-esc-new",
-        r#"case "$*" in *"--allow-escape-sequences"*) ;; *) exit 9 ;; esac
-printf '\033[31m##[error]red\033[0m\n'"#,
-    );
-    let got =
-        modern.rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error);
-    assert_eq!(got, Ok(Some("\u{1b}[31m##[error]red\u{1b}[0m\n".into())));
-
-    let old = gh(
-        "stream-esc-old",
-        r#"case "$*" in
-*"--allow-escape-sequences"*) echo 'unknown flag: --allow-escape-sequences' >&2; exit 1 ;;
-esac
-printf '\033[31m##[error]old\033[0m\n'"#,
-    );
-    let got = old.rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error);
-    assert_eq!(got, Ok(Some("\u{1b}[31m##[error]old\u{1b}[0m\n".into())));
-}
-
-#[test]
-fn a_retried_stream_does_not_keep_the_failed_body() {
-    let gh = gh(
-        "stream-retry",
-        r#"[ -f "$0.once" ] && { printf 'good\n##[error]real\n'; exit 0; }
-touch "$0.once"
-printf 'stale-502-line\n'
-echo 'gh: HTTP 502' >&2
-exit 1"#,
-    );
-    let got = gh
-        .rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error)
-        .unwrap()
-        .unwrap();
-    assert!(got.contains("##[error]real"), "{got}");
-    assert!(!got.contains("stale-502-line"), "{got}");
-}
-
-#[test]
-fn a_failed_stream_returns_its_fault() {
-    let gh = gh(
-        "stream-404",
-        r#"printf '{"message":"Not Found"}\n'
-echo 'gh: Not Found (HTTP 404)' >&2
-exit 1"#,
-    );
-    let got = gh.rest_stream("repos/me/app/actions/jobs/1/logs", 1024 * 1024, &read_until_error);
-    assert_eq!(got, Err(Fault::Gone));
-}
-
-#[test]
-fn a_noisy_stderr_keeps_its_tail_and_caps_memory() {
-    let tail_404 = gh(
-        "stderr-tail-404",
-        r#"awk 'BEGIN { s = sprintf("%01023d", 0); for (i = 0; i < 140; i++) print s }' >&2
-echo 'gh: Not Found (HTTP 404)' >&2
-exit 1"#,
-    );
-    assert_eq!(tail_404.rest("user"), Err(Fault::Gone));
-
-    let single_line = gh(
-        "stderr-cap-line",
-        r#"awk 'BEGIN { s = sprintf("%01024d", 0); for (i = 0; i < 140; i++) printf "%s", s }' >&2
-exit 1"#,
-    );
-    match single_line.rest("user") {
-        Err(Fault::Other(msg)) => assert_eq!(msg.len(), 64 * 1024),
-        other => panic!("expected capped Fault::Other, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_pr_fetch_streams_failing_job_logs_and_kills_early() {
-    let now = 1_797_979_578;
-    let gh = gh(
-        "fetch-stream",
+        name,
         &format!(
             r#"case "$*" in
-*"api graphql"*)
-  cat > /dev/null
-  printf '%s\n' '{{"data":{{"repository":{{"it":{{"author":{{"login":"me"}},"body":"Text","bodyHTML":"","updatedAt":"{}","additions":1,"deletions":0,"comments":{{"nodes":[]}},"reviews":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}},"statusCheckRollup":{{"contexts":{{"nodes":[{{"name":"test","conclusion":"FAILURE","databaseId":7,"annotations":{{"nodes":[]}}}}]}}}}}}}}}}}}'
-  ;;
-*"/pulls/1/files"*)
-  printf '[]\n'
-  ;;
-*"/actions/jobs/7/logs"*)
-  printf '\033[31m##[error]boom\033[0m\nt1\nt2\n'
-  exec sleep 30
-  ;;
-*) exit 9 ;;
-esac"#,
-            iso(now)
+*graphql*) cat > /dev/null; echo '{pr}' ;;
+*/files*) echo '[]' ;;
+*) {log} ;;
+esac"#
         ),
     );
     let item = Item {
         kind: Kind::Pr,
         id: "1".into(),
-        title: "PR 1".into(),
-        by: Some("me".into()),
-        opened: now - 100,
-        touched: now,
-        updated: now,
+        title: "PR".into(),
+        by: None,
+        opened: 0,
+        touched: 0,
+        updated: 0,
         closed: None,
         merged: false,
         ci: Some(Ci::Failure),
@@ -356,8 +177,26 @@ esac"#,
         images: 0,
         unchecked: 0,
     };
-    let start = Instant::now();
-    let (detail, _) = fetch(&gh, "me", "app", &item, now + 10).unwrap();
-    assert_eq!(detail.failures[0].notes, ["##[error]boom\nt1\nt2"]);
-    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    fetch(&gh, "me", "app", &item, 1_797_979_578).unwrap().0.failures.remove(0).notes
+}
+
+#[test]
+fn a_log_is_let_go_after_its_error() {
+    let log =
+        r#"printf '##[error]boom\none\ntwo\n'; head -c 50000000 /dev/zero && touch "$0.whole""#;
+    assert_eq!(notes("log-early", log), ["##[error]boom\none\ntwo"]);
+    assert!(!at("log-early").with_extension("whole").exists());
+}
+
+#[test]
+fn a_coloured_log_is_read_with_a_new_gh_and_an_old_one() {
+    let red = r"printf '\033[31m##[error]boom\033[0m\n'";
+    let new = format!(
+        r#"case "$*" in *--allow-escape-sequences*) {red} ;; *) echo 'the response contains terminal escape sequences' >&2; exit 1 ;; esac"#
+    );
+    assert_eq!(notes("log-new", &new), ["##[error]boom"]);
+    let old = format!(
+        r#"case "$*" in *--allow-escape-sequences*) echo 'unknown flag: --allow-escape-sequences' >&2; exit 1 ;; *) {red} ;; esac"#
+    );
+    assert_eq!(notes("log-old", &old), ["##[error]boom"]);
 }

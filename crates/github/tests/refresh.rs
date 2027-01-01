@@ -1,10 +1,7 @@
 use atalaya_core::{Ci, Item, Kind, Snapshot, iso, oldest_shown};
 use atalaya_github::{Fault, Pick, Saved, Source, fetch, list, refresh};
 use serde_json::{Value, json};
-use std::{
-    io::{BufRead, BufReader, Read},
-    sync::Mutex,
-};
+use std::sync::Mutex;
 
 const NOW: i64 = 1_797_979_578;
 
@@ -13,7 +10,6 @@ const NOW: i64 = 1_797_979_578;
 struct Fake {
     answers: Vec<(&'static str, Result<Value, Fault>)>,
     asked: Mutex<Vec<String>>,
-    streamed: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -50,17 +46,6 @@ impl Source for Fake {
     }
     fn rest(&self, path: &str) -> Result<String, Fault> {
         self.answer(path).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from))
-    }
-    fn rest_stream(
-        &self,
-        path: &str,
-        limit: u64,
-        read: &(dyn Fn(&mut dyn BufRead) -> Option<String> + Sync),
-    ) -> Result<Option<String>, Fault> {
-        self.streamed.lock().unwrap().push(path.into());
-        let answer = self.rest(path)?;
-        let mut limited = std::io::Cursor::new(answer).take(limit);
-        Ok(read(&mut BufReader::new(&mut limited)))
     }
     fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
         unreachable!()
@@ -661,7 +646,6 @@ fn a_text_brings_comments_changes_and_the_failure() {
     assert_eq!(comments, [("Nice", None), ("Here", Some("a.rs"))]);
     assert_eq!(detail.failures[0].notes, ["one\n##[error]two"]);
     assert_eq!(detail.files[0].patch, "+a");
-    assert_eq!(fake.streamed.lock().unwrap().as_slice(), ["repos/me/app/actions/jobs/7/logs"]);
     let asked = fake.asked().remove(0);
     assert!(asked.contains("reviews(last:") && asked.contains("reviewThreads(last:"));
     // It would take the place of the text that was stored.

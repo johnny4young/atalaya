@@ -3,13 +3,15 @@ use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    io::BufRead,
+    io::{BufRead, Read},
 };
 
 /// Failed checks whose log is read. More than these fail for the same reason.
 const LOGS: usize = 3;
-/// Caps how much of a single job log is scanned; memory stays bounded to the rolling window.
-const LOG_LIMIT: u64 = 128 * 1024 * 1024;
+/// How much of a log is searched, in bytes. Builds can print a lot before they fail.
+const LONGEST_LOG: u64 = 128 * 1024 * 1024;
+/// A longer line is taken as several, so it is never held whole.
+const LONGEST_LINE: u64 = 64 * 1024;
 
 /// The full text of an item, and where each of its pictures can be read right now.
 pub fn fetch(
@@ -131,12 +133,8 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
         if job > 0 && logs < LOGS {
             logs += 1;
             // Checks of other services have no log here, and what they noted is enough.
-            let log = source.rest_stream(
-                &format!("{place}/actions/jobs/{job}/logs"),
-                LOG_LIMIT,
-                &cause_in,
-            );
-            notes.extend(log.ok().flatten());
+            let found = source.rest_until(&format!("{place}/actions/jobs/{job}/logs"), cause);
+            notes.extend(found.ok().flatten());
         }
         if notes.is_empty() {
             let noted = nodes(check, "/annotations/nodes");
@@ -148,86 +146,42 @@ fn failures(source: &dyn Source, place: &str, pr: &Value) -> Vec<Failure> {
     nodes(pr, "/statusCheckRollup/contexts/nodes").filter(failed).map(one).collect()
 }
 
-const BEFORE: usize = 28;
-const MAX_LINE: usize = 64 * 1024;
-const ERROR_MARK: &[u8] = b"##[error]";
-
-fn read_line_capped(reader: &mut dyn BufRead, out: &mut Vec<u8>, max: usize) -> bool {
-    out.clear();
-    let (mut saw_any, mut truncated, mut done) = (false, false, false);
+/// The lines of a CI log around its first error, without dates or colours.
+fn cause(log: &mut dyn BufRead) -> Option<String> {
+    const BEFORE: usize = 28;
+    let mut log = log.take(LONGEST_LOG);
+    let mut next = || {
+        let mut line = vec![];
+        let read = log.by_ref().take(LONGEST_LINE).read_until(b'\n', &mut line).ok()?;
+        let line = String::from_utf8_lossy(&line);
+        (read > 0).then(|| line.trim_end_matches(['\r', '\n']).to_string())
+    };
+    let mut lines = VecDeque::new();
     loop {
-        let buf = match reader.fill_buf() {
-            Ok([]) => break,
-            Ok(buf) => buf,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return false,
-        };
-        saw_any = true;
-        let (take, part, line_done) = match buf.iter().position(|&b| b == b'\n') {
-            Some(pos) => (pos + 1, &buf[..pos], true),
-            None => (buf.len(), buf, false),
-        };
-        let room = max.saturating_sub(out.len());
-        if part.len() > room {
-            truncated = true;
-        }
-        out.extend_from_slice(&part[..part.len().min(room)]);
-        reader.consume(take);
-        if line_done {
-            done = true;
+        let line = next()?;
+        let found = line.contains("##[error]");
+        lines.push_back(line);
+        if found {
             break;
         }
-    }
-    if done && !truncated && out.last() == Some(&b'\r') {
-        out.pop();
-    }
-    saw_any
-}
-
-fn clean(line: &str) -> String {
-    let line = line.trim_start_matches('\u{feff}');
-    let dated = line.len() > 28 && line.as_bytes()[10] == b'T' && line.as_bytes()[4] == b'-';
-    let line = if dated { line.split_once(' ').map_or("", |(_, rest)| rest) } else { line };
-    let mut out = String::new();
-    let mut rest = line;
-    while let Some((plain, colour)) = rest.split_once('\u{1b}') {
-        out += plain;
-        rest = colour.split_once(|c: char| c.is_ascii_alphabetic()).map_or("", |(_, r)| r);
-    }
-    out + rest
-}
-
-/// The lines of a CI log around its first error, without dates or colours.
-fn cause_in(reader: &mut dyn BufRead) -> Option<String> {
-    let mut before = VecDeque::with_capacity(BEFORE);
-    let mut found = Vec::new();
-    let mut after = None;
-    let mut raw = Vec::new();
-    while read_line_capped(reader, &mut raw, MAX_LINE) {
-        if let Some(left) = after.as_mut() {
-            found.push(std::mem::take(&mut raw));
-            *left -= 1;
-            if *left == 0 {
-                break;
-            }
-        } else if raw.windows(ERROR_MARK.len()).any(|w| w == ERROR_MARK) {
-            found.extend(before.drain(..));
-            found.push(std::mem::take(&mut raw));
-            after = Some(2);
-        } else {
-            let recycled = if before.len() == BEFORE { before.pop_front() } else { None };
-            let next = std::mem::replace(&mut raw, recycled.unwrap_or_default());
-            before.push_back(next);
+        if lines.len() > BEFORE {
+            lines.pop_front();
         }
     }
-    after.map(|_| {
-        found.iter().map(|b| clean(&String::from_utf8_lossy(b))).collect::<Vec<_>>().join("\n")
-    })
-}
-
-#[cfg(test)]
-fn cause(log: &str) -> Option<String> {
-    cause_in(&mut std::io::Cursor::new(log.as_bytes()))
+    lines.extend(std::iter::from_fn(next).take(2));
+    let clean = |line: &String| {
+        let line = line.trim_start_matches('\u{feff}');
+        let dated = line.len() > 28 && line.as_bytes()[10] == b'T' && line.as_bytes()[4] == b'-';
+        let line = if dated { line.split_once(' ').map_or("", |(_, rest)| rest) } else { line };
+        let mut out = String::new();
+        let mut rest = line;
+        while let Some((plain, colour)) = rest.split_once('\u{1b}') {
+            out += plain;
+            rest = colour.split_once(|c: char| c.is_ascii_alphabetic()).map_or("", |(_, r)| r);
+        }
+        out + rest
+    };
+    Some(lines.iter().map(clean).collect::<Vec<_>>().join("\n"))
 }
 
 /// GitHub's own HTML says where each picture can be read: private ones with a signed address
@@ -290,6 +244,7 @@ pub fn picture_file(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
 
     #[test]
     fn a_private_picture_is_found_by_its_id() {
@@ -354,146 +309,19 @@ mod tests {
         let mut log = "2026-12-22T10:00:00.0000000Z noise\n".repeat(50);
         log += "2026-12-22T10:00:01.0000000Z \u{1b}[31mexpected 4\u{1b}[0m\n";
         log += "2026-12-22T10:00:01.0000000Z ##[error]Process completed with exit code 1.\nafter\n";
-        let cause = cause(&log).unwrap();
+        let cause = cause(&mut log.as_bytes()).unwrap();
         assert_eq!(cause.lines().count(), 30);
         assert!(cause.contains("\nexpected 4\n##[error]Process"));
     }
 
-    struct ScriptedReader {
-        chunks: std::collections::VecDeque<Vec<u8>>,
-        stop_after: usize,
-        reads: usize,
-    }
-
-    impl std::io::Read for ScriptedReader {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let data = self.fill_buf()?;
-            let n = data.len().min(buf.len());
-            buf[..n].copy_from_slice(&data[..n]);
-            self.consume(n);
-            Ok(n)
-        }
-    }
-
-    impl BufRead for ScriptedReader {
-        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            if self.reads >= self.stop_after {
-                panic!("read past stop_after ({}) chunks", self.stop_after);
-            }
-            self.reads += 1;
-            Ok(self.chunks.front().map_or(&[], Vec::as_slice))
-        }
-        fn consume(&mut self, amt: usize) {
-            let Some(front) = self.chunks.front_mut() else { return };
-            front.drain(..amt);
-            if front.is_empty() {
-                self.chunks.pop_front();
-            }
-        }
-    }
-
-    struct NoiseThenError {
-        noise_remaining: u64,
-        tail: std::io::Cursor<Vec<u8>>,
-        line: Vec<u8>,
-    }
-
-    impl std::io::Read for NoiseThenError {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let data = self.fill_buf()?;
-            let n = data.len().min(buf.len());
-            buf[..n].copy_from_slice(&data[..n]);
-            self.consume(n);
-            Ok(n)
-        }
-    }
-
-    impl BufRead for NoiseThenError {
-        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            if self.noise_remaining > 0 {
-                let len = self.line.len().min(self.noise_remaining as usize);
-                Ok(&self.line[..len])
-            } else {
-                self.tail.fill_buf()
-            }
-        }
-        fn consume(&mut self, amt: usize) {
-            if self.noise_remaining > 0 {
-                self.noise_remaining -= amt as u64;
-            } else {
-                self.tail.consume(amt);
-            }
-        }
-    }
-
     #[test]
-    fn a_log_stops_reading_after_two_trailing_lines() {
-        let mut reader = ScriptedReader {
-            chunks: [
-                b"before\n".to_vec(),
-                b"##[error]boom\n".to_vec(),
-                b"t1\n".to_vec(),
-                b"t2\n".to_vec(),
-                b"should-not-read\n".to_vec(),
-            ]
-            .into_iter()
-            .collect(),
-            stop_after: 4,
-            reads: 0,
-        };
-        assert_eq!(cause_in(&mut reader).as_deref(), Some("before\n##[error]boom\nt1\nt2"));
-    }
-
-    #[test]
-    fn a_single_huge_line_is_bounded_and_later_errors_still_match() {
-        let mut data = vec![b'x'; MAX_LINE + 10_000];
-        data.extend_from_slice(b"\n##[error]real\nafter\n");
-        let found = cause_in(&mut std::io::Cursor::new(data)).unwrap();
-        let lines: Vec<&str> = found.lines().collect();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0].len(), MAX_LINE);
-        assert_eq!(lines[1], "##[error]real");
-        assert_eq!(lines[2], "after");
-    }
-
-    #[test]
-    fn a_late_error_past_20_mib_is_still_found() {
-        let line = b"noise line padding 0123456789abcdef\n".to_vec();
-        let lines = (21 * 1024 * 1024 / line.len()) + 1;
-        let mut reader = NoiseThenError {
-            noise_remaining: (lines * line.len()) as u64,
-            tail: std::io::Cursor::new(b"##[error]late\nt1\nt2\nt3\n".to_vec()),
-            line,
-        };
-        let found = cause_in(&mut reader).unwrap();
-        assert!(found.ends_with("##[error]late\nt1\nt2"), "{found}");
-    }
-
-    #[test]
-    fn a_huge_line_without_error_returns_none() {
-        let mut reader = NoiseThenError {
-            noise_remaining: 10 * 1024 * 1024,
-            tail: std::io::Cursor::new(Vec::new()),
-            line: vec![b'a'; 8192],
-        };
-        assert_eq!(cause_in(&mut reader), None);
-    }
-
-    #[test]
-    fn cause_handles_crlf_boundary_and_eof_after_error() {
-        assert_eq!(
-            cause("one\r\n##[error]two\r\nthree\r\n").as_deref(),
-            Some("one\n##[error]two\nthree")
-        );
-        let mut crlf = vec![b'x'; MAX_LINE - 1];
-        crlf.extend_from_slice(b"\r\n##[error]two\r\n");
-        let found = cause_in(&mut std::io::Cursor::new(crlf)).unwrap();
-        let mut lines = found.lines();
-        let first = lines.next().unwrap();
-        assert_eq!(first.len(), MAX_LINE - 1);
-        assert!(!first.ends_with('\r'));
-        assert_eq!(lines.next(), Some("##[error]two"));
-        assert_eq!(cause("one\n##[error]two").as_deref(), Some("one\n##[error]two"));
-        assert_eq!(cause("##[error]only").as_deref(), Some("##[error]only"));
+    fn a_log_is_never_held_whole() {
+        let long = || std::io::repeat(b'x').take(LONGEST_LINE + 1);
+        let mut log = BufReader::new(long().chain(&b"\r\n##[error]boom\r\n"[..]).chain(long()));
+        let found = cause(&mut log).unwrap();
+        let sizes: Vec<_> = found.lines().map(str::len).collect();
+        assert_eq!(sizes, [LONGEST_LINE as usize, 1, 13, LONGEST_LINE as usize, 1]);
+        // It never ends, and has no error.
+        assert_eq!(cause(&mut BufReader::new(std::io::repeat(b'x'))), None);
     }
 }
