@@ -86,7 +86,7 @@ fn pulse(head: &str, pulls: i64, open: Vec<Value>) -> Value {
 }
 
 fn checks(number: usize, state: &str, count: &str) -> Value {
-    checks_with_review(number, state, count, false, Value::Null, false)
+    checks_with_review(number, state, count, false, Value::Null, json!([]))
 }
 
 fn checks_with_review(
@@ -95,12 +95,12 @@ fn checks_with_review(
     count: &str,
     draft: bool,
     decision: Value,
-    requested: bool,
+    reviewers: Value,
 ) -> Value {
     json!({
         "number": number, "isDraft": draft, "mergeable": "MERGEABLE",
         "reviewDecision": decision,
-        "viewerLatestReviewRequest": requested.then(|| json!({"id": "RR_1"})),
+        "reviewRequests": {"nodes": reviewers},
         "statusCheckRollup": {"state": state, "contexts": {
             "checkRunCountsByState": [{"state": count, "count": 1}], "statusContextCountsByState": [],
         }},
@@ -968,21 +968,36 @@ fn the_list_asks_about_few_owners_at_once() {
 fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
     let (mut fake, mut saved) = first();
     let cases = [
-        (false, json!("APPROVED"), Some(Review::Approved), false),
-        (true, json!("CHANGES_REQUESTED"), Some(Review::ChangesRequested), true),
-        (false, json!("REVIEW_REQUIRED"), Some(Review::ReviewRequired), false),
-        (false, Value::Null, None, false),
+        (false, "APPROVED", json!([{"requestedReviewer": {"login": "other"}}]), false),
+        (true, "CHANGES_REQUESTED", json!([{"requestedReviewer": {"login": "Me"}}]), true),
+        // A team, and a reviewer that may not be seen.
+        (
+            false,
+            "REVIEW_REQUIRED",
+            json!([{"requestedReviewer": {}}, {"requestedReviewer": null}]),
+            false,
+        ),
+        (false, "", json!([]), false),
     ];
-    for (draft, decision, expected_review, requested) in cases {
-        let checks = checks_with_review(1, "SUCCESS", "SUCCESS", draft, decision, requested);
+    for (draft, decision, reviewers, requested) in cases {
+        let expected = match decision {
+            "APPROVED" => Some(Review::Approved),
+            "CHANGES_REQUESTED" => Some(Review::ChangesRequested),
+            "REVIEW_REQUIRED" => Some(Review::ReviewRequired),
+            _ => None,
+        };
+        let decision = json!(decision);
+        let checks = checks_with_review(1, "SUCCESS", "SUCCESS", draft, decision, reviewers);
         fake = fake.says("rateLimit", pulse("aaaaaaa1", NOW - 100, vec![checks]));
         refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
         let asked = fake.asked();
         assert_eq!(asked.len(), 1);
-        assert!(asked[0].contains("reviewDecision viewerLatestReviewRequest{id}"), "{}", asked[0]);
+        let fields =
+            "reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}";
+        assert!(asked[0].contains(fields), "{}", asked[0]);
         let pr = find(&saved, Kind::Pr, "1");
         assert_eq!(pr.draft, draft);
-        assert_eq!(pr.review, expected_review);
+        assert_eq!(pr.review, expected);
         assert_eq!(pr.review_requested, requested);
         assert_eq!(saved.board.spaces[0].repos[0].ready.is_empty(), draft);
     }
@@ -999,7 +1014,7 @@ fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
                 "SUCCESS",
                 true,
                 json!("CHANGES_REQUESTED"),
-                true,
+                json!([{"requestedReviewer": {"login": "me"}}]),
             )],
         ),
     );
@@ -1009,7 +1024,7 @@ fn review_signals_and_draft_are_parsed_from_pulse_without_extra_requests() {
         pulse(
             "aaaaaaa1",
             NOW - 100,
-            vec![checks_with_review(1, "SUCCESS", "SUCCESS", false, Value::Null, false)],
+            vec![checks_with_review(1, "SUCCESS", "SUCCESS", false, Value::Null, json!([]))],
         ),
     );
     assert!(refresh(&fake, &mut saved, NOW + 180, &mut |_, _| {}).unwrap().changed);
@@ -1031,7 +1046,7 @@ fn listing_refresh_preserves_pulse_review_signals_until_closed() {
                 "SUCCESS",
                 false,
                 json!("CHANGES_REQUESTED"),
-                true,
+                json!([{"requestedReviewer": {"login": "me"}}]),
             )],
         ),
     );
@@ -1502,12 +1517,68 @@ fn your_prs_elsewhere_keep_draft_and_review() {
         "repository": {"name": "lib", "owner": {"login": "them"}},
         "isDraft": true, "reviewDecision": "CHANGES_REQUESTED",
     });
-    let fake = fake.says("search(", json!({"recent": {"nodes": []}, "open": {"nodes": [theirs]}}));
+    let mut gone = theirs.clone();
+    gone["number"] = json!(6);
+    gone["closedAt"] = json!(iso(NOW - 50));
+    let found = json!({"recent": {"nodes": [gone]}, "open": {"nodes": [theirs]}});
+    let fake = fake.says("search(", found);
     saved.mine_at = 0;
     refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
     let asked = fake.asked();
     let search = asked.iter().find(|q| q.contains("search(")).unwrap();
     assert!(search.contains("isDraft reviewDecision"), "{search}");
-    let pr = &saved.board.spaces[0].repos[1].items[0];
-    assert_eq!((pr.draft, pr.review), (true, Some(Review::ChangesRequested)));
+    let seen = |id| {
+        let pr = saved.board.spaces[0].repos[1].items.iter().find(|i| i.id == id).unwrap();
+        (pr.draft, pr.review)
+    };
+    assert_eq!(seen("7"), (true, Some(Review::ChangesRequested)));
+    assert_eq!(seen("6"), (true, None), "a closed one keeps no review, as on the board");
+}
+
+#[test]
+fn a_review_request_past_the_first_page_is_matched_to_who_asked_the_pulse() {
+    let (fake, mut saved) = first();
+    let mine = json!([{"requestedReviewer": {"login": "me"}}]);
+    let checks = checks_with_review(1, "SUCCESS", "SUCCESS", false, Value::Null, mine);
+    let mut partial = pulse("aaaaaaa1", NOW - 100, vec![]);
+    partial["r0"]["pullRequests"]["totalCount"] = json!(1);
+    let mut fake = fake.says("rateLimit", partial);
+    let rest = "nodes{number isDraft mergeable";
+    fake.answers.insert(0, (rest, Ok(page("pullRequests", vec![checks]))));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert!(find(&saved, Kind::Pr, "1").review_requested);
+    // The overflow does not say who answers, so it asks nothing that depends on it.
+    assert!(!question(&fake, rest).contains("viewerLatest"));
+}
+
+#[test]
+fn a_listing_cut_short_does_not_leave_a_draft_ready_to_merge() {
+    let (fake, mut saved) = first();
+    assert_eq!(saved.board.spaces[0].repos[0].ready, ["1"]);
+    let mut draft_pr = pull(1, NOW + 90, None, "you");
+    draft_pr["isDraft"] = json!(true);
+    let mut cut = page("pullRequests", vec![draft_pr]);
+    cut["repository"]["pullRequests"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "c"});
+    let mut fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW + 90, vec![]))
+        .says("pullRequests(first:40", cut);
+    fake.answers.insert(0, ("after:\"c\"", Err(Fault::Offline)));
+    let report = refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    assert!(find(&saved, Kind::Pr, "1").draft);
+    assert!(saved.board.spaces[0].repos[0].ready.is_empty());
+}
+
+#[test]
+fn many_open_prs_make_the_groups_smaller() {
+    let one = find(&first().1, Kind::Pr, "1").clone();
+    // Ten repos fit one question with 15 open PRs each, and five do with 30.
+    for (open, questions) in [(15, 3), (30, 5)] {
+        let (fake, mut saved) = many();
+        for repo in &mut saved.board.spaces[0].repos {
+            repo.items.extend((1..=open).map(|n| Item { id: n.to_string(), ..one.clone() }));
+        }
+        refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(pulses(&fake), questions, "{open} open PRs each");
+    }
 }
