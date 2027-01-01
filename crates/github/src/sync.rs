@@ -621,27 +621,31 @@ impl Reader<'_> {
         repo.alerts_on = enabled.unwrap_or(true);
         let first = nodes(pulse, "/vulnerabilityAlerts/nodes").map(alert).collect();
         let before = std::mem::replace(&mut repo.alerts, first);
-        let total = number(pulse, "/vulnerabilityAlerts/totalCount");
-        let mut alerts_read = Ok(());
+        let mut total = number(pulse, "/vulnerabilityAlerts/totalCount");
+        let (mut alerts_read, mut keep) = (Ok(()), MOST_ALERTS);
         if total > repo.alerts.len() {
             let mut all = vec![];
+            // One past the most tells that there are more when the count did not.
+            let most = MOST_ALERTS + usize::from(total <= MOST_ALERTS);
             let fields = format!("pageInfo{{hasNextPage endCursor}} nodes{{{ALERT}}}");
             let field = "vulnerabilityAlerts(states:OPEN,first:100AFTER)";
             alerts_read = self.pages(&repo.name, field, &fields, |node| {
                 all.push(alert(node));
-                all.len() < MOST_ALERTS
+                all.len() < most
             });
             if alerts_read.is_ok() {
-                repo.alerts = all;
+                total = total.max(all.len());
             } else {
-                // An urgent one further down must not vanish because its page did not come.
-                let read: HashSet<_> = repo.alerts.iter().map(|a| a.number).collect();
-                let rest = before.into_iter();
-                let rest = rest.filter(|a| a.number.is_some() && !read.contains(&a.number));
-                repo.alerts.extend(rest);
+                // What was known must not vanish, nor pass for the whole list: some may be fixed.
+                all.extend(repo.alerts.drain(..).chain(before));
+                let mut seen = HashSet::new();
+                all.retain(|a| a.number.is_some() && seen.insert(a.number));
+                keep = keep.min(total - 1);
             }
+            repo.alerts = all;
         }
         repo.alerts.sort_by_key(|a| a.severity);
+        repo.alerts.truncate(keep);
         repo.alerts_total = (total > repo.alerts.len()).then_some(total);
         // To a reader GitHub says "none" instead of refusing, so only who may see them is believed.
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");

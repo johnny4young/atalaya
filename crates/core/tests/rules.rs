@@ -255,6 +255,12 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     let empty_signals = empty_truncated.signals(&es);
     assert_eq!(Level::of(&empty_signals), Level::Attention);
     assert_eq!(empty_signals[0].text, "0 de 5 alertas");
+    let failing = Repo { main_failing: true, ..empty_truncated.clone() };
+    let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing] };
+    let panel =
+        lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
+    assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
     let empty_space = Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated] };
     let empty_panel =
         lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
