@@ -23,6 +23,7 @@ impl Repo {
             alerts_hidden: true,
             unread: true,
             alerts: vec![],
+            alerts_total: None,
             batches: vec![],
             items: vec![],
         }

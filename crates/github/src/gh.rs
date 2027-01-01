@@ -203,19 +203,15 @@ fn version(said: &str) -> Option<(u32, u32)> {
 fn fault(said: &str) -> Fault {
     let low = said.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    // GitHub was reached, and it is the one that ran out of time.
+    let gave_up = has(&["http 504", "while executing your query"]);
     if has(&["http 401", "bad credentials", "gh auth login", "not logged"]) {
         Fault::LoggedOut
     } else if has(&["rate limit", "http 429", "abuse detection"]) {
         Fault::Limited
-    } else if has(&[
-        "error connecting",
-        "dial tcp",
-        "no such host",
-        "timeout",
-        "timed out",
-        "network is",
-        "connection re",
-    ]) {
+    } else if has(&["error connecting", "dial tcp", "no such host", "network is", "connection re"])
+        || has(&["timeout", "timed out"]) && !gave_up
+    {
         Fault::Offline
     } else if has(&["http 404"]) {
         Fault::Gone
@@ -421,6 +417,13 @@ mod tests {
         assert_eq!(fault("gh: API rate limit exceeded (HTTP 403)"), Fault::Limited);
         assert_eq!(fault("gh: Not Found (HTTP 404)"), Fault::Gone);
         assert_eq!(fault("gh: HTTP 502"), Fault::Other("gh: HTTP 502".into()));
+        for said in [
+            "gh: HTTP 504: 504 Gateway Timeout",
+            "gh: Something went wrong while executing your query. This may be the result of a timeout",
+        ] {
+            assert_eq!(fault(said), Fault::Other(said.into()));
+        }
+        assert_eq!(fault("net/http: TLS handshake timeout"), Fault::Offline);
     }
 
     #[test]

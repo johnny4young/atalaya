@@ -1,5 +1,5 @@
 use crate::{Batch, Clock, Column, Item, Kind, Period, Repo, Severity, Since, Space, View};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One line of the panel below the board. Items point back into the space.
 #[derive(Clone, PartialEq, Debug)]
@@ -21,6 +21,7 @@ pub enum Line {
         item: usize,
         rank: Option<usize>,
         note: String,
+        files: Vec<String>,
     },
     /// An item told from another line, such as the PR that already fixed an alert.
     Link {
@@ -80,8 +81,11 @@ pub fn lines(
         View::Column(c) => b.column(&repos, c, period),
         View::Shared => b.shared(&repos, period),
     }
-    if b.out.is_empty() && view == View::Status {
+    // A note about the alerts must not stand in for what needs a look.
+    if view == View::Status && b.out.iter().all(|l| matches!(l, Line::Note(_))) {
+        let notes = std::mem::take(&mut b.out);
         b.signals(&repos);
+        b.out.extend(notes);
     }
     if b.out.is_empty() {
         let text =
@@ -113,7 +117,7 @@ impl<'a> Builder<'a> {
                 Some(by) if self.names => format!("{}  ·  {age}", by.trim_end_matches("[bot]")),
                 _ => age,
             };
-            self.out.push(Line::Item { repo: at.0, item: at.1, rank: None, note });
+            self.out.push(Line::Item { repo: at.0, item: at.1, rank: None, note, files: vec![] });
         }
     }
 
@@ -158,12 +162,14 @@ impl<'a> Builder<'a> {
         if self.section("clashes", lang.overlapping_prs(), orders.iter().map(|o| o.1.len()).sum()) {
             for (repo, order) in orders.into_iter().filter(|o| !o.1.is_empty()) {
                 self.group(self.headline(repo, lang.merge_order()), None);
-                for (n, (pr, with)) in order.into_iter().enumerate() {
+                for (n, overlap) in order.into_iter().enumerate() {
                     let items = &space.repos[repo].items;
-                    let item = items.iter().position(|i| std::ptr::eq(i, pr)).expect("own item");
-                    let with: Vec<_> = with.iter().map(|id| format!("#{id}")).collect();
+                    let item =
+                        items.iter().position(|i| std::ptr::eq(i, overlap.pr)).expect("own item");
+                    let with: Vec<_> = overlap.with.iter().map(|id| format!("#{id}")).collect();
                     let note = lang.with(&with.join(" "));
-                    self.out.push(Line::Item { repo, item, rank: Some(n + 1), note });
+                    let files = overlap.files.into_iter().map(str::to_string).collect();
+                    self.out.push(Line::Item { repo, item, rank: Some(n + 1), note, files });
                 }
             }
         }
@@ -222,9 +228,16 @@ impl<'a> Builder<'a> {
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
-                let fix = match alerts.iter().filter_map(|a| a.fixed_in.as_deref()).next_back() {
+                // A version named beside an alert without a fix covers only part of the package.
+                let known: BTreeSet<_> =
+                    alerts.iter().filter_map(|a| a.fixed_in.as_deref()).collect();
+                let partly = alerts.iter().any(|a| a.fixed_in.is_none());
+                let fix = match highest(&known) {
+                    _ if known.is_empty() => lang.no_fix().into(),
+                    Some(version) if partly => lang.partly_fixed_in(version),
+                    None if partly => lang.partly_fixed().into(),
                     Some(version) => lang.fixed_in(version),
-                    None => lang.no_fix().into(),
+                    None => lang.several_fixes().into(),
                 };
                 let what = if alerts.len() == 1 {
                     alerts[0].title.clone()
@@ -262,6 +275,16 @@ impl<'a> Builder<'a> {
                     format!("{what}: {}", names.join(", "))
                 } else {
                     what.into()
+                }));
+            }
+        }
+        for repo in repos.iter().map(|&r| &space.repos[r]) {
+            if let Some(total) = repo.alerts_total {
+                let note = lang.alerts_showing(repo.alerts.len(), total);
+                self.out.push(Line::Note(if self.all {
+                    format!("{}: {note}", repo.name)
+                } else {
+                    note
                 }));
             }
         }
@@ -461,6 +484,10 @@ pub fn list_markdown(lines: &[Line], space: &Space) -> String {
         out += &match line {
             Line::Section { title, .. } => format!("\n## {title}\n\n"),
             Line::Group { title, .. } => format!("\n### {title}\n\n"),
+            Line::Item { repo, item: i, files, .. } if !files.is_empty() => {
+                let shared = files.iter().map(|f| inline_code(f)).collect::<Vec<_>>().join(", ");
+                format!("- {} ({shared})\n", item(*repo, *i))
+            }
             Line::Item { repo, item: i, .. } => format!("- {}\n", item(*repo, *i)),
             Line::Link { repo, item: i, text } => format!("  - {text}: {}\n", item(*repo, *i)),
             Line::Fact { title, text } if title.is_empty() => format!("- {text}\n"),
@@ -472,4 +499,47 @@ pub fn list_markdown(lines: &[Line], space: &Space) -> String {
         };
     }
     out.trim_start().to_string()
+}
+
+/// Wraps text as CommonMark inline code even when it holds backticks or outer spaces.
+fn inline_code(text: &str) -> String {
+    let (mut run, mut max) = (0usize, 0usize);
+    for b in text.bytes() {
+        if b == b'`' {
+            run += 1;
+            max = max.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(max + 1);
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' ') && text.bytes().any(|b| b != b' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// The highest of the versions, if there is only one or all are plain numbers.
+fn highest<'a>(versions: &BTreeSet<&'a str>) -> Option<&'a str> {
+    if versions.len() == 1 {
+        return versions.first().copied();
+    }
+    // Suffixes rank differently in each ecosystem, and an alert does not say its own.
+    let read = versions.iter().map(|&v| Some((numbers(v)?, v)));
+    read.collect::<Option<Vec<_>>>()?.into_iter().max().map(|(_, v)| v)
+}
+
+/// The numbers of `v1.2.0`, without the zeros at the end: `1.0` is `1.0.0`.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let mut numbers = parts.map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
 }
