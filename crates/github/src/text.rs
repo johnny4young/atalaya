@@ -1,4 +1,4 @@
-use crate::{Fault, Source, login, nodes, number, part, text, when};
+use crate::{Fault, Source, login, nodes, number, part, quote, text, when};
 use atalaya_core::{Comment, Detail, Failure, File, Item, Kind};
 use serde_json::Value;
 use std::{
@@ -40,8 +40,10 @@ pub fn fetch(
         }
         Kind::Release => {
             let query = format!(
-                "{{repository(owner:\"{owner}\",name:\"{repo}\"){{release(tagName:{}){{description descriptionHTML author{{__typename login}}}}}}}}",
-                Value::String(item.id.clone())
+                "{{repository(owner:{},name:{}){{release(tagName:{}){{description descriptionHTML author{{__typename login}}}}}}}}",
+                quote(owner),
+                quote(repo),
+                quote(&item.id),
             );
             let answer = source.graphql(&query)?;
             let release = part(part(&answer, "repository")?, "release")?;
@@ -50,6 +52,9 @@ pub fn fetch(
             sources(text(release, "/descriptionHTML"), &mut pictures);
         }
         Kind::Pr | Kind::Issue => {
+            if item.id.is_empty() || !item.id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Fault::Gone);
+            }
             const SAID: &str = "author{__typename login} body bodyHTML";
             let (field, more) = match item.kind {
                 Kind::Pr => (
@@ -61,8 +66,10 @@ pub fn fetch(
                 _ => ("issue", String::new()),
             };
             let query = format!(
-                "{{repository(owner:\"{owner}\",name:\"{repo}\"){{it:{field}(number:{}){{{SAID} updatedAt comments(last:80){{nodes{{{SAID} createdAt}}}} {more}}}}}}}",
-                item.id
+                "{{repository(owner:{},name:{}){{it:{field}(number:{}){{{SAID} updatedAt comments(last:80){{nodes{{{SAID} createdAt}}}} {more}}}}}}}",
+                quote(owner),
+                quote(repo),
+                item.id,
             );
             let answer = source.graphql(&query)?;
             let it = part(part(&answer, "repository")?, "it")?;
