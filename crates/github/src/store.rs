@@ -7,6 +7,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 /// The repos of one owner that are on the board.
@@ -70,6 +71,8 @@ struct Guard {
     repos: Option<HashSet<String>>,
     /// Pictures of texts still to be saved.
     pending: HashSet<String>,
+    /// When each text saved in this run was asked for.
+    asked: HashMap<PathBuf, Instant>,
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
@@ -318,13 +321,15 @@ impl Store {
         self.folder.join("details").join(owner).join(repo).join(format!("{}.json", item.file()))
     }
 
-    /// Keeps a text, unless its repo left the board while it was being read.
+    /// Keeps a text, unless its repo left the board while it was being read or one asked for later
+    /// is already there.
     pub fn save_detail(
         &self,
         owner: &str,
         repo: &str,
         item: &Item,
         detail: &Detail,
+        asked: Instant,
     ) -> io::Result<()> {
         let mut guard = self.guard.lock().unwrap();
         guard.pending.retain(|file| !detail.images.values().any(|f| f == file));
@@ -334,7 +339,13 @@ impl Store {
         if ![owner, repo].into_iter().all(is_name) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        write(&self.detail_file(owner, repo, item), &serde_json::to_vec(detail)?)
+        let file = self.detail_file(owner, repo, item);
+        if guard.asked.get(&file).is_some_and(|last| *last > asked) {
+            return Ok(());
+        }
+        write(&file, &serde_json::to_vec(detail)?)?;
+        guard.asked.insert(file, asked);
+        Ok(())
     }
 
     /// Keeps a picture of a text that is about to be saved, unless its repo left the board.

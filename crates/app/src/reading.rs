@@ -28,7 +28,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// About 75 characters, the widest a text reads well.
@@ -123,8 +123,8 @@ fn only(why: &str) -> Parsed {
     }
 }
 
-/// Asks GitHub for a text, sends it and then its pictures, and keeps them all. Stops once nobody
-/// listens.
+/// Asks GitHub for a text, sends it and then its pictures, and keeps them all. It asks for no more
+/// pictures once nobody listens.
 fn bring(
     source: &dyn Source,
     store: &Store,
@@ -133,6 +133,7 @@ fn bring(
     had: &HashMap<String, String>,
     send: &UnboundedSender<News>,
 ) -> Result<(), Fault> {
+    let asked = Instant::now();
     let (detail, places) = fetch(source, owner, name, item, now())?;
     let mut parsed = parse(detail, &format!("{owner}/{name}"), item.kind);
     let mut missing = vec![];
@@ -169,11 +170,12 @@ fn bring(
             });
         }
     });
-    // Without all its pictures it would pass for whole, and a newer one may be there already.
-    if send.is_closed() {
-        return Ok(());
+    let mut detail = detail.into_inner().unwrap();
+    if missing.into_inner().unwrap().len() > 0 {
+        // The rest are read the next time it is opened.
+        detail.as_of = 0;
     }
-    store.save_detail(owner, name, item, &detail.into_inner().unwrap())?;
+    store.save_detail(owner, name, item, &detail, asked)?;
     Ok(())
 }
 
@@ -1241,21 +1243,23 @@ mod tests {
         },
     };
 
-    const PICTURES: usize = 3 * PICTURES_AT_ONCE;
-
     fn board() -> Snapshot {
         serde_json::from_str(include_str!("../../../fixtures/board.json")).unwrap()
     }
 
-    /// A text full of pictures. The reader is closed while the first ones come.
+    /// The reader is closed while the first pictures of a text come, or its words if it has none.
     struct Closing {
+        pictures: usize,
         reader: Mutex<Option<UnboundedReceiver<News>>>,
         asked: AtomicUsize,
     }
 
     impl Source for Closing {
         fn graphql(&self, _: &str) -> Result<Value, Fault> {
-            let all = |say: fn(usize) -> String| (0..PICTURES).map(say).collect::<String>();
+            if self.pictures == 0 {
+                self.reader.lock().unwrap().take();
+            }
+            let all = |say: fn(usize) -> String| (0..self.pictures).map(say).collect::<String>();
             let body = all(|n| format!("![foto](https://example.com/{n}.png)\n\n"));
             let html = all(|n| {
                 format!(
@@ -1279,21 +1283,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_closed_reader_asks_for_no_more_pictures() {
-        let folder = std::env::temp_dir().join(format!("atalaya-closing-{}", std::process::id()));
+    /// Closes the reader of a text and gives how many pictures it asked for, the text that was kept
+    /// and how many pictures stay when its repo leaves the board.
+    fn close(pictures: usize) -> (usize, Detail, usize) {
+        let folder =
+            std::env::temp_dir().join(format!("atalaya-closing-{pictures}-{}", std::process::id()));
         let store = Home { folder: folder.clone() }.store("ana").unwrap();
         let board = board();
         let mut items = board.spaces[0].repos.iter().flat_map(|r| &r.items);
         let item = items.find(|i| i.kind == Kind::Pr).unwrap();
         let (send, reader) = unbounded();
-        let source = Closing { reader: Mutex::new(Some(reader)), asked: AtomicUsize::new(0) };
+        let source =
+            Closing { pictures, reader: Mutex::new(Some(reader)), asked: AtomicUsize::new(0) };
         bring(&source, &store, ("ana", "faro"), item, &HashMap::new(), &send).unwrap();
-        let asked = source.asked.into_inner();
-        let kept = folder.join("accounts/ana/details").exists();
+        let library = Library::beside(&store.board_file());
+        let kept = library.read("ana", "faro", item).unwrap();
+        store.clean(&board).unwrap();
+        let images = std::fs::read_dir(folder.join("accounts/ana/images"));
+        let stay = images.map_or(0, |files| files.count());
         std::fs::remove_dir_all(folder).ok();
-        assert!((1..=PICTURES_AT_ONCE).contains(&asked), "asked for {asked} of {PICTURES}");
-        assert!(!kept, "a text without all its pictures is not taken for whole");
+        (source.asked.into_inner(), kept.expect("the text is kept"), stay)
+    }
+
+    #[test]
+    fn a_closed_reader_asks_for_no_more_pictures() {
+        let (asked, kept, stay) = close(3 * PICTURES_AT_ONCE);
+        assert!((1..=PICTURES_AT_ONCE).contains(&asked), "asked for {asked}");
+        assert_eq!((kept.as_of, kept.images.len()), (0, asked), "the rest are read next time");
+        assert_eq!(stay, 0, "its pictures leave with its repo");
+    }
+
+    #[test]
+    fn a_closed_reader_keeps_a_whole_text() {
+        let (_, kept, _) = close(0);
+        assert!(kept.as_of > 0);
     }
 
     #[gpui_kit::test]

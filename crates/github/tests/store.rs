@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 struct Folder(PathBuf);
@@ -80,7 +81,7 @@ fn a_repo_that_leaves_takes_only_what_was_its_own() {
         for url in pictures {
             store.save_picture(owner, repo, url, b"png").unwrap();
         }
-        store.save_detail(owner, repo, &item(), &text(pictures)).unwrap();
+        store.save_detail(owner, repo, &item(), &text(pictures), Instant::now()).unwrap();
     }
     folder.put("accounts/me/details/me/old.json", "{}");
     folder.put("accounts/me/details/me/broken.json", "{");
@@ -108,18 +109,39 @@ fn a_text_still_being_read_does_not_bring_back_what_left() {
     let late = store.clone();
     late.save_picture("me", "app", "early", b"png").unwrap();
     late.save_picture("me", "lib", "pending", b"png").unwrap();
-    late.save_detail("me", "app", &item(), &text(&["early"])).unwrap();
+    late.save_detail("me", "app", &item(), &text(&["early"]), Instant::now()).unwrap();
     store.clean(&board(&["lib"])).unwrap();
     assert!(late.save_picture("me", "app", "a", b"png").is_err());
-    late.save_detail("me", "app", &item(), &text(&[])).unwrap();
+    late.save_detail("me", "app", &item(), &text(&[]), Instant::now()).unwrap();
     assert!(!folder.has("accounts/me/details/me/app"));
     let picture = |url: &str| folder.has(&format!("accounts/me/images/{}", picture_file(url)));
     assert!(!picture("early") && !picture("a"));
     assert!(picture("pending"), "its text is about to be saved");
     // Chosen again, it is kept again.
     store.allow(&board(&["app"]));
-    late.save_detail("me", "app", &item(), &text(&[])).unwrap();
+    late.save_detail("me", "app", &item(), &text(&[]), Instant::now()).unwrap();
     assert!(folder.has("accounts/me/details/me/app"));
+}
+
+#[test]
+fn a_text_asked_for_earlier_does_not_replace_a_later_one() {
+    let folder = Folder::new("order");
+    let store = folder.home().store("me").unwrap();
+    let first = Instant::now();
+    let [second, third] = [1, 2].map(|ms| first + Duration::from_millis(ms));
+    let kept = || {
+        let file = folder.0.join("accounts/me/details/me/app/pr-7.json");
+        serde_json::from_slice::<Detail>(&fs::read(file).unwrap()).unwrap().body
+    };
+    let save = |body: &str, asked| {
+        let text = Detail { body: body.into(), ..Detail::default() };
+        store.save_detail("me", "app", &item(), &text, asked).unwrap();
+    };
+    save("second", second);
+    save("first", first);
+    assert_eq!(kept(), "second");
+    save("third", third);
+    assert_eq!(kept(), "third");
 }
 
 #[test]
@@ -128,8 +150,8 @@ fn a_name_never_leads_out_of_the_folder() {
     let home = folder.home();
     assert!(["", "..", "a/b", "a\\b", "."].into_iter().all(|name| home.store(name).is_none()));
     let store = home.store("me").unwrap();
-    assert!(store.save_detail("..", "app", &item(), &text(&[])).is_err());
-    assert!(store.save_detail("me", "../../x", &item(), &text(&[])).is_err());
+    assert!(store.save_detail("..", "app", &item(), &text(&[]), Instant::now()).is_err());
+    assert!(store.save_detail("me", "../../x", &item(), &text(&[]), Instant::now()).is_err());
     folder.put("accounts/me/board.json", "{}");
     assert!(!store.has_picture("../board.json"));
     assert!(!store.has_picture("/etc/passwd"));
@@ -295,7 +317,7 @@ fn only_the_user_can_read_it() {
     store.save(&saved("me", &[])).unwrap();
     store.save_own(&Own::default()).unwrap();
     store.save_picture("me", "app", "a", b"png").unwrap();
-    store.save_detail("me", "app", &item(), &text(&["a"])).unwrap();
+    store.save_detail("me", "app", &item(), &text(&["a"]), Instant::now()).unwrap();
     new.save_settings(&Settings::default()).unwrap();
     new.log("a line");
     assert_eq!(open_to_others(&new.folder), Vec::<PathBuf>::new());
