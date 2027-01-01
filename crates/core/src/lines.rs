@@ -1,5 +1,5 @@
 use crate::{Batch, Clock, Column, Item, Kind, Period, Repo, Severity, Since, Space, View};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// One line of the panel below the board. Items point back into the space.
 #[derive(Clone, PartialEq, Debug)]
@@ -81,8 +81,11 @@ pub fn lines(
         View::Column(c) => b.column(&repos, c, period),
         View::Shared => b.shared(&repos, period),
     }
-    if b.out.is_empty() && view == View::Status {
+    // A note about the alerts must not stand in for what needs a look.
+    if view == View::Status && b.out.iter().all(|l| matches!(l, Line::Note(_))) {
+        let notes = std::mem::take(&mut b.out);
         b.signals(&repos);
+        b.out.extend(notes);
     }
     if b.out.is_empty() {
         let text =
@@ -206,21 +209,35 @@ impl<'a> Builder<'a> {
     fn security(&mut self, repos: &[usize]) {
         let (space, lang) = (self.space, self.clock.lang);
         // One line per vulnerable package, not one per advisory.
-        let mut packages: BTreeMap<(Severity, &str, &str), Vec<&crate::Alert>> = BTreeMap::new();
+        let mut grouped: BTreeMap<(&str, &str), (Severity, Vec<&crate::Alert>)> = BTreeMap::new();
         for repo in repos.iter().map(|&r| &space.repos[r]) {
             for alert in &repo.alerts {
-                let worst = repo.alerts.iter().filter(|a| a.package == alert.package);
-                let worst = worst.map(|a| a.severity).min().expect("at least this one");
-                packages.entry((worst, &repo.name, &alert.package)).or_default().push(alert);
+                let entry = grouped
+                    .entry((&repo.name, &alert.package))
+                    .or_insert_with(|| (alert.severity, vec![]));
+                entry.0 = entry.0.min(alert.severity);
+                entry.1.push(alert);
             }
         }
-        let total = packages.values().map(Vec::len).sum();
+        let mut packages: Vec<_> = grouped
+            .into_iter()
+            .map(|((repo, package), (severity, alerts))| ((severity, repo, package), alerts))
+            .collect();
+        packages.sort_by_key(|(key, _)| *key);
+        let total = packages.iter().map(|(_, alerts)| alerts.len()).sum();
         let open = self.section("security", lang.security(), total);
         if open {
             for ((severity, repo, package), alerts) in packages {
-                let fix = match alerts.iter().filter_map(|a| a.fixed_in.as_deref()).next_back() {
+                // A version named beside an alert without a fix covers only part of the package.
+                let known: BTreeSet<_> =
+                    alerts.iter().filter_map(|a| a.fixed_in.as_deref()).collect();
+                let partly = alerts.iter().any(|a| a.fixed_in.is_none());
+                let fix = match highest(&known) {
+                    _ if known.is_empty() => lang.no_fix().into(),
+                    Some(version) if partly => lang.partly_fixed_in(version),
+                    None if partly => lang.partly_fixed().into(),
                     Some(version) => lang.fixed_in(version),
-                    None => lang.no_fix().into(),
+                    None => lang.several_fixes().into(),
                 };
                 let what = if alerts.len() == 1 {
                     alerts[0].title.clone()
@@ -258,6 +275,16 @@ impl<'a> Builder<'a> {
                     format!("{what}: {}", names.join(", "))
                 } else {
                     what.into()
+                }));
+            }
+        }
+        for repo in repos.iter().map(|&r| &space.repos[r]) {
+            if let Some(total) = repo.alerts_total {
+                let note = lang.alerts_showing(repo.alerts.len(), total);
+                self.out.push(Line::Note(if self.all {
+                    format!("{}: {note}", repo.name)
+                } else {
+                    note
                 }));
             }
         }
@@ -398,8 +425,8 @@ impl<'a> Builder<'a> {
         for at in items {
             let id = &self.item(at).id;
             let batch = space.repos[at.0].batches.iter().find(|b| b.ids.contains(id));
-            let key = batch.map(|b| (at.0, b.at));
-            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, b.at)) == key) {
+            let key = batch.map(|b| (at.0, &b.ids));
+            match groups.iter_mut().find(|g| g.0.map(|(r, b)| (r, &b.ids)) == key) {
                 Some(group) => group.1.push(at),
                 None => groups.push((batch.map(|b| (at.0, b)), vec![at])),
             }
@@ -414,7 +441,8 @@ impl<'a> Builder<'a> {
                 continue;
             };
             let name = &space.repos[repo].name;
-            let key = format!("batch/{name}/{}", batch.at);
+            // Two authors can start a batch in the same second.
+            let key = format!("batch/{name}/{}/{}", batch.at, batch.ids[0]);
             let open = self.flipped.contains(&key);
             let mut kinds: BTreeMap<(usize, &str), Vec<(usize, usize)>> = BTreeMap::new();
             for at in items.iter().copied() {
@@ -495,4 +523,24 @@ fn inline_code(text: &str) -> String {
         ""
     };
     format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// The highest of the versions, if there is only one or all are plain numbers.
+fn highest<'a>(versions: &BTreeSet<&'a str>) -> Option<&'a str> {
+    if versions.len() == 1 {
+        return versions.first().copied();
+    }
+    // Suffixes rank differently in each ecosystem, and an alert does not say its own.
+    let read = versions.iter().map(|&v| Some((numbers(v)?, v)));
+    read.collect::<Option<Vec<_>>>()?.into_iter().max().map(|(_, v)| v)
+}
+
+/// The numbers of `v1.2.0`, without the zeros at the end: `1.0` is `1.0.0`.
+fn numbers(version: &str) -> Option<Vec<u64>> {
+    let parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let mut numbers = parts.map(|n| n.parse().ok()).collect::<Option<Vec<u64>>>()?;
+    while numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
 }

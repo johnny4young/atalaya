@@ -201,11 +201,14 @@ fn main() {
 
     reading();
     overlap_caps();
+    truncated_alerts();
+    no_spaces();
     keyboard();
     twins();
     if cfg!(target_os = "macos") {
         menu();
     }
+    deep_markdown();
 
     // Every number still fits at the smallest size the window allows.
     let mut small = Screen::open(1200., 620.);
@@ -430,6 +433,60 @@ fn overlap_caps() {
     assert!(s.explains(expected_tip), "reader clash tooltip caps at 10 files with tail");
 }
 
+/// Truncated Dependabot alerts stay visible in the status row, tooltip, and folded Security panel.
+fn truncated_alerts() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut alerts: Vec<_> = (1..=199)
+        .map(|n| atalaya_core::Alert {
+            number: Some(n),
+            package: format!("pkg-{n}"),
+            severity: atalaya_core::Severity::Low,
+            fixed_in: Some("2.0.0".into()),
+            title: format!("Advisory {n}"),
+        })
+        .collect();
+    alerts.push(atalaya_core::Alert {
+        number: Some(200),
+        package: "openssl".into(),
+        severity: atalaya_core::Severity::High,
+        fixed_in: Some("3.0.14".into()),
+        title: "Buffer issue".into(),
+    });
+    board.spaces.truncate(1);
+    board.spaces[0].repos = vec![Repo {
+        alerts,
+        alerts_total: Some(240),
+        alerts_hidden: false,
+        unread: false,
+        ..Repo::empty("alertrepo")
+    }];
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside(&path), Lang::En, false, window, cx)
+    });
+    let row = "alertrepo: 1 high alert (200 of 240)";
+    assert!(s.shows(row), "status cell shows partial alert count");
+    s.point(row);
+    s.capture("51-truncated-alerts-tip");
+    assert!(s.explains("alertrepo"), "status tooltip opens for alertrepo");
+
+    s.click(row);
+    s.settle();
+    s.capture("52-truncated-alerts-panel");
+    assert!(
+        s.shows("Showing 200 of 240 open alerts"),
+        "folded security section still shows truncation note"
+    );
+}
+
+/// A board from a file may bring no space at all.
+fn no_spaces() {
+    let board = Snapshot { now: 0, last_visit: 0, spaces: vec![] };
+    Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside("board.json".as_ref()), Lang::Es, false, window, cx)
+    });
+}
+
 /// Opens items in place, looks at their pictures and copies them.
 fn reading() {
     let mut s = Screen::open(WIDE, 900.);
@@ -519,9 +576,10 @@ fn reading() {
     s.press("k");
     s.load();
     assert!(s.shows("How it was measured"));
+    s.point("Copiar enlace");
     s.press("escape");
     s.settle();
-    assert!(s.shows(pr), "back to the list");
+    assert!(s.shows(pr) && !s.shows("Copiar enlace"), "back to the list");
 
     s.click("Idioma: Español");
     s.settle();
@@ -538,4 +596,86 @@ fn reading() {
     s.capture("28-this-week");
     s.click("Copy list");
     assert!(s.copied().contains("## This week"), "{}", s.copied());
+}
+
+/// Deeply nested Markdown renders as plain text instead of overflowing the stack.
+fn deep_markdown() {
+    struct TempBoard(std::path::PathBuf);
+    impl Drop for TempBoard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("atalaya-deep-md-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let _guard = TempBoard(root.clone());
+    let details = root.join("details/ejemplo/almacen");
+    std::fs::create_dir_all(&details).unwrap();
+
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let board_path = root.join("board.json");
+    std::fs::copy(&source, &board_path).unwrap();
+    let board: Snapshot = serde_json::from_slice(&std::fs::read(&board_path).unwrap()).unwrap();
+
+    let sentinel =
+        |tag: &str| format!("\n\n<details>\n<summary>after-deep-{tag}</summary>\n\nx\n</details>");
+    let body = format!(
+        "> shallow-quote\n\n*shallow-em*\n\n{}deep-quote{}",
+        "> ".repeat(1900),
+        sentinel("quote")
+    );
+    let comment = |text: String, tag: &str| {
+        serde_json::json!({
+            "author": "revisora",
+            "at": 1797975978,
+            "body": format!("{text}{}", sentinel(tag)),
+        })
+    };
+    let comments = vec![
+        comment(format!("{}deep-list", "- ".repeat(1900)), "list"),
+        comment(format!("{}deep-em{}", "*a ".repeat(550), " a*".repeat(550)), "em"),
+        comment(format!("a {}deep-html{}", "<b>".repeat(550), "</b>".repeat(550)), "html"),
+        comment(format!("a {}deep-q{}", "<q>".repeat(550), "</q>".repeat(550)), "q"),
+        comment(format!("{}deep-bg", "> ".repeat(2200)), "bg"),
+        comment(format!("{}ok-quote", "> ".repeat(30)), "ok-quote"),
+        comment(format!("{}ok-em{}", "*a ".repeat(30), " a*".repeat(30)), "ok-em"),
+    ];
+    let detail = serde_json::json!({
+        "author": "ejemplo",
+        "body": body,
+        "comments": comments,
+    });
+    std::fs::write(details.join("pr-320.json"), serde_json::to_vec(&detail).unwrap()).unwrap();
+
+    let library = Library::beside(&board_path);
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, library, Lang::Es, false, window, cx)
+    });
+    s.click("almacen: 3 PRs");
+    s.settle();
+    s.click("#320 Simplify the summary");
+    s.load();
+    s.capture("48-deep-markdown");
+
+    for tag in ["quote", "list", "em", "html", "q", "bg", "ok-quote", "ok-em"] {
+        assert!(s.shows(&format!("after-deep-{tag}")), "missing sentinel after-deep-{tag}");
+    }
+
+    if !cfg!(target_os = "windows") {
+        let (all, copy) =
+            if cfg!(target_os = "macos") { ("cmd-a", "cmd-c") } else { ("ctrl-a", "ctrl-c") };
+        s.click_at(100., 670.);
+        s.press(all);
+        s.press(copy);
+        let copied = s.copied();
+        assert!(copied.contains("shallow-quote"), "missing shallow quote: {copied:.200}");
+        assert!(copied.contains("shallow-em"), "missing shallow emphasis: {copied:.200}");
+        assert!(!copied.contains("> shallow-quote"), "shallow quote left raw: {copied:.200}");
+        assert!(!copied.contains("*shallow-em*"), "shallow emphasis left raw: {copied:.200}");
+        assert!(
+            copied.contains("> > > ") && copied.contains("deep-quote"),
+            "deep quote should fall back to plain text: {copied:.200}"
+        );
+    }
 }
