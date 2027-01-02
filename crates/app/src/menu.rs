@@ -38,15 +38,26 @@ fn in_front(cx: &mut App, act: fn(&mut Window)) {
     });
 }
 
+/// Live-mode toggle states reflected in the macOS View menu.
+#[derive(Clone, Copy)]
+pub(crate) struct MenuToggles {
+    pub notifications: bool,
+    pub tray: bool,
+}
+
 /// Writes the menu in the language of the app, after `init`.
-pub(crate) fn write(lang: Lang, notifications: Option<bool>, cx: &App) {
+pub(crate) fn write(lang: Lang, toggles: Option<MenuToggles>, cx: &App) {
     if !cfg!(target_os = "macos") {
         return;
     }
     let updates = can_check(cx)
         .then(|| [MenuItem::action(lang.check_updates(), CheckForUpdates), MenuItem::separator()]);
-    let notifications = notifications
-        .map(|on| MenuItem::action(lang.notifications(), ToggleNotifications).checked(on));
+    let toggles = toggles.into_iter().flat_map(|t| {
+        [
+            MenuItem::action(lang.notifications(), ToggleNotifications).checked(t.notifications),
+            MenuItem::action(crate::tray::toggle_label(lang), ToggleTray).checked(t.tray),
+        ]
+    });
     let opens = |name: &str| format!("{name}…");
     cx.set_menus([
         Menu::new("Atalaya").items(updates.into_iter().flatten().chain([
@@ -87,7 +98,7 @@ pub(crate) fn write(lang: Lang, notifications: Option<bool>, cx: &App) {
                 ),
             ]
             .into_iter()
-            .chain(notifications),
+            .chain(toggles),
         ),
         Menu::new(lang.go()).items([
             MenuItem::action(opens(lang.commands()), OpenCommands),

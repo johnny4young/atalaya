@@ -76,6 +76,14 @@ words! {
     notice_main_failing: "main is failing", "main está fallando";
     notice_pr_failing: "PR checks failed", "Falló el CI del PR";
     notice_summary_title: "New failures and alerts", "Nuevas fallas y alertas";
+    // Tray
+    menu_bar: "Menu bar badge", "Ícono en la barra de menú";
+    system_tray: "System tray icon", "Ícono en la bandeja";
+    open_app: "Open Atalaya", "Abrir Atalaya";
+    refresh_now: "Refresh now", "Actualizar ahora";
+    tray_unavailable: "System tray is not available", "La bandeja del sistema no está disponible";
+    tray_loading: "Checking repositories…", "Revisando repositorios…";
+    tray_not_configured: "No repositories selected", "Sin repositorios seleccionados";
     // Connection
     refresh: "Refresh", "Actualizar";
     offline: "No connection", "Sin conexión";

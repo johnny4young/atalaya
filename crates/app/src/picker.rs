@@ -110,8 +110,16 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) {
         let hint = self.clock.lang.search_repos();
-        let Some(online) = &self.online else { return };
-        let Access::Open(source) = &online.access else { return self.show_connect(cx) };
+        let Some(session) = &self.online else { return };
+        let (source, used, seen) = {
+            let online = session.read(cx);
+            let Access::Open(source) = &online.access else { return self.show_connect(cx) };
+            (
+                source.clone(),
+                online.own.picks.iter().map(|p| p.owner.clone()).collect::<Vec<_>>(),
+                online.own.repos_seen,
+            )
+        };
         let search = cx.new(|cx| {
             let mut search = InputState::new(window, cx);
             search.set_placeholder(hint, window, cx);
@@ -138,28 +146,27 @@ impl Dashboard {
                 },
             );
         let load = if all.is_none() {
-            let source = source.clone();
             let all = cx.background_spawn(async move { list(&*source) });
             cx.spawn_in(window, async move |this, cx| {
                 let all = all.await;
-                this.update_in(cx, |this, window, cx| {
+                this.update_in(cx, |this, _window, cx| {
                     match &all {
-                        Err(fault) => this.note(fault),
+                        Err(fault) => this.note(fault, cx),
                         // The session is of another account since the board was read.
-                        Ok((me, _)) if !this.is_me(me) => {
-                            if this.enter(me, window, cx) {
-                                this.sync(window, cx);
+                        Ok((me, _)) if !this.is_me(me, cx) => {
+                            if this.enter(me, cx) {
+                                this.sync(cx);
                             }
                             return;
                         }
                         Ok(_) => {}
                     }
-                    let (Some(picker), Some(online)) = (&mut this.picker, &this.online) else {
-                        return;
-                    };
+                    let Some(session) = this.online.clone() else { return };
+                    let picks = session.read(cx).own.picks.clone();
+                    let Some(picker) = &mut this.picker else { return };
                     let reached = picker.reached();
                     match all {
-                        Ok((_, all)) => picker.all = Some(with_chosen(all, &online.own.picks)),
+                        Ok((_, all)) => picker.all = Some(with_chosen(all, &picks)),
                         Err(fault) => picker.trouble = Some(fault),
                     }
                     this.refill_picker(reached, cx);
@@ -176,27 +183,33 @@ impl Dashboard {
             at: None,
             folds: HashMap::new(),
             whole: HashSet::new(),
-            used: online.own.picks.iter().map(|p| p.owner.clone()).collect(),
+            used,
             list: UniformListScrollHandle::new(),
-            seen: online.own.repos_seen,
+            seen,
             trouble: None,
             _load: load,
             _typed: typed,
         });
         self.cancel_column_drag(cx);
-        self.keep_own(|own| own.repos_seen = now());
+        self.keep_own(|own| own.repos_seen = now(), cx);
         self.commands = None;
         self.close_menu();
         self.fill_picker(cx);
     }
 
-    fn is_me(&self, account: &str) -> bool {
-        self.online.as_ref().is_some_and(|online| online.me.eq_ignore_ascii_case(account))
+    fn is_me(&self, account: &str, cx: &App) -> bool {
+        self.online.as_ref().is_some_and(|s| s.read(cx).me.eq_ignore_ascii_case(account))
     }
 
-    fn is_picked(&self, owner: &str, name: &str) -> bool {
-        let picks = self.online.iter().flat_map(|online| &online.own.picks);
-        picks.filter(|p| p.owner == owner).any(|p| p.repos.iter().any(|r| r == name))
+    fn is_picked(&self, owner: &str, name: &str, cx: &App) -> bool {
+        let Some(session) = &self.online else { return false };
+        session
+            .read(cx)
+            .own
+            .picks
+            .iter()
+            .filter(|p| p.owner == owner)
+            .any(|p| p.repos.iter().any(|r| r == name))
     }
 
     fn fill_picker(&mut self, cx: &mut Context<Self>) {
@@ -209,13 +222,13 @@ impl Dashboard {
                 owners.push(&repo.owner);
             }
         }
-        let me = self.online.as_ref().map_or("", |online| &online.me);
+        let me = self.online.as_ref().map(|s| s.read(cx).me.clone()).unwrap_or_default();
         let mut groups: Vec<_> = owners
             .into_iter()
             .map(|owner| {
                 let of = all.iter().enumerate().filter(|(_, r)| r.owner == owner);
                 let of: Vec<_> = of.collect();
-                let chosen = of.iter().filter(|(_, r)| self.is_picked(owner, &r.name)).count();
+                let chosen = of.iter().filter(|(_, r)| self.is_picked(owner, &r.name, cx)).count();
                 (owner, chosen, of)
             })
             .collect();
@@ -227,7 +240,7 @@ impl Dashboard {
             let matches = |r: &Listed| {
                 let full = format!("{}/{}", r.owner, r.name).to_lowercase();
                 match sought.is_empty() {
-                    true => !r.archived || self.is_picked(owner, &r.name),
+                    true => !r.archived || self.is_picked(owner, &r.name, cx),
                     false => sought.split_whitespace().all(|word| full.contains(word)),
                 }
             };
@@ -243,7 +256,7 @@ impl Dashboard {
                 let whole = !sought.is_empty() || picker.whole.contains(owner);
                 let mut left = 0;
                 for (n, (at, repo)) in found.into_iter().enumerate() {
-                    if whole || n < AT_FIRST || self.is_picked(owner, &repo.name) {
+                    if whole || n < AT_FIRST || self.is_picked(owner, &repo.name, cx) {
                         rows.push(PickRow::Repo(at));
                     } else {
                         left += 1;
@@ -307,35 +320,40 @@ impl Dashboard {
     fn pick(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repo) = self.picker.as_ref().and_then(|p| p.all.as_ref()?.get(n)) else { return };
         let (owner, name) = (repo.owner.clone(), repo.name.clone());
-        let me = self.online.as_ref().map(|online| online.me.clone()).unwrap_or_default();
-        let on = self.is_picked(&owner, &name);
-        self.keep_own(|own| {
-            let picks = &mut own.picks;
-            let at = picks.iter().position(|p| p.owner == owner).unwrap_or_else(|| {
-                picks.push(Pick { owner: owner.clone(), repos: vec![] });
-                picks.len() - 1
-            });
-            if on {
-                picks[at].repos.retain(|r| *r != name);
-            } else {
-                picks[at].repos.push(name);
-            }
-            picks.retain(|p| p.owner == me || !p.repos.is_empty());
-            // The board always has a space to show.
-            if picks.is_empty() {
-                picks.push(Pick { owner: me, repos: vec![] });
-            }
-        });
+        let me = self.online.as_ref().map(|s| s.read(cx).me.clone()).unwrap_or_default();
+        let on = self.is_picked(&owner, &name, cx);
+        self.keep_own(
+            |own| {
+                let picks = &mut own.picks;
+                let at = picks.iter().position(|p| p.owner == owner).unwrap_or_else(|| {
+                    picks.push(Pick { owner: owner.clone(), repos: vec![] });
+                    picks.len() - 1
+                });
+                if on {
+                    picks[at].repos.retain(|r| *r != name);
+                } else {
+                    picks[at].repos.push(name);
+                }
+                picks.retain(|p| p.owner == me || !p.repos.is_empty());
+                // The board always has a space to show.
+                if picks.is_empty() {
+                    picks.push(Pick { owner: me, repos: vec![] });
+                }
+            },
+            cx,
+        );
         let reached = self.picker.as_ref().and_then(Picker::reached);
         self.arrange(window, cx);
         self.refill_picker(reached, cx);
         // Several in a row ask GitHub once.
-        let wait = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(900)).await;
-            this.update_in(cx, |this, window, cx| this.sync(window, cx)).ok();
-        });
-        if let Some(online) = &mut self.online {
-            (online.chosen, online.due) = (wait, true);
+        if let Some(session) = self.online.clone() {
+            session.update(cx, |s, cx| {
+                s.due = true;
+                s.chosen = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(900)).await;
+                    this.update(cx, |this, cx| this.sync(cx)).ok();
+                });
+            });
         }
     }
 
@@ -346,7 +364,7 @@ impl Dashboard {
         if self.online.is_none() {
             return div().text_color(p.mid).child(count).into_any_element();
         }
-        let new = self.new_repos();
+        let new = self.new_repos(cx);
         div()
             .relative()
             .child(
@@ -511,7 +529,7 @@ impl Dashboard {
             PickRow::Repo(at) => {
                 let at = *at;
                 let repo = picker.all.as_ref()?.get(at)?;
-                let on = self.is_picked(&repo.owner, &repo.name);
+                let on = self.is_picked(&repo.owner, &repo.name, cx);
                 let check = if on { Icon::Checked } else { Icon::Unchecked };
                 let lock = div()
                     .id(("lock", n))

@@ -10,6 +10,7 @@ actions!(
         ChangeTheme,
         ChangeLanguage,
         ToggleNotifications,
+        ToggleTray,
         Expand,
         CopyList,
         SinceVisit,

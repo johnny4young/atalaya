@@ -211,13 +211,7 @@ mod system {
         }
         cx.spawn(async move |cx| {
             if asked.next().await.is_some() {
-                // The app ends with its window. `quit` only hides it, and Windows may still send
-                // it something while the process ends, which makes it crash.
-                cx.update(|cx| {
-                    for window in cx.windows() {
-                        window.update(cx, |_, window, _| window.remove_window()).ok();
-                    }
-                });
+                cx.update(crate::tray::leave);
             }
         })
         .detach();

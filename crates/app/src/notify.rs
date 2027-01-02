@@ -3,16 +3,19 @@ use crate::dashboard::{Dashboard, Selected};
 use atalaya_core::{
     Coalesced, Column, Lang, Notice, NoticeTarget, Snapshot, View, coalesce, parse_tag,
 };
-use gpui_kit::{AnyWindowHandle, App, Context, SystemNotification, WeakEntity, Window};
+use gpui_kit::{AnyWindowHandle, App, Context, SystemNotification, WeakEntity, Window, WindowId};
 use std::{cell::RefCell, rc::Rc};
 
 pub const APP_ID: &str = "io.github.johnny4young.atalaya";
 pub const APP_NAME: &str = "Atalaya";
 pub const ENABLED_TAG: &str = "enabled";
 
+type ReopenFn = Rc<dyn Fn(String, &mut App)>;
+
 struct RouterState {
     window: Option<(AnyWindowHandle, WeakEntity<Dashboard>)>,
     pending: Option<String>,
+    reopen: Option<ReopenFn>,
 }
 
 /// Bridges OS notification clicks into the main window, buffering a click received before attach.
@@ -23,14 +26,24 @@ pub struct Router {
 
 /// Registers the OS notification click handler. Call before opening the main window.
 pub fn install(cx: &mut App) -> Router {
-    let state = Rc::new(RefCell::new(RouterState { window: None, pending: None }));
+    let state = Rc::new(RefCell::new(RouterState { window: None, pending: None, reopen: None }));
     let router = Router { state: state.clone() };
     cx.on_system_notification_response(move |response, cx| {
         let tag = response.tag.to_string();
-        let target = state.borrow().window.clone();
-        match target {
-            Some((handle, dashboard)) => deliver(handle, dashboard, tag, cx),
-            None => state.borrow_mut().pending = Some(tag),
+        let (target, reopen) = {
+            let s = state.borrow();
+            (s.window.clone(), s.reopen.clone())
+        };
+        if let Some((handle, dashboard)) = target {
+            if deliver(handle, dashboard, tag.clone(), cx) {
+                return;
+            }
+            state.borrow_mut().window = None;
+        }
+        if let Some(reopen) = reopen {
+            (reopen)(tag, cx);
+        } else {
+            state.borrow_mut().pending = Some(tag);
         }
     });
     router
@@ -38,6 +51,9 @@ pub fn install(cx: &mut App) -> Router {
 
 impl Router {
     pub fn attach(&self, handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, cx: &mut App) {
+        if !cx.windows().iter().any(|w| w.window_id() == handle.window_id()) {
+            return;
+        }
         let pending = {
             let mut state = self.state.borrow_mut();
             state.window = Some((handle, dashboard.clone()));
@@ -47,16 +63,32 @@ impl Router {
             deliver(handle, dashboard, tag, cx);
         }
     }
+
+    pub fn detach(&self, id: WindowId) {
+        let mut state = self.state.borrow_mut();
+        if state.window.as_ref().is_some_and(|(handle, _)| handle.window_id() == id) {
+            state.window = None;
+        }
+    }
+
+    pub fn set_reopen(&self, reopen: ReopenFn) {
+        self.state.borrow_mut().reopen = Some(reopen);
+    }
 }
 
-fn deliver(handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, tag: String, cx: &mut App) {
+fn deliver(
+    handle: AnyWindowHandle,
+    dashboard: WeakEntity<Dashboard>,
+    tag: String,
+    cx: &mut App,
+) -> bool {
     cx.activate(true);
     handle
         .update(cx, |_, window, cx| {
             window.activate_window();
             dashboard.update(cx, |this, cx| this.open_notice(&tag, window, cx)).ok();
         })
-        .ok();
+        .is_ok()
 }
 
 /// Confirmation posted on opt-in so macOS asks permission right away instead of dropping an alert.
@@ -115,8 +147,8 @@ pub fn build(lang: Lang, notices: &[Notice], now: i64) -> Option<SystemNotificat
     Some(notification)
 }
 
-// Escape XML-like characters for Linux D-Bus daemons that interpret body markup.
-fn escape_body(s: &str) -> String {
+// Escape XML-like characters for Linux D-Bus daemons that interpret body/tooltip markup.
+pub(crate) fn escape_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -130,7 +162,7 @@ fn escape_body(s: &str) -> String {
 }
 
 fn body_for_platform(body: String) -> String {
-    if cfg!(all(unix, not(target_os = "macos"))) { escape_body(&body) } else { body }
+    if cfg!(all(unix, not(target_os = "macos"))) { escape_markup(&body) } else { body }
 }
 
 fn find_target(
@@ -158,18 +190,14 @@ fn find_target(
 }
 
 impl Dashboard {
-    /// Focuses the repo or PR named by a notification tag, leaving overlays intact when unmatched.
-    pub fn open_notice(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = parse_tag(tag) else { return };
-        let (owner, repo) = match &target {
-            NoticeTarget::Repo { owner, repo } | NoticeTarget::Pr { owner, repo, .. } => {
-                (*owner, *repo)
-            }
-        };
-        let Some((space_index, row_index)) = find_target(&self.snapshot, self.space, owner, repo)
-        else {
-            return;
-        };
+    fn focus_repo(
+        &mut self,
+        owner: &str,
+        repo: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, String, String)> {
+        let (space_index, row_index) = find_target(&self.snapshot, self.space, owner, repo)?;
         if self.zoom.is_some() {
             self.close_picture(window, cx);
         }
@@ -188,9 +216,31 @@ impl Dashboard {
         let name = space.repos[row_index].name.clone();
         let owner = space.owner_of(row_index).to_string();
         let plain = space.repos[row_index].plain_name().to_string();
+        Some((name, owner, plain))
+    }
+
+    /// Focuses a repository's Status view, closing open overlays first.
+    pub fn open_repo_status(
+        &mut self,
+        owner: &str,
+        repo: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((name, _, _)) = self.focus_repo(owner, repo, window, cx) else { return };
+        self.select(Selected { repo: Some(name.into()), view: View::Status }, window, cx);
+    }
+
+    /// Focuses the repo or PR named by a notification tag, leaving overlays intact when unmatched.
+    pub fn open_notice(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = parse_tag(tag) else { return };
         match target {
-            NoticeTarget::Pr { id, .. } => {
-                if space.find(&owner, &plain, id).is_some() {
+            NoticeTarget::Repo { owner, repo } => self.open_repo_status(owner, repo, window, cx),
+            NoticeTarget::Pr { owner, repo, id } => {
+                let Some((name, owner, plain)) = self.focus_repo(owner, repo, window, cx) else {
+                    return;
+                };
+                if self.snapshot.spaces[self.space].find(&owner, &plain, id).is_some() {
                     self.open_pr(&name, id, window, cx);
                 } else {
                     self.select(
@@ -200,21 +250,18 @@ impl Dashboard {
                     );
                 }
             }
-            NoticeTarget::Repo { .. } => {
-                self.select(Selected { repo: Some(name.into()), view: View::Status }, window, cx);
-            }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_ID, ENABLED_TAG, body_for_platform, build, enabled, escape_body};
+    use super::{APP_ID, ENABLED_TAG, body_for_platform, build, enabled, escape_markup};
     use atalaya_core::{Lang, Notice, Severity};
 
     #[test]
     fn escapes_markup_only_on_linux_body_path() {
-        assert_eq!(escape_body("a & <b>c</b>"), "a &amp; &lt;b&gt;c&lt;/b&gt;");
+        assert_eq!(escape_markup("a & <b>c</b>"), "a &amp; &lt;b&gt;c&lt;/b&gt;");
         let pr = Notice::PrFailing {
             owner: "ana".into(),
             repo: "api".into(),

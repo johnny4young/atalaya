@@ -28,6 +28,7 @@ pub struct Settings {
     /// The last one used, to show its board before GitHub answers.
     pub account: String,
     pub notifications: bool,
+    pub tray: bool,
 }
 
 /// What one account chose and saw.

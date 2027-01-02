@@ -2,12 +2,11 @@
 use crate::{
     dashboard::Dashboard,
     icons::Icon,
-    online::{Access, Online},
+    online::Access,
     theme::{Lift, icon, radius, text},
     ui,
 };
 use atalaya_github::{Fault, NEEDED, install};
-use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, component::ActiveTheme as _, prelude::*, *};
 
 const LOGIN_PAGE: &str = "https://github.com/login/device";
@@ -15,10 +14,10 @@ const LOGIN_PAGE: &str = "https://github.com/login/device";
 #[derive(Default)]
 pub(crate) struct Connect {
     /// Asked for over a board that already has something.
-    open: bool,
-    login: Option<Task<()>>,
-    code: Option<String>,
-    trouble: Option<String>,
+    pub(crate) open: bool,
+    pub(crate) login: Option<Task<()>>,
+    pub(crate) code: Option<String>,
+    pub(crate) trouble: Option<String>,
     /// The session GitHub turned down is of an old `gh`, which cannot renew it.
     pub old: Option<Fault>,
 }
@@ -36,63 +35,27 @@ impl Connect {
 
 impl Dashboard {
     pub(crate) fn show_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(online) = &mut self.online {
-            online.connect.open = true;
+        if let Some(session) = self.online.clone() {
+            session.update(cx, |s, _| s.connect.open = true);
         }
         cx.notify();
     }
 
     pub(crate) fn hide_connect(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(online) = &mut self.online else { return false };
+        let Some(session) = self.online.clone() else { return false };
         cx.notify();
-        std::mem::take(&mut online.connect.open)
+        session.update(cx, |s, _| std::mem::take(&mut s.connect.open))
     }
 
-    fn log_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Online { door, connect, .. }) = &mut self.online else { return };
-        let door = door.clone();
-        let (send, mut codes) = futures::channel::mpsc::unbounded::<String>();
-        let done = cx.background_spawn(async move {
-            door.log_in(&|code| {
-                send.unbounded_send(code).ok();
-            })
-        });
-        (connect.code, connect.trouble) = (None, None);
-        connect.login = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Some(code) = codes.next().await {
-                this.update(cx, |this, cx| {
-                    if let Some(online) = &mut this.online {
-                        online.connect.code = Some(code);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-            let done = done.await;
-            this.update_in(cx, |this, window, cx| {
-                // Knocking now would find the session that was there, and hide why this failed.
-                if let (Err(fault), Some(online)) = (&done, &mut this.online) {
-                    online.connect.asked();
-                    if let Fault::Outdated(_) = fault {
-                        online.connect.old = Some(fault.clone());
-                        online.access = Access::Closed(fault.clone());
-                    } else {
-                        online.connect.trouble = Some(fault.to_string());
-                    }
-                    this.note(fault);
-                    this.schedule(window, cx);
-                    return cx.notify();
-                }
-                this.knock(window, cx);
-            })
-            .ok();
-        }));
-        cx.notify();
+    fn log_in(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.online.clone() {
+            session.update(cx, |s, cx| s.log_in(cx));
+        }
     }
 
     pub(crate) fn connect_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (p, lang) = (self.palette, self.clock.lang);
-        let online = self.online.as_ref()?;
+        let online = self.online.as_ref()?.read(cx);
         let Access::Closed(fault) = &online.access else { return None };
         let connect = &online.connect;
         let blank = self.snapshot.spaces.iter().all(|s| s.repos.is_empty());
@@ -176,9 +139,8 @@ impl Dashboard {
             _ => {
                 let asking = connect.login.is_some();
                 let text = if asking { lang.asking_code() } else { lang.log_in() };
-                let act = ui::primary(p, "log-in", text, !asking).when(!asking, |d| {
-                    d.on_click(cx.listener(|this, _, window, cx| this.log_in(window, cx)))
-                });
+                let act = ui::primary(p, "log-in", text, !asking)
+                    .when(!asking, |d| d.on_click(cx.listener(|this, _, _, cx| this.log_in(cx))));
                 let trouble = connect.trouble.clone().or_else(|| match fault {
                     Fault::Other(why) => Some(why.clone()),
                     _ => None,

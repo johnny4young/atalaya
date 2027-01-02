@@ -521,3 +521,20 @@ fn a_board_dated_out_of_range_is_not_adopted() {
     assert!(home.adopt(&folder.0.join("bundle/board.json")).is_err());
     assert!(!folder.has("home"));
 }
+
+#[test]
+fn settings_tray_defaults_to_false_and_round_trips() {
+    let folder = Folder::new("settings-tray");
+    folder.put("settings.json", r#"{"account":"ana","notifications":true}"#);
+    let home = folder.home();
+    let legacy = home.settings();
+    assert!(legacy.notifications);
+    assert!(!legacy.tray, "legacy settings without tray default to false");
+
+    let updated = Settings { tray: true, ..legacy };
+    home.save_settings(&updated).unwrap();
+    let reloaded = home.settings();
+    assert!(reloaded.tray);
+    assert!(reloaded.notifications);
+    assert_eq!(reloaded.account, "ana");
+}

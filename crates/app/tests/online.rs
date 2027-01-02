@@ -610,10 +610,10 @@ fn main() {
         s.press_at_once(key);
     }
     s.load();
-    assert!(!s.shows("Copiar enlace") && s.shows("Hoy, Periodo"));
+    assert!(!s.shows("Copiar enlace") && s.shows("Copiar lista, Acción"));
     s.write("tema");
     s.settle();
-    assert!(s.shows("Cambiar tema, Acción") && !s.shows("Hoy, Periodo"));
+    assert!(s.shows("Cambiar tema, Acción") && !s.shows("Copiar lista, Acción"));
     world.lock().unwrap().open.push(other);
     drop(s);
 
@@ -799,10 +799,10 @@ fn main() {
     let (home, door) = (Home { folder: folder.clone() }, Arc::new(fake.clone()));
     let mut s = Screen::draw(1440., 900., move |window, cx| {
         let mut live = Dashboard::online(home, door, Lang::Es, window, cx);
-        live.announce(Way {
-            says: Lang::download_version,
-            command: |version| format!("descarga {version}"),
-        });
+        live.announce(
+            Way { says: Lang::download_version, command: |version| format!("descarga {version}") },
+            cx,
+        );
         live
     });
     let first = "Atalaya 99.0.0: Copiar el comando que la descarga";
@@ -864,9 +864,9 @@ fn main() {
     for key in [keys::REFRESH, keys::COMMANDS] {
         s.press_at_once(key);
     }
-    assert!(s.shows("Hoy, Periodo"));
+    assert!(s.shows("Copiar lista, Acción"));
     s.load();
-    assert!(s.shows("ana/faro") && !s.shows("Hoy, Periodo"));
+    assert!(s.shows("ana/faro") && !s.shows("Copiar lista, Acción"));
     drop(s);
 
     // A same name or another owner comes and goes: what is selected and open stays.
