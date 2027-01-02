@@ -69,16 +69,21 @@ impl Repo {
         let chained = pr.base_ref.is_some()
             && pr.base_ref == other.head_ref
             && pr.base_ref != self.default_branch
-            // A branch that stays after a merge gathers PRs, as `develop` does.
-            && !self.items.iter().any(|i| i.merged && i.head_ref == pr.base_ref);
+            && !pr.base_ref.as_deref().is_some_and(|base| self.outlived(base));
         stacked || chained
     }
 
-    /// Whether it targets the default branch or starts a stack, with no open PR under it.
+    /// Whether a PR of the branch was merged, so what goes into it now is not waiting for it.
+    pub fn outlived(&self, branch: &str) -> bool {
+        self.lasting.contains(branch)
+            || self.items.iter().any(|i| i.merged && i.head_ref.as_deref() == Some(branch))
+    }
+
+    /// Whether it targets the default branch or the one its stack goes into, with no open PR
+    /// under it.
     pub fn is_stack_ready(&self, pr: &Item) -> bool {
         let known = self.default_branch.is_some() && pr.base_ref.is_some();
-        let first = pr.stack.is_some_and(|s| s.position == 1);
-        (!known || first || pr.base_ref == self.default_branch)
+        (!known || pr.stack.is_some_and(|s| s.on_base) || pr.base_ref == self.default_branch)
             && !self.open_prs().any(|other| self.builds_on(pr, other))
     }
 

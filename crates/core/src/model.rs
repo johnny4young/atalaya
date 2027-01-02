@@ -1,6 +1,6 @@
 use crate::{Clock, Lang, Level};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Snapshot {
@@ -52,6 +52,9 @@ pub struct Repo {
     pub last_commit: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    /// Branches that PRs still went into after one of theirs was merged, as with `develop`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lasting: BTreeSet<String>,
     pub ready: Vec<String>,
     pub alerts_on: bool,
     /// Without permission GitHub answers that there are none. A board that does not say it was
@@ -120,6 +123,9 @@ pub struct StackRef {
     pub number: usize,
     pub position: usize,
     pub size: usize,
+    /// It targets the branch the whole stack goes into.
+    #[serde(default)]
+    pub on_base: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

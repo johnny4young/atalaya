@@ -1547,8 +1547,10 @@ fn graphql_strings_are_escaped_and_non_numeric_ids_rejected() {
 fn on(number: usize, base: &str, head: &str, position: Option<usize>) -> Value {
     let mut pr = checks(number, "SUCCESS", "SUCCESS");
     (pr["baseRefName"], pr["headRefName"]) = (json!(base), json!(head));
-    pr["stackEntry"] =
-        json!(position.map(|n| json!({"position": n, "stack": {"number": 7, "size": 3}})));
+    let into = if position == Some(1) { base } else { "main" };
+    pr["stackEntry"] = json!(position.map(|n| {
+        json!({"position": n, "stack": {"number": 7, "size": 3, "baseRefName": into}})
+    }));
     pr
 }
 
@@ -1605,14 +1607,61 @@ fn a_branch_merged_before_does_not_hold_back_what_goes_into_it() {
 }
 
 #[test]
-fn the_bottom_of_a_stack_is_ready_whatever_it_targets() {
+fn what_goes_straight_to_the_base_of_its_stack_is_ready() {
     let (_, mut saved) = first();
-    for (later, position, ready) in [(60, Some(1), 1), (120, Some(2), 0), (180, None, 0)] {
-        let open = vec![on(1, "release/v2", "a", position)];
-        let fake = Fake::default().says("rateLimit", pulse("aaaaaaa1", NOW - 100, open));
-        refresh(&fake, &mut saved, NOW + later, &mut |_, _| {}).unwrap();
-        assert_eq!(saved.board.spaces[0].repos[0].ready.len(), ready, "{position:?}");
+    // GitHub moves the next one to that base when the bottom merges, and keeps its position.
+    let cases = [
+        ("release/v2", Some(1), true),
+        ("below", Some(2), false),
+        ("release/v2", Some(2), true),
+        ("release/v2", None, false),
+    ];
+    for (n, (base, position, ready)) in (1..).zip(cases) {
+        let mut pr = on(1, base, "a", position);
+        if position.is_some() {
+            pr["stackEntry"]["stack"]["baseRefName"] = json!("release/v2");
+        }
+        let fake = Fake::default().says("rateLimit", pulse("aaaaaaa1", NOW - 100, vec![pr]));
+        refresh(&fake, &mut saved, NOW + 60 * n, &mut |_, _| {}).unwrap();
+        let found = !saved.board.spaces[0].repos[0].ready.is_empty();
+        assert_eq!(found, ready, "{base} {position:?}");
     }
+}
+
+#[test]
+fn a_branch_that_outlived_a_merge_is_remembered_when_the_merge_is_forgotten() {
+    let (fake, mut saved) = first();
+    let feature = on(11, "develop", "b", None);
+    let merged = |number, head: &str| {
+        let mut pr = pull(number, NOW - 50, Some(NOW - 50), "you");
+        pr["headRefName"] = json!(head);
+        pr
+    };
+    let chained = on(12, "b", "c", None);
+    let open = [11, 12].map(|n| pull(n, NOW - 50, None, "you"));
+    let pulls = [vec![merged(9, "develop"), merged(8, "gone")], open.to_vec()].concat();
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", NOW - 50, vec![feature.clone(), chained]))
+        .says("pullRequests(states:OPEN", page("pullRequests", pulls[2..].to_vec()))
+        .says("pullRequests(first:40", page("pullRequests", pulls));
+    refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+    let lasting = &saved.board.spaces[0].repos[0].lasting;
+    assert!(lasting.iter().eq(["develop"]), "{lasting:?}");
+
+    let later = NOW + 100 * 86_400;
+    let mut release = on(10, "main", "develop", None);
+    release["mergeable"] = json!("CONFLICTING");
+    let pulls = vec![pull(10, later, None, "you"), pull(11, NOW - 50, None, "you")];
+    let fake = fake
+        .says("rateLimit", pulse("aaaaaaa1", later, vec![release, feature]))
+        .says("pullRequests(states:OPEN", page("pullRequests", pulls.clone()))
+        .says("pullRequests(first:40", page("pullRequests", pulls));
+    let mut saved: Saved = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+    refresh(&fake, &mut saved, later + 60, &mut |_, _| {}).unwrap();
+    let repo = &saved.board.spaces[0].repos[0];
+    assert!(repo.items.iter().all(|i| i.id != "9"), "its merge is forgotten");
+    let order: Vec<_> = repo.merge_order().iter().map(|o| o.pr.id.clone()).collect();
+    assert_eq!(order, ["11", "10"]);
 }
 
 #[test]

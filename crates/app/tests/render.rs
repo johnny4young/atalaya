@@ -286,7 +286,7 @@ fn stacked() {
             "322" => 2,
             _ => continue,
         };
-        item.stack = Some(StackRef { number: 1, position, size: 3 });
+        item.stack = Some(StackRef { number: 1, position, size: 3, on_base: position == 1 });
     }
     let mut s = Screen::draw(WIDE, 900., move |window, cx| {
         Dashboard::new(board, Library::beside(&path), Lang::Es, false, window, cx)

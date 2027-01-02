@@ -174,7 +174,7 @@ const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
-const CHECKS: &str = "number isDraft mergeable baseRefName headRefName isCrossRepository stackEntry{position stack{number size}} reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable baseRefName headRefName isCrossRepository stackEntry{position stack{number size baseRefName}} reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
@@ -855,6 +855,10 @@ impl Reader<'_> {
     }
 
     fn forget(&self, repo: &mut Repo) {
+        // Once the merge is forgotten, nothing else tells these branches from a chain.
+        let bases = repo.open_prs().filter_map(|pr| pr.base_ref.clone());
+        let lasting: Vec<_> = bases.filter(|base| repo.outlived(base)).collect();
+        repo.lasting.extend(lasting);
         let released = repo.released_at.unwrap_or(i64::MAX);
         repo.items.retain(|i| match i.kind {
             Kind::Commit => i.touched >= self.since || i.touched > released,
@@ -1023,6 +1027,7 @@ fn stack(pr: &Value) -> Option<StackRef> {
         number: number(pr, "/stackEntry/stack/number"),
         position: number(pr, "/stackEntry/position"),
         size: number(pr, "/stackEntry/stack/size"),
+        on_base: text(pr, "/stackEntry/stack/baseRefName") == text(pr, "/baseRefName"),
     };
     (stack.size > 0).then_some(stack)
 }
