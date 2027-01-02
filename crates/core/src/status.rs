@@ -26,7 +26,7 @@ impl Level {
     }
 }
 
-/// Two open PRs that change the same files, the easier one to merge first.
+/// Two open PRs that change the same files, in the suggested merge order.
 pub struct Clash<'a> {
     pub prs: [&'a Item; 2],
     pub files: Vec<&'a str>,
@@ -60,6 +60,51 @@ impl Repo {
         self.open_prs().filter(|p| p.ci == Some(Ci::Failure))
     }
 
+    /// Whether `pr` is built on the branch of `other`, which then has to merge first.
+    fn builds_on(&self, pr: &Item, other: &Item) -> bool {
+        let stacked = matches!(
+            (pr.stack, other.stack),
+            (Some(a), Some(b)) if a.number == b.number && b.position < a.position
+        );
+        let chained = pr.base_ref.is_some()
+            && pr.base_ref == other.head_ref
+            && pr.base_ref != self.default_branch
+            && !pr.base_ref.as_deref().is_some_and(|base| self.outlived(base));
+        stacked || chained
+    }
+
+    /// Whether a PR of the branch was merged, so what goes into it now is not waiting for it.
+    pub fn outlived(&self, branch: &str) -> bool {
+        self.lasting.contains(branch)
+            || self.items.iter().any(|i| i.merged && i.head_ref.as_deref() == Some(branch))
+    }
+
+    /// Whether it targets the default branch or the one its stack goes into, with no open PR
+    /// under it.
+    pub fn is_stack_ready(&self, pr: &Item) -> bool {
+        let known = self.default_branch.is_some() && pr.base_ref.is_some();
+        (!known || pr.stack.is_some_and(|s| s.on_base) || pr.base_ref == self.default_branch)
+            && !self.open_prs().any(|other| self.builds_on(pr, other))
+    }
+
+    /// Open PRs, the easier one to merge first, but never before the ones it is built on.
+    fn by_merge_order(&self) -> Vec<&Item> {
+        let mut left: Vec<_> = self.open_prs().collect();
+        left.sort_by_key(|pr| merge_rank(pr));
+        let mut out = vec![];
+        while !left.is_empty() {
+            let below = |n: usize| left.iter().position(|other| self.builds_on(left[n], other));
+            let free = (0..left.len()).find(|&n| below(n).is_none());
+            let next = free.unwrap_or_else(|| {
+                // Going down without end leads to branches that target each other: the easiest one.
+                let down = std::iter::successors(Some(0), |&n| below(n));
+                down.skip(left.len()).take(left.len()).min().unwrap_or(0)
+            });
+            out.push(left.remove(next));
+        }
+        out
+    }
+
     /// Nobody can tell whether it has alerts.
     pub fn hides_alerts(&self) -> bool {
         self.alerts_hidden && self.alerts.is_empty() && !self.unread
@@ -77,6 +122,7 @@ impl Repo {
 
     pub fn clashes(&self) -> Vec<Clash<'_>> {
         let prs: Vec<_> = self.open_prs().filter(|p| !p.files.is_empty()).collect();
+        let order = self.by_merge_order();
         let sets: Vec<HashSet<&String>> = prs.iter().map(|p| p.files.iter().collect()).collect();
         let mut out = vec![];
         for (n, a) in prs.iter().enumerate() {
@@ -91,7 +137,7 @@ impl Repo {
                 files.dedup();
                 if !files.is_empty() {
                     let mut pair = [*a, *b];
-                    pair.sort_by_key(|p| merge_rank(p));
+                    pair.sort_by_key(|p| order.iter().position(|o| std::ptr::eq(*o, *p)));
                     out.push(Clash { prs: pair, files });
                 }
             }
@@ -102,15 +148,9 @@ impl Repo {
     /// PRs that clash with another one, in the suggested merge order, with peer ids and shared files.
     pub fn merge_order(&self) -> Vec<Overlap<'_>> {
         let clashes = self.clashes();
-        let mut prs: Vec<&Item> = vec![];
-        for pr in clashes.iter().flat_map(|c| c.prs) {
-            if !prs.iter().any(|p| std::ptr::eq(*p, pr)) {
-                prs.push(pr);
-            }
-        }
-        prs.sort_by_key(|p| merge_rank(p));
-        prs.into_iter()
-            .map(|pr| {
+        self.by_merge_order()
+            .into_iter()
+            .filter_map(|pr| {
                 let mut with = vec![];
                 let mut files = vec![];
                 for c in &clashes {
@@ -126,7 +166,7 @@ impl Repo {
                 }
                 files.sort_unstable();
                 files.dedup();
-                Overlap { pr, with, files }
+                (!with.is_empty()).then_some(Overlap { pr, with, files })
             })
             .collect()
     }

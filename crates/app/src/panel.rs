@@ -181,11 +181,13 @@ impl Dashboard {
                 let item = &repo.items[at.1];
                 let mono = (!files.is_empty()).then(|| cx.theme().mono_font_family.clone());
                 let row = self.item(base, &repo.name, item, *rank, note, files, mono);
-                let label = if files.is_empty() {
-                    format!("{} {}", item.reference(), item.title)
-                } else {
-                    format!("{} {}, {}, {note}", item.reference(), item.title, files.join(", "))
-                };
+                let mut label = format!("{} {}", item.reference(), item.title);
+                if let Some(stack) = item.stack {
+                    label = format!("{label}, {}", self.clock.lang.stack_position(stack));
+                }
+                if !files.is_empty() {
+                    label = format!("{label}, {}, {note}", files.join(", "));
+                }
                 let tip = (!files.is_empty()).then(|| ui::tip_files(p, self.clock.lang, files));
                 let el = self.opens(row, index, label, at, cx);
                 el.when_some(tip, |d, tip| d.tooltip(tip)).test_support().into_any_element()
@@ -291,6 +293,17 @@ impl Dashboard {
         .child(div().flex_1().min_w_0().truncate().text_size(px(text::MD)).child(title))
         .when(item.images > 0, |d| d.child(tally(Icon::Image, item.images)))
         .when(item.unchecked > 0, |d| d.child(tally(Icon::Unchecked, item.unchecked)))
+        .when_some(item.stack, |d, stack| {
+            let says = self.clock.lang.stack_position(stack);
+            d.child(
+                ui::badge(p, format!("{}/{}", stack.position, stack.size), None)
+                    .id(format!("stack {repo} {}", item.id))
+                    .role(Role::Image)
+                    .aria_label(says.clone())
+                    .tooltip(ui::tip(p, says))
+                    .test_support(),
+            )
+        })
         .when(bug, |d| d.child(ui::badge(p, "bug", None)))
         .when_some(mono.filter(|_| !files.is_empty()), |d, mono| {
             d.child(ui::file_chip(p, mono, files[0].clone(), files.len().saturating_sub(1)))

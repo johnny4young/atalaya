@@ -50,6 +50,94 @@ fn merge_order_puts_green_and_small_first() {
     assert!(order.iter().all(|o| o.files == ["x.rs"]));
 }
 
+/// An open PR from `head` to `base`, and its position when it is in a stack.
+fn on(
+    mut pr: serde_json::Value,
+    base: &str,
+    head: &str,
+    position: Option<usize>,
+) -> serde_json::Value {
+    (pr["base_ref"], pr["head_ref"]) = (json!(base), json!(head));
+    pr["stack"] = json!(position.map(|n| json!({"number": 1, "position": n, "size": 3})));
+    pr
+}
+
+/// The suggested order, which the pairs the reader shows have to follow.
+fn order(items: serde_json::Value) -> Vec<String> {
+    let mut r = repo("a", items);
+    r.default_branch = Some("main".into());
+    let ids: Vec<_> = r.merge_order().iter().map(|o| o.pr.id.clone()).collect();
+    let place = |pr: &Item| ids.iter().position(|id| *id == pr.id);
+    assert!(r.clashes().iter().all(|c| place(c.prs[0]) < place(c.prs[1])), "{ids:?}");
+    ids
+}
+
+#[test]
+fn a_stacked_pr_goes_after_the_ones_below_it() {
+    let ids = order(json!([
+        on(pr("top", "success", 1, &["x.rs"]), "main", "c", Some(3)),
+        on(pr("bottom", "pending", 90, &["x.rs"]), "main", "a", Some(1)),
+        pr("alone", "success", 50, &["x.rs"]),
+    ]));
+    assert_eq!(ids, ["alone", "bottom", "top"]);
+}
+
+#[test]
+fn a_pr_goes_after_the_branch_it_targets_through_one_that_does_not_clash() {
+    let ids = order(json!([
+        on(pr("c", "success", 1, &["x.rs"]), "b", "c", None),
+        on(pr("b", "success", 5, &["y.rs"]), "a", "b", None),
+        on(pr("a", "failure", 90, &["x.rs"]), "main", "a", None),
+    ]));
+    assert_eq!(ids, ["a", "c"]);
+}
+
+#[test]
+fn the_default_branch_going_elsewhere_holds_nobody_back() {
+    let ids = order(json!([
+        on(pr("promo", "failure", 90, &["x.rs"]), "release", "main", None),
+        on(pr("fix", "success", 5, &["x.rs"]), "main", "fix", None),
+    ]));
+    assert_eq!(ids, ["fix", "promo"]);
+}
+
+#[test]
+fn a_branch_that_was_merged_before_holds_nobody_back_outside_a_stack() {
+    let mut before = on(pr("9", "success", 1, &[]), "main", "develop", None);
+    (before["closed"], before["merged"]) = (json!(NOW), json!(true));
+    let ids = |merged: bool, stack: bool| {
+        let place = |n| stack.then_some(n);
+        let mut items = vec![
+            on(pr("10", "failure", 90, &["x.rs"]), "main", "develop", place(1)),
+            on(pr("11", "success", 5, &["x.rs"]), "develop", "feat", place(2)),
+        ];
+        items.extend(merged.then(|| before.clone()));
+        order(json!(items))
+    };
+    assert_eq!(ids(true, false), ["11", "10"]);
+    assert_eq!(ids(false, false), ["10", "11"], "nothing says it is not a chain");
+    assert_eq!(ids(true, true), ["10", "11"], "GitHub says it is a stack");
+}
+
+#[test]
+fn branches_that_target_each_other_are_all_listed() {
+    let ids = order(json!([
+        on(pr("a", "failure", 90, &["x.rs"]), "b", "a", None),
+        on(pr("b", "success", 5, &["x.rs"]), "a", "b", None),
+    ]));
+    assert_eq!(ids, ["b", "a"]);
+}
+
+#[test]
+fn what_is_built_on_branches_that_target_each_other_goes_after_them() {
+    let ids = order(json!([
+        on(pr("c", "success", 1, &["x.rs"]), "b", "c", None),
+        on(pr("a", "failure", 90, &["x.rs"]), "b", "a", None),
+        on(pr("b", "success", 5, &["x.rs"]), "a", "b", None),
+    ]));
+    assert_eq!(ids, ["b", "c", "a"]);
+}
+
 #[test]
 fn clashes_and_merge_order_return_sorted_unique_non_noise_files() {
     let r = repo(

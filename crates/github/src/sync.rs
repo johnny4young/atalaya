@@ -1,7 +1,7 @@
 use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
 use atalaya_core::{
-    Alert, Ci, Item, Kind, Repo, Review, Severity, Snapshot, Space, github, iso, oldest_shown,
-    unchecked_in,
+    Alert, Ci, Item, Kind, Repo, Review, Severity, Snapshot, Space, StackRef, github, iso,
+    oldest_shown, unchecked_in,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -174,14 +174,14 @@ const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
-const CHECKS: &str = "number isDraft mergeable reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
+const CHECKS: &str = "number isDraft mergeable baseRefName headRefName isCrossRepository stackEntry{position stack{number size baseRefName}} reviewDecision reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}} statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}";
 
 const ACTOR: &str = "author{__typename login}";
 
 fn listing(kind: Kind) -> String {
     let own = match kind {
         Kind::Pr => &format!(
-            "mergedAt additions deletions isDraft files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
+            "mergedAt additions deletions isDraft headRefName isCrossRepository files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
         ),
         _ => "labels(first:10){nodes{name}}",
     };
@@ -751,7 +751,7 @@ impl Reader<'_> {
         let may = matches!(text(pulse, "/viewerPermission"), "ADMIN" | "MAINTAIN" | "WRITE");
         let read = may && enabled.is_some() && pulse["vulnerabilityAlerts"].is_object();
         repo.alerts_hidden = !read && repo.alerts.is_empty();
-        repo.ready.clear();
+        repo.default_branch = name(pulse, "/defaultBranchRef/name");
         let mut open: Vec<Value> = nodes(pulse, "/pullRequests/nodes").cloned().collect();
         let mut whole = Ok(());
         if number(pulse, "/pullRequests/totalCount") > open.len() {
@@ -766,6 +766,7 @@ impl Reader<'_> {
                 open = all;
             }
         }
+        let mut green = vec![];
         for pr in &open {
             let id = number(pr, "/number").to_string();
             let Some(item) = repo.items.iter_mut().find(|i| i.is_open(Kind::Pr) && i.id == id)
@@ -785,12 +786,19 @@ impl Reader<'_> {
                 "MERGEABLE" => item.conflict = false,
                 _ => {}
             }
-            let green = item.ci == Some(Ci::Success);
-            if green && text(pr, "/mergeable") == "MERGEABLE" && pr["isDraft"] == Value::Bool(false)
+            item.base_ref = name(pr, "/baseRefName");
+            item.head_ref = head(pr);
+            item.stack = stack(pr);
+            if item.ci == Some(Ci::Success)
+                && text(pr, "/mergeable") == "MERGEABLE"
+                && pr["isDraft"] == Value::Bool(false)
             {
-                repo.ready.push(id);
+                green.push(id);
             }
         }
+        // Only now is it known what every PR is built on.
+        let ready = repo.open_prs().filter(|pr| green.contains(&pr.id) && repo.is_stack_ready(pr));
+        repo.ready = ready.map(|pr| pr.id.clone()).collect();
         both(alerts_read, whole)
     }
 
@@ -847,6 +855,10 @@ impl Reader<'_> {
     }
 
     fn forget(&self, repo: &mut Repo) {
+        // Once the merge is forgotten, nothing else tells these branches from a chain.
+        let bases = repo.open_prs().filter_map(|pr| pr.base_ref.clone());
+        let lasting: Vec<_> = bases.filter(|base| repo.outlived(base)).collect();
+        repo.lasting.extend(lasting);
         let released = repo.released_at.unwrap_or(i64::MAX);
         repo.items.retain(|i| match i.kind {
             Kind::Commit => i.touched >= self.since || i.touched > released,
@@ -926,6 +938,8 @@ fn put(repo: &mut Repo, mut new: Item) {
             if new.closed.is_none() {
                 (new.ci, new.conflict, new.review, new.review_requested) =
                     (old.ci, old.conflict, old.review, old.review_requested);
+                (new.base_ref, new.head_ref) = (old.base_ref.take(), old.head_ref.take());
+                new.stack = old.stack;
             }
             *old = new;
         }
@@ -958,6 +972,9 @@ fn blank(kind: Kind, id: &str, title: &str, at: i64) -> Item {
         files: vec![],
         images: 0,
         unchecked: 0,
+        base_ref: None,
+        head_ref: None,
+        stack: None,
     }
 }
 
@@ -990,9 +1007,29 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
         if closed.is_none() {
             item.review = review(text(node, "/reviewDecision"));
         }
+        item.head_ref = head(node);
         item.unchecked = unchecked_in(body).len();
     }
     item
+}
+
+fn name(node: &Value, path: &str) -> Option<String> {
+    Some(text(node, path).to_string()).filter(|name| !name.is_empty())
+}
+
+/// The branch of a PR. The one of a fork may be called like one of this repo.
+fn head(pr: &Value) -> Option<String> {
+    name(pr, "/headRefName").filter(|_| pr["isCrossRepository"] != Value::Bool(true))
+}
+
+fn stack(pr: &Value) -> Option<StackRef> {
+    let stack = StackRef {
+        number: number(pr, "/stackEntry/stack/number"),
+        position: number(pr, "/stackEntry/position"),
+        size: number(pr, "/stackEntry/stack/size"),
+        on_base: text(pr, "/stackEntry/stack/baseRefName") == text(pr, "/baseRefName"),
+    };
+    (stack.size > 0).then_some(stack)
 }
 
 fn alert(node: &Value) -> Alert {

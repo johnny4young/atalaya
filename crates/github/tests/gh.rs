@@ -298,6 +298,9 @@ esac"#
         files: vec![],
         images: 0,
         unchecked: 0,
+        base_ref: None,
+        head_ref: None,
+        stack: None,
     };
     fetch(&gh, "me", "app", &item, 1_797_979_578).unwrap().0.failures.remove(0).notes
 }

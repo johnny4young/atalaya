@@ -3,7 +3,7 @@
 mod screen;
 
 use atalaya::{Dashboard, Library, keys};
-use atalaya_core::{Lang, Repo, Snapshot};
+use atalaya_core::{Lang, Repo, Snapshot, StackRef};
 use gpui_kit::{
     test::{TestQueryExt, TestWindowExt},
     *,
@@ -205,6 +205,7 @@ fn main() {
     no_spaces();
     keyboard();
     twins();
+    stacked();
     reorder();
     if cfg!(target_os = "macos") {
         menu();
@@ -274,6 +275,39 @@ fn twins() {
     };
     let (one, other) = (line("website"), line("gateway"));
     assert!(cfg!(target_os = "windows") || one != other, "a line says which repo it is of");
+}
+
+fn stacked() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/board.json");
+    let mut board: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for item in &mut board.spaces[0].repos[0].items {
+        let position = match item.id.as_str() {
+            "320" => 1,
+            "322" => 2,
+            _ => continue,
+        };
+        item.stack = Some(StackRef { number: 1, position, size: 3, on_base: position == 1 });
+    }
+    let mut s = Screen::draw(WIDE, 900., move |window, cx| {
+        Dashboard::new(board, Library::beside(&path), Lang::Es, false, window, cx)
+    });
+    s.click("almacen: 3 PRs");
+    s.settle();
+    let row = "#320 Simplify the summary, Stack 1 de 3";
+    let badge = "Stack 1 de 3";
+    assert!(s.shows(row), "stacked PR row includes its stack position");
+    assert!(s.shows(badge), "stacked PR row shows its badge label");
+    assert!(s.shows("Stack 2 de 3"));
+    s.point(row);
+    let bare = s.drawn(None);
+    s.point(badge);
+    if let Some(bare) = bare {
+        assert_ne!(Some(bare), s.drawn(None), "hovering the badge renders its tooltip");
+    }
+    s.capture("48-stacked-tooltip");
+    s.click(badge);
+    s.load();
+    assert!(s.shows("Copiar enlace"), "clicking the badge opens the PR reader");
 }
 
 fn keyboard() {

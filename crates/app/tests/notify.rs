@@ -234,6 +234,9 @@ fn pr_item(id: &str, title: &str, ci: Option<Ci>) -> Item {
         files: vec![],
         images: 0,
         unchecked: 0,
+        base_ref: None,
+        head_ref: None,
+        stack: None,
     }
 }
 

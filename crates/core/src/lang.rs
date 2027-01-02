@@ -1,5 +1,5 @@
 //! Every word the app shows, with its languages side by side so none can be left out.
-use crate::{Ci, Column, Item, Kind, Severity, Since};
+use crate::{Ci, Column, Item, Kind, Severity, Since, StackRef};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Lang {
@@ -442,6 +442,14 @@ impl Lang {
         match self {
             Lang::En => format!("{n} of {total}"),
             Lang::Es => format!("{n} de {total}"),
+        }
+    }
+
+    pub fn stack_position(self, stack: StackRef) -> String {
+        let StackRef { position, size, .. } = stack;
+        match self {
+            Lang::En => format!("Stack {position} of {size}"),
+            Lang::Es => format!("Stack {position} de {size}"),
         }
     }
 
