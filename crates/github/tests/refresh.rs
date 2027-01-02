@@ -1618,3 +1618,81 @@ fn many_open_prs_make_the_groups_smaller() {
         assert_eq!(pulses(&fake), questions, "{open} open PRs each");
     }
 }
+
+/// Gives up on questions with more than a few of the first ten repos, as GitHub does: on all of
+/// it with a fault, or on the repos past the ones it could do.
+struct Weighs(Fake, AtomicUsize, Option<Fault>);
+
+impl Source for Weighs {
+    fn graphql(&self, query: &str) -> Result<Value, Fault> {
+        let mut answer = self.0.graphql(query)?;
+        let names = (0..10).map(|n| format!("r{n}"));
+        let asked: Vec<_> = names.filter(|r| query.contains(&format!(" {r}:"))).collect();
+        for repo in asked.iter().skip(self.1.load(SeqCst)) {
+            match &self.2 {
+                Some(fault) => return Err(fault.clone()),
+                None => answer[repo] = "Resource limits for this query exceeded.".into(),
+            }
+        }
+        Ok(answer)
+    }
+    fn rest(&self, path: &str) -> Result<String, Fault> {
+        self.0.rest(path)
+    }
+    fn picture(&self, _: &str) -> Result<Vec<u8>, Fault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_question_too_heavy_is_asked_in_smaller_groups_until_it_may_fit_again() {
+    // All of it lost asks who asks and every repo alone. In part, only the repos left out.
+    let whole = Fault::Other("gh: HTTP 502".into());
+    for (fault, questions) in [(Some(whole), [14, 16, 7, 7, 7]), (None, [10, 8, 7, 7, 7])] {
+        let (fake, mut saved) = many();
+        let fake = Weighs(fake, AtomicUsize::new(3), fault);
+        let mut asked = |now| {
+            let report = refresh(&fake, &mut saved, now, &mut |_, _| {}).unwrap();
+            assert!(report.failed.is_empty(), "{report:?}");
+            pulses(&fake.0)
+        };
+        assert_eq!([0, 1, 2, 3, 4].map(|n| asked(NOW + 60 * n)), questions);
+        // Once they fit, the groups grow back without one question lost.
+        fake.1.store(10, SeqCst);
+        assert_eq!([1, 2, 3].map(|n| asked(NOW + 60 + 3600 * n)), [5, 3, 3]);
+    }
+}
+
+#[test]
+fn a_group_that_grows_too_soon_costs_one_try_an_hour() {
+    let (fake, mut saved) = many();
+    let fake = Weighs(fake, AtomicUsize::new(5), Some(Fault::Other("gh: HTTP 502".into())));
+    let mut asked = |now| {
+        refresh(&fake, &mut saved, now, &mut |_, _| {}).unwrap();
+        pulses(&fake.0)
+    };
+    let hour: Vec<_> = (0..=61).map(|n| asked(NOW + 60 * n)).collect();
+    assert_eq!((hour[0], hour[60], hour[61]), (14, 14, 4));
+    assert!(hour[1..60].iter().all(|n| *n == 4), "{hour:?}");
+}
+
+#[test]
+fn a_fault_that_is_not_of_weight_keeps_the_groups() {
+    let part = Fault::Other("GitHub left part of the answer out".into());
+    for fault in [Fault::Offline, Fault::Limited, Fault::LoggedOut, Fault::Sso, part] {
+        let (fake, mut saved) = many();
+        let fake = Weighs(fake, AtomicUsize::new(3), Some(fault.clone()));
+        refresh(&fake, &mut saved, NOW, &mut |_, _| {}).ok();
+        fake.1.store(10, SeqCst);
+        fake.0.asked();
+        refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert_eq!(pulses(&fake.0), 3, "{fault}");
+    }
+    // Nor does one repo that is gone.
+    let (mut fake, mut saved) = many();
+    fake.answers[0].1.as_mut().unwrap()["r3"] = Value::Null;
+    for _ in 0..2 {
+        refresh(&fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        assert_eq!(pulses(&fake), 3);
+    }
+}

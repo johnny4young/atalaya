@@ -305,6 +305,15 @@ pub(crate) fn is_sso(said: &str) -> bool {
         .any(|w| low.contains(w))
 }
 
+/// GitHub ran out of time or of what one question may cost, so fewer repos in it could do.
+pub(crate) fn is_heavy(fault: &Fault) -> bool {
+    let Fault::Other(said) = fault else { return false };
+    let low = said.to_lowercase();
+    ["resource limits", "http 502", "http 504", "while executing your query"]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
 fn is_saml_error(error: &Value) -> bool {
     error.pointer("/extensions/saml_failure") == Some(&Value::Bool(true))
 }
