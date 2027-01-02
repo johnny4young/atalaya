@@ -800,9 +800,9 @@ impl Dashboard {
             _ => (Icon::Refresh, p.mid, hour.clone().unwrap_or_else(|| lang.loading().into())),
         };
         let details = freshness_details(lang, hour.as_deref(), online.fault.as_ref(), &online.gone);
-        let label = if closed { lang.connect() } else { lang.refresh() };
+        // What it shows goes in the name, because a description may be read late or not at all.
+        let label = if closed { text.clone() } else { format!("{text}, {}", lang.refresh()) };
         let chip = ui::button(p, "refresh", label, On::Ground)
-            .when(!closed, |b| b.aria_description(text.clone()))
             .px(px(control::PAD))
             .text_color(tone)
             .when(online.busy.is_some(), |d| d.opacity(0.6))

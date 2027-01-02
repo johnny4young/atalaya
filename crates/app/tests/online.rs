@@ -199,6 +199,21 @@ impl Source for Fake {
     }
 }
 
+/// The name of what refreshes, which starts with what it shows.
+fn chip(s: &mut Screen) -> String {
+    use gpui_kit::{Role, test::TestQueryExt};
+    s.with(|window, _| {
+        let buttons = window.find_all_by_role(Role::Button);
+        let names = buttons.iter().filter_map(|b| b.label());
+        names.filter(|name| name.ends_with(", Actualizar")).collect::<Vec<_>>().join(" | ")
+    })
+}
+
+fn refresh(s: &mut Screen) {
+    let chip = chip(s);
+    s.click(&chip);
+}
+
 fn main() {
     let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
     let world = World {
@@ -328,7 +343,7 @@ fn main() {
     s.settle();
     s.click("Personal");
     s.settle();
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(s.shows("Espacio: Personal") && !s.shows("taller-api: Histórico"), "it stays there");
     s.click("Espacio: Personal");
@@ -360,7 +375,7 @@ fn main() {
             (50, "FAILURE", "Luz más clara", true);
         world.asked.clear();
     }
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     s.capture("27-reading-after-refresh");
     let kept =
@@ -450,7 +465,7 @@ fn main() {
     s.load();
     assert_eq!(world.lock().unwrap().asked.len(), 1, "nothing changed: one question");
     world.lock().unwrap().down = Some(Fault::Limited);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     world.lock().unwrap().down = None;
     world.lock().unwrap().asked.clear();
@@ -461,36 +476,37 @@ fn main() {
     s.load();
     assert!(asked("rateLimit"), "going from window to window does not put it off");
     world.lock().unwrap().down = Some(Fault::Offline);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     s.capture("29-offline");
+    assert_eq!(chip(&mut s), "Sin conexión, Actualizar");
+    s.click("Idioma: Español");
+    s.settle();
+    assert!(s.shows("No connection, Refresh"));
+    s.click("Language: English");
+    s.settle();
     assert!(s.shows("faro: 1 PR fallando"));
 
     // SAML SSO shows localized remediation without closing the session or blocking refreshes.
     world.lock().unwrap().down = Some(Fault::Sso);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
-    let chip = |s: &mut Screen| {
-        s.with(|window, _| {
-            use gpui_kit::test::TestQueryExt;
-            window.find_by_label("Actualizar").description().map(str::to_string)
-        })
-    };
-    assert_eq!(chip(&mut s).as_deref(), Some("Requiere SSO"));
+    assert_eq!(chip(&mut s), "Requiere SSO, Actualizar");
     assert!(!s.shows("Conectar GitHub"));
     s.point("Hoy");
-    s.point("Actualizar");
+    let sso = chip(&mut s);
+    s.point(&sso);
     s.capture("37-sso");
     world.lock().unwrap().down = None;
     world.lock().unwrap().asked.clear();
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(asked("rateLimit"));
-    assert_ne!(chip(&mut s).as_deref(), Some("Requiere SSO"));
+    assert!(!chip(&mut s).contains("SSO"));
 
     // A session GitHub turns down is asked for again over the board, without insisting.
     world.lock().unwrap().down = Some(Fault::LoggedOut);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     world.lock().unwrap().asked.clear();
     s.after(10 * 60 * 1000);
@@ -571,7 +587,7 @@ fn main() {
         (world.down, world.changed, world.open) = (None, changed, open.to_vec());
     };
     news(60, &[7, 8]);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     s.click("faro: 2 PRs");
     s.settle();
@@ -580,7 +596,7 @@ fn main() {
     s.press("l");
     let (read, other) = if s.copied().ends_with("/7") { (7, 8) } else { (8, 7) };
     news(70, &[other]);
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     s.press("l");
     assert!(s.copied().ends_with(&format!("/{read}")), "it stays open");
@@ -629,7 +645,7 @@ fn main() {
     ana.save_own(&Own { picks, ..Own::default() }).unwrap();
     let mut s = open(&fake);
     s.load();
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     let log = std::fs::read_to_string(folder.join("atalaya.log")).unwrap();
     assert_eq!(log.matches("taller/perdido: not found").count(), 1);
@@ -656,7 +672,7 @@ fn main() {
     ana.save_own(&Own { picks: picks.into(), ..Own::default() }).unwrap();
     let mut s = open(&fake);
     s.load();
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(s.shows("Espacio: Todos") && s.shows("perdido: Aún sin leer"));
     s.after(2000);
@@ -734,12 +750,13 @@ fn main() {
     // times, because which of both ends first changes.
     for _ in 0..8 {
         world.lock().unwrap().me = "ana";
-        s.click("Actualizar");
+        refresh(&mut s);
         s.load();
         assert!(!s.shows("faro: 1 PRs"), "back in the first, her board");
         world.lock().unwrap().me = "bea";
         world.lock().unwrap().pulses = vec![Ok("ana"), Err(Fault::Offline)];
-        s.click_both("Actualizar", "Elegir repos");
+        let chip = chip(&mut s);
+        s.click_both(&chip, "Elegir repos");
         s.load();
         assert!(s.shows("faro: 1 PRs"));
         world.lock().unwrap().pulses.clear();
@@ -761,7 +778,7 @@ fn main() {
     // Each one reads it once before the changes that count.
     for me in ["bea", "ana", "bea", "ana"] {
         world.lock().unwrap().me = me;
-        s.click("Actualizar");
+        refresh(&mut s);
         s.load();
         s.click("Espacio: Todos");
         s.settle();
@@ -771,7 +788,7 @@ fn main() {
     }
     world.lock().unwrap().me = "bea";
     world.lock().unwrap().pulses = vec![Ok("bea"), Err(Fault::Offline)];
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(s.shows("Espacio: Todos"), "another account opens in it too, even unread");
     world.lock().unwrap().pulses.clear();
@@ -793,16 +810,16 @@ fn main() {
     s.load();
     assert!(!s.shows(first));
     world.lock().unwrap().version = "v99.0.0";
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(s.shows(first), "without an answer it asks again");
     world.lock().unwrap().version = "v99.1.0";
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     assert!(!s.shows(news), "it was just looked for");
     s.after(24 * 60 * 60 * 1000);
     s.load();
-    s.click("Actualizar");
+    refresh(&mut s);
     s.load();
     s.capture("30-version");
     s.click(news);
@@ -821,7 +838,8 @@ fn main() {
     let mut s = open(&fake);
     s.load();
     let read = s.drawn(Some("faro: 1 PRs"));
-    s.click_at_once("Actualizar");
+    let chip = chip(&mut s);
+    s.click_at_once(&chip);
     assert!(s.shows("faro: Cargando…"), "what is not read yet is said to be on its way");
     assert!(s.drawn(Some("faro: 1 PRs")) == read, "and what was read stays");
     s.load();
