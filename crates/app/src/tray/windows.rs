@@ -22,8 +22,8 @@ use windows_sys::Win32::{
             MF_GRAYED, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
             RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
             TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU,
-            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
-            WS_OVERLAPPED,
+            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+            WS_EX_TOOLWINDOW, WS_OVERLAPPED,
         },
     },
 };
@@ -41,6 +41,7 @@ struct WinTrayState {
     view: TrayView,
     hicon: HICON,
     added: bool,
+    destroyed: bool,
 }
 
 impl Drop for WinTrayState {
@@ -189,8 +190,35 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        // SAFETY: Detach and release the `Rc` stored in `GWLP_USERDATA` if the OS destroys the
+        // hidden window before `WindowsTray::shutdown` runs.
+        let raw =
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const RefCell<WinTrayState>;
+        if !raw.is_null() {
+            let state = unsafe { Rc::from_raw(raw) };
+            let added = state.try_borrow().is_ok_and(|s| s.added);
+            if added {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: hwnd,
+                    uID: TRAY_ID,
+                    ..Default::default()
+                };
+                // SAFETY: Remove tray icon while no `RefCell` borrow is held.
+                unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
+            }
+            if let Ok(mut s) = state.try_borrow_mut() {
+                s.added = false;
+                s.destroyed = true;
+            }
+        }
+        // SAFETY: Default window procedure for unhandled messages.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     // SAFETY: `GWLP_USERDATA` holds a strong `Rc<RefCell<WinTrayState>>` pointer until cleared
-    // in `shutdown`. Cloning the `Rc` keeps `WinTrayState` alive across nested Win32 calls.
+    // in `shutdown` or `WM_NCDESTROY`. Cloning the `Rc` keeps `WinTrayState` alive across nested
+    // Win32 calls.
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<WinTrayState>;
     if !ptr.is_null() {
         let state = unsafe {
@@ -291,6 +319,7 @@ impl WindowsTray {
                 view,
                 hicon,
                 added: true,
+                destroyed: false,
             }));
             let raw = Rc::into_raw(Rc::clone(&state));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
@@ -305,6 +334,11 @@ impl TrayBackend for WindowsTray {
             return;
         }
         let Some(state) = self.state.clone() else { return };
+        if state.borrow().destroyed {
+            self.hwnd = null_mut();
+            self.state = None;
+            return;
+        }
         let png = icon::png_icon(view.summary.level, &view.freshness);
         let next_icon = create_hicon(&png);
         let (old_icon, hicon, tip, added) = {
@@ -330,6 +364,12 @@ impl TrayBackend for WindowsTray {
 
     fn shutdown(&mut self) {
         if self.hwnd.is_null() {
+            self.state = None;
+            return;
+        }
+        if self.state.as_ref().is_some_and(|s| s.borrow().destroyed) {
+            self.hwnd = null_mut();
+            self.state = None;
             return;
         }
         // SAFETY: Detach `GWLP_USERDATA` before destroying window; `Rc` refcount ensures any
