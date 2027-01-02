@@ -1,4 +1,6 @@
-use crate::{Fault, Pick, Source, incomplete, login, nodes, number, part, quote, text, when};
+use crate::{
+    Fault, Pick, Source, gh::is_heavy, incomplete, login, nodes, number, part, quote, text, when,
+};
 use atalaya_core::{
     Alert, Ci, Item, Kind, Repo, Review, Severity, Snapshot, Space, StackRef, github, iso,
     oldest_shown, unchecked_in,
@@ -6,6 +8,7 @@ use atalaya_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Mutex, OnceLock},
 };
@@ -36,6 +39,9 @@ const MOST_OPEN: usize = 150;
 /// Repos that may fail alone in one refresh. After them, the next question GitHub gives up on is
 /// the last one.
 const MOST_ALONE: usize = 5;
+/// How long to wait before trying a larger question again when the last try was too heavy. Each
+/// time it is, twice as long.
+const LARGER_AFTER: std::ops::RangeInclusive<i64> = 2 * 60..=30 * 60;
 
 /// How far a repo is known, in GitHub's own words. Empty means not at all.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -74,6 +80,28 @@ pub struct Saved {
     /// Repos that failed even alone, and when. They are asked about last, each by itself.
     #[serde(skip)]
     pub stuck: BTreeMap<String, i64>,
+    /// Repos that GitHub gave up on together with others, though not alone.
+    #[serde(skip)]
+    pub narrow: BTreeMap<String, Fit>,
+}
+
+/// How many repos go in one question with this one.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fit {
+    most: usize,
+    last: Last,
+    /// When `most` last went down, and how long it stays there.
+    since: i64,
+    wait: i64,
+}
+
+/// How the last question went.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Last {
+    Well,
+    TooHeavy,
+    /// Well, so the next one is larger.
+    Grown,
 }
 
 #[derive(Default, Debug)]
@@ -98,6 +126,7 @@ impl Saved {
             marks: BTreeMap::new(),
             mine_at: 0,
             stuck: BTreeMap::new(),
+            narrow: BTreeMap::new(),
         }
     }
 
@@ -125,6 +154,7 @@ impl Saved {
         };
         self.marks.retain(|key, _| chosen(key));
         self.stuck.retain(|key, _| chosen(key));
+        self.narrow.retain(|key, _| chosen(key));
         let changed = arrange(&mut self.board, &self.me, picks);
         if changed {
             // What the user did in a repo that left is now a collaboration.
@@ -221,7 +251,8 @@ pub fn refresh(
             (format!("{owner}/{repo}"), query, open.min(*CHECKED.end()))
         })
         .collect();
-    let (me, mut report, parts) = pulse(source, &saved.me, &asks, &mut saved.stuck, now)?;
+    let (me, mut report, parts) =
+        pulse(source, &saved.me, &asks, &mut saved.stuck, &mut saved.narrow, now)?;
 
     let mut jobs: Vec<_> = places
         .iter()
@@ -332,12 +363,14 @@ type Ask = (String, String, usize);
 type Parts = Vec<Result<Value, Fault>>;
 
 /// Who asks, and what came about each repo. A repo GitHub gives up on together with others is
-/// asked about alone, so it does not hide them. Any other fault stops everything.
+/// asked about alone, so it does not hide them. When all of them do well alone, they were too many
+/// for one question. Any other fault stops everything.
 fn pulse(
     source: &dyn Source,
     me: &str,
     asks: &[Ask],
     stuck: &mut BTreeMap<String, i64>,
+    narrow: &mut BTreeMap<String, Fit>,
     now: i64,
 ) -> Result<(String, Report, Parts), Fault> {
     let (mut me, mut report) = (me.to_string(), Report::default());
@@ -365,29 +398,51 @@ fn pulse(
     }
     let mut order: Vec<usize> = (0..asks.len()).collect();
     // The one that waits the longest first, so all have their turn.
-    order.sort_by_key(|&n| stuck.get(&asks[n].0));
+    order.sort_by_key(|&n| (stuck.get(&asks[n].0), Reverse(room(narrow, &asks[n]))));
     let (well, ill) = order.split_at(order.partition_point(|&n| !stuck.contains_key(&asks[n].0)));
     let mut parts: Vec<Option<Result<Value, Fault>>> = vec![None; asks.len()];
     let (mut alone, mut answered, mut last) = (0, asks.is_empty(), incomplete());
-    for group in together(well, asks).chain(ill.chunks(1)) {
+    let groups: Vec<_> = together(well, asks, narrow).chain(ill.chunks(1)).collect();
+    for group in groups {
         if alone >= MOST_ALONE && stuck.contains_key(&asks[group[0]].0) {
             break;
         }
+        let known = narrow.clone();
         let found = match ask(group) {
             Err(fault @ (Fault::Other(_) | Fault::Sso)) => {
                 last = fault.clone();
                 if alone >= MOST_ALONE {
                     break;
                 }
+                // Noted before asking more, because any of it may stop the refresh.
+                if group.len() > 1 && is_heavy(&fault) {
+                    shrink(narrow, asks, group, group, now);
+                }
                 // If not even who asks is answered, the trouble is not in a repo.
-                if group.len() > 1 {
-                    ask(&[])?;
+                let first = !answered && alone == 0 && !stuck.contains_key(&asks[group[0]].0);
+                if (group.len() > 1 || first)
+                    && let Err(fault) = ask(&[])
+                {
+                    if fault.reach() == 0 {
+                        *narrow = known;
+                    }
+                    return Err(fault);
                 }
                 vec![Err(fault); group.len()]
             }
             found => {
                 answered = true;
-                found?
+                let found = found?;
+                let left = |&(_, found): &(&usize, &Result<Value, Fault>)| {
+                    found.as_ref().is_err_and(is_heavy)
+                };
+                let left: Vec<_> = group.iter().zip(&found).filter(left).map(|(&n, _)| n).collect();
+                if left.is_empty() {
+                    grow(narrow, asks, group, now);
+                } else if group.len() > 1 && alone < MOST_ALONE {
+                    shrink(narrow, asks, group, &left, now);
+                }
+                found
             }
         };
         for (&n, mut found) in group.iter().zip(found) {
@@ -405,6 +460,8 @@ fn pulse(
             match &found {
                 Err(fault @ (Fault::Other(_) | Fault::Sso)) if again || group.len() == 1 => {
                     alone += 1;
+                    // It explains the fault by itself, and is out of the next groups.
+                    narrow.clone_from(&known);
                     last = fault.clone();
                     stuck.insert(key.clone(), now);
                 }
@@ -423,13 +480,62 @@ fn pulse(
     Ok((me, report, parts))
 }
 
+fn room(narrow: &BTreeMap<String, Fit>, ask: &Ask) -> usize {
+    narrow.get(&ask.0).map_or(TOGETHER, |fit| fit.most.min(TOGETHER))
+}
+
+/// After a question that was too heavy twice, or once just after growing: GitHub may only have
+/// stumbled. The repos it left out go apart from the ones it answered about, or else in halves.
+fn shrink(
+    narrow: &mut BTreeMap<String, Fit>,
+    asks: &[Ask],
+    group: &[usize],
+    left: &[usize],
+    now: i64,
+) {
+    for n in group {
+        let new = Fit { most: TOGETHER, last: Last::Well, since: now, wait: 0 };
+        let fit = narrow.entry(asks[*n].0.clone()).or_insert(new);
+        if fit.last == Last::Well {
+            fit.last = Last::TooHeavy;
+            continue;
+        }
+        let most = match group.len() - left.len() {
+            0 => group.len() / 2,
+            _ if left.contains(n) => left.len(),
+            well => well,
+        };
+        let longer = (fit.wait * 2).clamp(*LARGER_AFTER.start(), *LARGER_AFTER.end());
+        let wait = if fit.last == Last::Grown { longer } else { 0 };
+        *fit = Fit { most, last: Last::Well, since: now, wait };
+    }
+}
+
+/// After a question that was answered whole.
+fn grow(narrow: &mut BTreeMap<String, Fit>, asks: &[Ask], group: &[usize], now: i64) {
+    for &n in group {
+        let Some(fit) = narrow.get_mut(&asks[n].0) else { continue };
+        fit.last = Last::Well;
+        if fit.most >= TOGETHER {
+            narrow.remove(&asks[n].0);
+        } else if !(0..fit.wait).contains(&(now - fit.since)) {
+            (fit.most, fit.last) = (fit.most * 2, Last::Grown);
+        }
+    }
+}
+
 /// The repos of each question: as many as fit without too many of them or of their open PRs.
-fn together<'a>(mut rest: &'a [usize], asks: &'a [Ask]) -> impl Iterator<Item = &'a [usize]> {
+fn together<'a>(
+    mut rest: &'a [usize],
+    asks: &'a [Ask],
+    narrow: &BTreeMap<String, Fit>,
+) -> impl Iterator<Item = &'a [usize]> {
     std::iter::from_fn(move || {
-        let mut open = 0;
-        let fits = rest.iter().take(TOGETHER).take_while(|&&n| {
+        let (mut open, mut most) = (0, TOGETHER);
+        let fits = rest.iter().enumerate().take_while(|&(before, &n)| {
             open += asks[n].2;
-            open <= MOST_OPEN
+            most = most.min(room(narrow, &asks[n]));
+            open <= MOST_OPEN && before < most
         });
         let (group, left) = rest.split_at(fits.count());
         rest = left;
