@@ -407,25 +407,26 @@ fn pulse(
         if alone >= MOST_ALONE && stuck.contains_key(&asks[group[0]].0) {
             break;
         }
-        let (known, before) = (narrow.clone(), alone);
+        let known = narrow.clone();
         let found = match ask(group) {
             Err(fault @ (Fault::Other(_) | Fault::Sso)) => {
                 last = fault.clone();
                 if alone >= MOST_ALONE {
                     break;
                 }
-                if group.len() > 1 {
-                    // Noted before asking more, because any of it may stop the refresh.
-                    if is_heavy(&fault) {
-                        shrink(narrow, asks, group, group, now);
+                // Noted before asking more, because any of it may stop the refresh.
+                if group.len() > 1 && is_heavy(&fault) {
+                    shrink(narrow, asks, group, group, now);
+                }
+                // If not even who asks is answered, the trouble is not in a repo.
+                let first = !answered && alone == 0 && !stuck.contains_key(&asks[group[0]].0);
+                if (group.len() > 1 || first)
+                    && let Err(fault) = ask(&[])
+                {
+                    if fault.reach() == 0 {
+                        *narrow = known;
                     }
-                    // If not even who asks is answered, the trouble is not in a repo.
-                    if let Err(fault) = ask(&[]) {
-                        if fault.reach() == 0 {
-                            *narrow = known;
-                        }
-                        return Err(fault);
-                    }
+                    return Err(fault);
                 }
                 vec![Err(fault); group.len()]
             }
@@ -459,6 +460,8 @@ fn pulse(
             match &found {
                 Err(fault @ (Fault::Other(_) | Fault::Sso)) if again || group.len() == 1 => {
                     alone += 1;
+                    // It explains the fault by itself, and is out of the next groups.
+                    narrow.clone_from(&known);
                     last = fault.clone();
                     stuck.insert(key.clone(), now);
                 }
@@ -468,10 +471,6 @@ fn pulse(
                 }
             }
             parts[n] = Some(found);
-        }
-        // One that fails alone too explains the fault by itself, and is out of the next groups.
-        if alone > before {
-            *narrow = known;
         }
     }
     if !answered {

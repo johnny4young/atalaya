@@ -1637,8 +1637,8 @@ struct Weighs {
     minute: i64,
     /// Requests, where `gh` sends again each question that fails whole.
     sent: AtomicUsize,
-    /// Requests until GitHub asks for a pause.
-    pause: usize,
+    /// Requests until nothing more is answered, and why.
+    pause: (usize, Fault),
 }
 
 impl Weighs {
@@ -1646,7 +1646,7 @@ impl Weighs {
         let (fake, saved) = quiet(repos);
         let fault = Fault::Other("gh: HTTP 502".into());
         let sent = AtomicUsize::new(0);
-        (Self { fake, left, fault, minute: 0, sent, pause: usize::MAX }, saved)
+        (Self { fake, left, fault, minute: 0, sent, pause: (usize::MAX, Fault::Limited) }, saved)
     }
 
     /// The requests of one refresh, and whether it ended well.
@@ -1663,8 +1663,8 @@ impl Source for Weighs {
         if !query.contains("rateLimit") {
             return self.fake.graphql(query);
         }
-        if self.sent.fetch_add(1, SeqCst) >= self.pause {
-            return Err(Fault::Limited);
+        if self.sent.fetch_add(1, SeqCst) >= self.pause.0 {
+            return Err(self.pause.1.clone());
         }
         let asked: Vec<usize> = query
             .split(" r")
@@ -1738,12 +1738,12 @@ fn remembering_heavy_questions_never_costs_clearly_more_than_forgetting_them() {
 fn what_was_too_heavy_is_known_after_a_refresh_that_stops() {
     let (mut source, mut saved) = Weighs::new(10, |_, repos| past(5, repos));
     // It stops while the repos are asked about one by one.
-    source.pause = 7;
+    source.pause.0 = 7;
     assert_eq!([0, 1].map(|at| source.refresh(&mut saved, at).1), [false; 2]);
     // Hours without an answer say nothing of the size.
-    source.pause = 0;
+    source.pause.0 = 0;
     assert_eq!([60, 120, 180].map(|at| source.refresh(&mut saved, at).1), [false; 3]);
-    source.pause = usize::MAX;
+    source.pause.0 = usize::MAX;
     // Two groups of five, a try with all ten, and five again.
     let sent = [181, 182, 183].map(|at| source.refresh(&mut saved, at).0);
     assert_eq!(sent, [2, 13, 2]);
@@ -1774,4 +1774,33 @@ fn repos_that_fail_alone_do_not_shrink_the_group_they_were_in() {
     refresh(&fake, &mut saved, NOW + 2, &mut |_, _| {}).unwrap();
     // Three groups with the rest, and each of the two alone.
     assert_eq!(pulses(&fake), 5);
+}
+
+#[test]
+fn a_repo_that_fails_alone_keeps_the_group_when_the_refresh_stops_after_it() {
+    let (mut source, mut saved) = Weighs::new(10, |at, repos| match at {
+        0..3 => past(5, repos),
+        3 if repos.contains(&3) => repos.to_vec(),
+        _ => vec![],
+    });
+    // Ten go together again at the last one, which stops just after the fourth repo fails alone.
+    let sent = [0, 1, 2].map(|at| source.refresh(&mut saved, at).0);
+    assert_eq!(sent, [13, 13, 2]);
+    source.pause.0 = 8;
+    assert!(!source.refresh(&mut saved, 3).1 && saved.stuck.len() == 1);
+    source.pause.0 = usize::MAX;
+    assert_eq!(source.refresh(&mut saved, 4).0, 2, "nine together and the one that failed");
+}
+
+#[test]
+fn when_github_is_down_repos_that_go_alone_are_not_blamed() {
+    let (mut source, mut saved) = Weighs::new(10, |_, repos| past(1, repos));
+    for at in 0..6 {
+        source.refresh(&mut saved, at);
+    }
+    source.pause = (0, source.fault.clone());
+    assert_eq!(source.refresh(&mut saved, 6), (2, false), "a repo and who asks");
+    assert!(saved.stuck.is_empty());
+    source.pause.0 = usize::MAX;
+    assert_eq!(source.refresh(&mut saved, 7).0, 10, "each was going alone");
 }
