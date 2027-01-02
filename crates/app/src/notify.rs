@@ -147,8 +147,8 @@ pub fn build(lang: Lang, notices: &[Notice], now: i64) -> Option<SystemNotificat
     Some(notification)
 }
 
-// Escape XML-like characters for Linux D-Bus daemons that interpret body markup.
-fn escape_body(s: &str) -> String {
+// Escape XML-like characters for Linux D-Bus daemons that interpret body/tooltip markup.
+pub(crate) fn escape_markup(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -162,7 +162,7 @@ fn escape_body(s: &str) -> String {
 }
 
 fn body_for_platform(body: String) -> String {
-    if cfg!(all(unix, not(target_os = "macos"))) { escape_body(&body) } else { body }
+    if cfg!(all(unix, not(target_os = "macos"))) { escape_markup(&body) } else { body }
 }
 
 fn find_target(
@@ -256,12 +256,12 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_ID, ENABLED_TAG, body_for_platform, build, enabled, escape_body};
+    use super::{APP_ID, ENABLED_TAG, body_for_platform, build, enabled, escape_markup};
     use atalaya_core::{Lang, Notice, Severity};
 
     #[test]
     fn escapes_markup_only_on_linux_body_path() {
-        assert_eq!(escape_body("a & <b>c</b>"), "a &amp; &lt;b&gt;c&lt;/b&gt;");
+        assert_eq!(escape_markup("a & <b>c</b>"), "a &amp; &lt;b&gt;c&lt;/b&gt;");
         let pr = Notice::PrFailing {
             owner: "ana".into(),
             repo: "api".into(),

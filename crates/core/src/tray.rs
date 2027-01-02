@@ -23,7 +23,6 @@ pub struct TraySummary {
     pub overflow: usize,
     pub badge: Option<String>,
     pub summary_text: String,
-    pub tooltip: String,
 }
 
 impl TraySummary {
@@ -80,8 +79,7 @@ impl TraySummary {
             (0, a) => lang.repos_to_check(a),
             (b, a) => format!("{} · {}", lang.repos_failing(b), lang.repos_to_check(a)),
         };
-        let tooltip = format!("Atalaya — {summary_text}");
-        Self { level, bad, attention, repos, overflow, badge, summary_text, tooltip }
+        Self { level, bad, attention, repos, overflow, badge, summary_text }
     }
 }
 
@@ -154,11 +152,9 @@ mod tests {
         assert_eq!(en.badge, None);
         assert!(en.repos.is_empty());
         assert_eq!(en.summary_text, "No warnings");
-        assert_eq!(en.tooltip, "Atalaya — No warnings");
 
         let es = TraySummary::from_snapshot(&snap, &clock(Lang::Es));
         assert_eq!(es.summary_text, "Sin avisos");
-        assert_eq!(es.tooltip, "Atalaya — Sin avisos");
     }
 
     #[test]
@@ -198,13 +194,11 @@ mod tests {
         assert_eq!((en.bad, en.attention), (2, 1));
         assert_eq!(en.badge.as_deref(), Some("2·1"));
         assert_eq!(en.summary_text, "2 projects failing · 1 project to check");
-        assert_eq!(en.tooltip, "Atalaya — 2 projects failing · 1 project to check");
         assert_eq!(en.repos.len(), 3);
 
         let es = TraySummary::from_snapshot(&snap, &clock(Lang::Es));
         assert_eq!(es.badge.as_deref(), Some("2·1"));
         assert_eq!(es.summary_text, "2 proyectos con fallas · 1 proyecto por atender");
-        assert_eq!(es.tooltip, "Atalaya — 2 proyectos con fallas · 1 proyecto por atender");
     }
 
     #[test]

@@ -54,6 +54,8 @@ struct Builder<'a> {
     /// Lines say who did it; off under a heading that already does.
     names: bool,
     out: Vec<Line>,
+    /// Indices in `out` of partial-alert notes already covered by `signals()` on fallback.
+    partial_alert_notes: HashSet<usize>,
 }
 
 pub fn lines(
@@ -68,7 +70,15 @@ pub fn lines(
     let repos: Vec<usize> = (0..space.own().len())
         .filter(|&r| repo.is_none_or(|name| space.repos[r].name == name))
         .collect();
-    let mut b = Builder { space, clock, flipped, all: repo.is_none(), names: true, out: vec![] };
+    let mut b = Builder {
+        space,
+        clock,
+        flipped,
+        all: repo.is_none(),
+        names: true,
+        out: vec![],
+        partial_alert_notes: HashSet::new(),
+    };
     match view {
         View::Status => {
             b.status(&repos);
@@ -83,7 +93,11 @@ pub fn lines(
     }
     // A note about the alerts must not stand in for what needs a look.
     if view == View::Status && b.out.iter().all(|l| matches!(l, Line::Note(_))) {
-        let notes = std::mem::take(&mut b.out);
+        let notes: Vec<_> = std::mem::take(&mut b.out)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, line)| (!b.partial_alert_notes.contains(&i)).then_some(line))
+            .collect();
         b.signals(&repos);
         b.out.extend(notes);
     }
@@ -281,6 +295,7 @@ impl<'a> Builder<'a> {
         for repo in repos.iter().map(|&r| &space.repos[r]) {
             if let Some(total) = repo.alerts_total {
                 let note = lang.alerts_showing(repo.alerts.len(), total);
+                self.partial_alert_notes.insert(self.out.len());
                 self.out.push(Line::Note(if self.all {
                     format!("{}: {note}", repo.name)
                 } else {

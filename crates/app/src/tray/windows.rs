@@ -40,7 +40,6 @@ struct WinTrayState {
     taskbar_created: u32,
     view: TrayView,
     hicon: HICON,
-    added: bool,
     destroyed: bool,
 }
 
@@ -197,19 +196,15 @@ unsafe extern "system" fn wnd_proc(
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const RefCell<WinTrayState>;
         if !raw.is_null() {
             let state = unsafe { Rc::from_raw(raw) };
-            let added = state.try_borrow().is_ok_and(|s| s.added);
-            if added {
-                let nid = NOTIFYICONDATAW {
-                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                    hWnd: hwnd,
-                    uID: TRAY_ID,
-                    ..Default::default()
-                };
-                // SAFETY: Remove tray icon while no `RefCell` borrow is held.
-                unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
-            }
+            let nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: TRAY_ID,
+                ..Default::default()
+            };
+            // SAFETY: Remove tray icon while no `RefCell` borrow is held.
+            unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
             if let Ok(mut s) = state.try_borrow_mut() {
-                s.added = false;
                 s.destroyed = true;
             }
         }
@@ -233,8 +228,7 @@ unsafe extern "system" fn wnd_proc(
             };
             let nid = notify_data(hwnd, hicon, &tip);
             // SAFETY: Re-register icon after Explorer restarts (no `RefCell` borrow held).
-            let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 };
-            state.borrow_mut().added = added;
+            unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
             return 0;
         }
         if msg == WM_TRAY {
@@ -318,7 +312,6 @@ impl WindowsTray {
                 taskbar_created,
                 view,
                 hicon,
-                added: true,
                 destroyed: false,
             }));
             let raw = Rc::into_raw(Rc::clone(&state));
@@ -341,7 +334,7 @@ impl TrayBackend for WindowsTray {
         }
         let png = icon::png_icon(view.summary.level, &view.freshness);
         let next_icon = create_hicon(&png);
-        let (old_icon, hicon, tip, added) = {
+        let (old_icon, hicon, tip) = {
             let mut s = state.borrow_mut();
             let old_icon = if !next_icon.is_null() {
                 std::mem::replace(&mut s.hicon, next_icon)
@@ -349,13 +342,14 @@ impl TrayBackend for WindowsTray {
                 null_mut()
             };
             s.view = view.clone();
-            (old_icon, s.hicon, s.view.tooltip_text(), s.added)
+            (old_icon, s.hicon, s.view.tooltip_text())
         };
         let nid = notify_data(self.hwnd, hicon, &tip);
-        let op = if added { NIM_MODIFY } else { NIM_ADD };
         // SAFETY: No `RefCell` borrow held across Win32 shell call.
-        let ok = unsafe { Shell_NotifyIconW(op, &nid) != 0 };
-        state.borrow_mut().added = ok;
+        super::update_shell_icon(
+            || unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) != 0 },
+            || unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 },
+        );
         if !old_icon.is_null() {
             // SAFETY: `old_icon` is no longer referenced by `NOTIFYICONDATAW` or `WinTrayState`.
             unsafe { DestroyIcon(old_icon) };

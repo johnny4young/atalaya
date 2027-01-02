@@ -212,7 +212,7 @@ impl Dashboard {
             self.close_commands(window, cx);
         }
         match run {
-            Run::Refresh => self.refresh(window, cx),
+            Run::Refresh => self.refresh(cx),
             Run::Repos if self.picker.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
             Run::Notifications => self.toggle_notifications(cx),
@@ -233,7 +233,7 @@ impl Dashboard {
     }
 
     /// What GitHub has now, or the way to connect when it is closed.
-    pub(crate) fn refresh(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         match self.online.as_ref().map(|s| matches!(s.read(cx).access, Access::Closed(_))) {
             Some(true) => self.show_connect(cx),
             Some(false) => self.sync(cx),
