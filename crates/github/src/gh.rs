@@ -345,6 +345,17 @@ fn reason(said: &str) -> Option<&str> {
     said.trim().lines().find(|line| !line.starts_with(ENDING))
 }
 
+/// Client used for GitHub pictures: HTTPS-only, manual redirects, bounded total time.
+fn picture_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(40)))
+        .user_agent("atalaya")
+        .build()
+        .into()
+}
+
 /// Why a picture did not come. `Offline` is worth asking again, also when a server stumbled.
 fn lost(error: ureq::Error) -> Fault {
     use ureq::Error::{ConnectionFailed, HostNotFound, Io, StatusCode, Timeout};
@@ -410,13 +421,7 @@ impl Source for Gh {
     }
 
     fn picture(&self, url: &str) -> Result<Vec<u8>, Fault> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(40)))
-            .user_agent("atalaya")
-            .build()
-            .into();
+        let agent = picture_agent();
         let mut at = url.to_string();
         // By hand, so no step leaves GitHub.
         for _ in 0..HOPS {
@@ -649,6 +654,31 @@ mod tests {
         );
         assert_eq!(lost(ureq::Error::StatusCode(503)), Fault::Offline);
         assert!(matches!(lost(ureq::Error::StatusCode(404)), Fault::Other(_)));
+    }
+
+    #[test]
+    fn picture_agent_redacts_query_secrets_on_uri_errors() {
+        let agent = picture_agent();
+        let user = "octocat-user";
+        let cred = "placeholder-cred-0001";
+        let marker = "signed-query-value-0001";
+        for bad in [
+            format!("http://private-user-images.githubusercontent.com/pic.png?jwt={marker}"),
+            format!(
+                "http://{user}:{cred}@private-user-images.githubusercontent.com/pic.png?jwt={marker}"
+            ),
+            format!("private-user-images.githubusercontent.com/pic.png?jwt={marker}"),
+        ] {
+            let err = agent.get(&bad).call().expect_err("invalid picture URI must fail");
+            match lost(err) {
+                Fault::Other(msg) => {
+                    for sensitive in [user, cred, marker, "pic.png"] {
+                        assert!(!msg.contains(sensitive), "URI error leaked {sensitive}: {msg}");
+                    }
+                }
+                other => panic!("expected Fault::Other for {bad}, got {other:?}"),
+            }
+        }
     }
 
     #[cfg(unix)]
