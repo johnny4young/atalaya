@@ -377,7 +377,7 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert_eq!(Level::of(&low_signals), Level::Attention);
     assert_eq!(low_signals[0].text, "200 of 240 alerts");
 
-    // 0 loaded but total > 0 -> never green "No warnings".
+    // 0 loaded but total > 0 -> never green "No warnings", and no duplicate partial-alert note.
     let empty_truncated = Repo {
         alerts: vec![],
         alerts_total: Some(5),
@@ -390,16 +390,26 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     assert_eq!(empty_signals[0].text, "0 de 5 alertas");
     let failing = Repo { main_failing: true, ..empty_truncated.clone() };
     let failing = Space { name: "s".into(), owner: "s".into(), repos: vec![failing], group: false };
-    let panel =
+    let panel_es =
         lines(&failing, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
-    let Line::Note(main) = &panel[0] else { panic!("{panel:?}") };
-    assert_eq!(main.to_lowercase(), es.lang.main_failing().to_lowercase(), "{panel:?}");
+    assert_eq!(
+        panel_es,
+        vec![Line::Note("Main está fallando".into()), Line::Note("0 de 5 alertas".into())]
+    );
+    let panel_en =
+        lines(&failing, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert_eq!(
+        panel_en,
+        vec![Line::Note("Main is failing".into()), Line::Note("0 of 5 alerts".into())]
+    );
     let empty_space =
         Space { name: "s".into(), owner: "s".into(), repos: vec![empty_truncated], group: false };
-    let empty_panel =
+    let empty_panel_es =
         lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
-    assert!(empty_panel.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())));
-    assert!(!empty_panel.contains(&Line::Note("Sin avisos".into())));
+    assert_eq!(empty_panel_es, vec![Line::Note("0 de 5 alertas".into())]);
+    let empty_panel_en =
+        lines(&empty_space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert_eq!(empty_panel_en, vec![Line::Note("0 of 5 alerts".into())]);
 
     // Legacy JSON without alerts_total or Alert.number still deserializes cleanly.
     let legacy: Repo = serde_json::from_value(json!({
@@ -411,6 +421,177 @@ fn truncated_alerts_show_in_signals_and_folded_security() {
     .unwrap();
     assert_eq!(legacy.alerts_total, None);
     assert_eq!(legacy.alerts[0].number, None);
+}
+
+#[test]
+fn truncated_alerts_status_fallback_deduplicates_partial_notes() {
+    let en = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::En);
+    let es = Clock::new(NOW, NOW - 4 * 3600, TimeZone::UTC, Lang::Es);
+
+    // Single-repo fallback preserves other signals and non-partial coverage notes.
+    let single_cases = [
+        (
+            Repo {
+                main_failing: true,
+                release_pending: true,
+                ahead: 2,
+                alerts_on: false,
+                alerts_hidden: false,
+                alerts_total: Some(5),
+                ..repo("a", json!([]))
+            },
+            vec![
+                Line::Note("Main is failing".into()),
+                Line::Note("2 unreleased".into()),
+                Line::Note("0 of 5 alerts".into()),
+                Line::Note("Alerts are off".into()),
+            ],
+        ),
+        (
+            Repo {
+                alerts_hidden: true,
+                unread: false,
+                alerts_total: Some(3),
+                ..repo("a", json!([]))
+            },
+            vec![
+                Line::Note("0 of 3 alerts".into()),
+                Line::Note("Security alerts not visible".into()),
+            ],
+        ),
+        (
+            Repo {
+                unread: true,
+                alerts_hidden: false,
+                alerts_total: Some(4),
+                ..repo("a", json!([]))
+            },
+            vec![Line::Note("0 of 4 alerts".into()), Line::Note("Not read yet".into())],
+        ),
+    ];
+    for (r, expected) in single_cases {
+        let space = Space { name: "s".into(), owner: "s".into(), repos: vec![r], group: false };
+        let panel =
+            lines(&space, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+        assert_eq!(panel, expected);
+    }
+
+    // All-repo fallback keeps signals grouped by repo, retains coverage notes, and avoids
+    // duplicate partial-alert notes in both panel lines and list_markdown.
+    let all_space = Space {
+        name: "s".into(),
+        owner: "s".into(),
+        repos: vec![
+            Repo {
+                main_failing: true,
+                alerts_hidden: false,
+                unread: false,
+                alerts_total: Some(5),
+                ..repo("a", json!([]))
+            },
+            Repo {
+                alerts_hidden: true,
+                unread: false,
+                alerts_total: Some(3),
+                ..repo("b", json!([]))
+            },
+            Repo { unread: true, alerts_on: false, alerts_hidden: false, ..repo("c", json!([])) },
+        ],
+        group: false,
+    };
+    let all_panel =
+        lines(&all_space, None, View::Status, Since::LastVisit, &en, &Default::default());
+    assert_eq!(
+        all_panel,
+        vec![
+            Line::Note("a, main is failing".into()),
+            Line::Note("a, 0 of 5 alerts".into()),
+            Line::Note("b, 0 of 3 alerts".into()),
+            Line::Note("Not read yet: c".into()),
+            Line::Note("Alerts are off: c".into()),
+            Line::Note("Security alerts not visible: b".into()),
+        ]
+    );
+    let markdown = list_markdown(&all_panel, &all_space);
+    assert!(!markdown.contains("Showing "), "markdown must not duplicate partial note: {markdown}");
+    assert_eq!(markdown.matches("0 of 5 alerts").count(), 1, "{markdown}");
+    assert_eq!(markdown.matches("0 of 3 alerts").count(), 1, "{markdown}");
+
+    // Non-fallback single-repo view (another section present) keeps alerts_showing once.
+    let old_issue = json!({
+        "kind": "issue", "id": "9", "title": "stale",
+        "opened": NOW - 40 * 86_400, "touched": NOW - 40 * 86_400, "files": [],
+    });
+    let with_section = Space {
+        name: "s".into(),
+        owner: "s".into(),
+        repos: vec![Repo {
+            alerts_hidden: false,
+            unread: false,
+            alerts_total: Some(5),
+            ..repo("a", json!([old_issue]))
+        }],
+        group: false,
+    };
+    let non_fallback_en =
+        lines(&with_section, Some("a"), View::Status, Since::LastVisit, &en, &Default::default());
+    assert!(
+        non_fallback_en.contains(&Line::Note("Showing 0 of 5 open alerts".into())),
+        "{non_fallback_en:?}"
+    );
+    assert!(
+        !non_fallback_en.contains(&Line::Note("0 of 5 alerts".into())),
+        "signals fallback must not run when another section exists: {non_fallback_en:?}"
+    );
+    let non_fallback_es =
+        lines(&with_section, Some("a"), View::Status, Since::LastVisit, &es, &Default::default());
+    assert!(
+        non_fallback_es.contains(&Line::Note("Mostrando 0 de 5 alertas abiertas".into())),
+        "{non_fallback_es:?}"
+    );
+
+    // Non-fallback All-repo view (another repo has a loaded alert) keeps a's alerts_showing note.
+    let loaded_alert = Alert {
+        number: Some(1),
+        package: "openssl".into(),
+        severity: Severity::High,
+        fixed_in: Some("3.0.14".into()),
+        title: "Buffer issue".into(),
+    };
+    let mixed_space = Space {
+        name: "s".into(),
+        owner: "s".into(),
+        repos: vec![
+            Repo {
+                alerts_hidden: false,
+                unread: false,
+                alerts_total: Some(5),
+                ..repo("a", json!([]))
+            },
+            Repo {
+                alerts_hidden: false,
+                unread: false,
+                alerts: vec![loaded_alert],
+                ..repo("b", json!([]))
+            },
+        ],
+        group: false,
+    };
+    let mixed_panel =
+        lines(&mixed_space, None, View::Status, Since::LastVisit, &en, &Default::default());
+    assert!(
+        mixed_panel.iter().any(|l| matches!(l, Line::Section { key, .. } if key == "security")),
+        "{mixed_panel:?}"
+    );
+    assert_eq!(
+        mixed_panel
+            .iter()
+            .filter(|l| **l == Line::Note("a: Showing 0 of 5 open alerts".into()))
+            .count(),
+        1,
+        "{mixed_panel:?}"
+    );
+    assert!(!mixed_panel.contains(&Line::Note("a, 0 of 5 alerts".into())), "{mixed_panel:?}");
 }
 
 fn fix_said(fixes: &[Option<&str>]) -> String {
