@@ -315,6 +315,18 @@ fn yes() -> bool {
 }
 
 impl Snapshot {
+    /// Own repositories across real spaces, skipping virtual spaces and unread placeholders.
+    pub fn own_repos(&self) -> impl Iterator<Item = (&str, &Repo)> {
+        self.spaces.iter().filter(|space| !space.is_virtual()).flat_map(|space| {
+            space
+                .own()
+                .iter()
+                .enumerate()
+                .filter(|(_, repo)| !repo.unread)
+                .map(move |(r, repo)| (space.owner_of(r), repo))
+        })
+    }
+
     /// Puts first a space with the repos of all the others, when there are several.
     /// Call `gather_groups` after `gather` so custom groups stay appended at the end.
     pub fn gather(&mut self) {

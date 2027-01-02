@@ -46,6 +46,7 @@ enum Run {
     Refresh,
     Repos,
     Notifications,
+    Tray,
     Theme,
     Language,
     Expand,
@@ -80,16 +81,18 @@ impl Dashboard {
             all.push(Command { text, kind, keys, on, run })
         };
         let action = lang.action();
-        if let Some(online) = &self.online {
+        if let Some(session) = &self.online {
+            let settings = &session.read(cx).settings;
             add(action, lang.refresh().into(), Some(REFRESH), false, Run::Refresh);
             add(action, lang.choose_repos().into(), Some(REPOS), false, Run::Repos);
             add(
                 action,
                 lang.notifications().into(),
                 None,
-                online.settings.notifications,
+                settings.notifications,
                 Run::Notifications,
             );
+            add(action, crate::tray::toggle_label(lang).into(), None, settings.tray, Run::Tray);
         }
         add(action, lang.change_theme().into(), Some(THEME), false, Run::Theme);
         let language = format!("{}: {}", lang.language(), lang.other().name());
@@ -213,6 +216,7 @@ impl Dashboard {
             Run::Repos if self.picker.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
             Run::Notifications => self.toggle_notifications(cx),
+            Run::Tray => self.toggle_tray(cx),
             Run::Theme => self.toggle_theme(window, cx),
             Run::Language => self.change_language(window, cx),
             Run::Expand => self.expand(window, cx),
@@ -229,10 +233,10 @@ impl Dashboard {
     }
 
     /// What GitHub has now, or the way to connect when it is closed.
-    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.online.as_ref().map(|online| matches!(online.access, Access::Closed(_))) {
+    pub(crate) fn refresh(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        match self.online.as_ref().map(|s| matches!(s.read(cx).access, Access::Closed(_))) {
             Some(true) => self.show_connect(cx),
-            Some(false) => self.sync(window, cx),
+            Some(false) => self.sync(cx),
             None => {}
         }
     }
@@ -264,7 +268,8 @@ impl Dashboard {
         .when(self.online.is_some(), |d| {
             let d = on::<Refresh>(d, Run::Refresh, cx);
             let d = on::<ChooseRepos>(d, Run::Repos, cx);
-            on::<ToggleNotifications>(d, Run::Notifications, cx)
+            let d = on::<ToggleNotifications>(d, Run::Notifications, cx);
+            on::<ToggleTray>(d, Run::Tray, cx)
         })
     }
 

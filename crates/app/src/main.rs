@@ -2,11 +2,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use anyhow::{Context as _, Result};
-use atalaya::{Assets, Dashboard, Library};
+use atalaya::{Assets, Dashboard, Library, LiveSession};
 use atalaya_core::{Lang, Snapshot};
 use atalaya_github::{GhDoor, Home};
 use gpui_kit::{component::TitleBar, *};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 /// A board packed inside the macOS app, to start with something the first time.
 fn bundled() -> Option<PathBuf> {
@@ -83,7 +83,10 @@ fn start() -> Result<()> {
     if board.is_none() {
         let folder = home.folder.display();
         _lock = home.lock().with_context(|| format!("cannot use {folder}"))?;
-        anyhow::ensure!(_lock.is_some(), "Atalaya is already open");
+        anyhow::ensure!(
+            _lock.is_some(),
+            "Atalaya is already open (check the menu bar or system tray)"
+        );
         if let Err(error) = home.update() {
             home.log(&format!("cannot update {folder}: {error}"));
         }
@@ -92,66 +95,101 @@ fn start() -> Result<()> {
         }
     }
 
-    gpui_kit::application().with_assets(Assets).run(move |cx| {
+    let app = gpui_kit::application().with_assets(Assets);
+    if board.is_none() {
+        app.on_reopen(atalaya::tray::open_app);
+    }
+    app.run(move |cx| {
         gpui_kit::init(cx);
         // Without them the system font stands in.
         atalaya::load_fonts(cx).ok();
         atalaya::menu::init(cx);
-        let router = board.is_none().then(|| {
-            cx.set_app_identity(atalaya::notify::APP_ID, atalaya::notify::APP_NAME);
-            atalaya::notify::install(cx)
-        });
-        // A version without its updater still works, and the log says why.
-        let updater = board.is_none()
-            && atalaya::updates::start(lang, cx).unwrap_or_else(|error| {
-                home.log(&format!("updater: {error:#}"));
-                false
-            });
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1440.), px(900.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(1200.), px(620.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Atalaya".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(20.), px(21.))),
-            }),
-            app_id: Some(atalaya::notify::APP_ID.into()),
-            ..TitleBar::window_options()
-        };
-        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| match board {
-                Some((board, library)) => Dashboard::new(board, library, lang, demo, window, cx),
-                None => {
-                    let mut live = Dashboard::online(home, Arc::new(GhDoor), lang, window, cx);
-                    live.watch(window, cx);
-                    if let Some(way) = atalaya::updates::way().filter(|_| !updater) {
-                        live.announce(way);
-                    }
-                    live
+
+        if let Some((board, library)) = board {
+            cx.set_quit_mode(QuitMode::LastWindowClosed);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
                 }
             })
+            .detach();
+            let options = window_options(cx);
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| Dashboard::new(board, library, lang, demo, window, cx))
+            })
+            .detach();
+            cx.activate(true);
+            return;
+        }
+
+        cx.set_app_identity(atalaya::notify::APP_ID, atalaya::notify::APP_NAME);
+        let router = atalaya::notify::install(cx);
+        // A version without its updater still works, and the log says why.
+        let updater = atalaya::updates::start(lang, cx).unwrap_or_else(|error| {
+            home.log(&format!("updater: {error:#}"));
+            false
         });
-        cx.spawn(async move |cx| -> Result<()> {
-            let (handle, dashboard) = opening.await?;
-            if let Some(router) = router {
-                cx.update(|cx| router.attach(handle, dashboard.downgrade(), cx));
+        let session = cx.new(|_| {
+            let mut session = LiveSession::new(home, Arc::new(GhDoor), lang);
+            if let Some(way) = atalaya::updates::way().filter(|_| !updater) {
+                session.announce(way);
             }
-            Ok(())
-        })
-        .detach_and_log_err(cx);
+            session
+        });
+        let opener: atalaya::tray::OpenWindowFn = {
+            let session = session.clone();
+            let router = router.clone();
+            Rc::new(move |cx| open_main_window(session.clone(), lang, router.clone(), cx))
+        };
+        atalaya::tray::install(session, router, opener, cx);
+        atalaya::tray::open_app(cx);
         cx.activate(true);
     });
     Ok(())
+}
+
+fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1440.), px(900.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(1200.), px(620.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Atalaya".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(20.), px(21.))),
+        }),
+        app_id: Some(atalaya::notify::APP_ID.into()),
+        ..TitleBar::window_options()
+    }
+}
+
+fn open_main_window(
+    session: Entity<LiveSession>,
+    lang: Lang,
+    router: atalaya::notify::Router,
+    cx: &mut App,
+) {
+    let options = window_options(cx);
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| {
+            let live = Dashboard::online_session(session, lang, window, cx);
+            live.watch(window, cx);
+            live
+        })
+    });
+    cx.spawn(async move |cx| -> Result<()> {
+        let (handle, dashboard) = opening.await?;
+        cx.update(|cx| {
+            router.attach(handle, dashboard.downgrade(), cx);
+            atalaya::tray::attach_window(handle, dashboard.downgrade(), cx);
+        });
+        Ok(())
+    })
+    .detach_and_log_err(cx);
+    cx.activate(true);
 }
 
 #[cfg(test)]

@@ -91,7 +91,7 @@ impl Baseline {
     pub fn advance(&mut self, snapshot: &Snapshot, failed: &HashSet<String>) {
         let failed: HashSet<String> = failed.iter().map(|k| k.to_ascii_lowercase()).collect();
         let mut next = HashMap::new();
-        for (owner, repo) in own_repos(snapshot) {
+        for (owner, repo) in snapshot.own_repos() {
             let key = repo_key(owner, repo.plain_name());
             let full = format!("{}/{}", key.0, key.1);
             // Block only a repo's first entry so partial initial reads never cause false alarms.
@@ -108,7 +108,7 @@ impl Baseline {
 
 pub fn detect(baseline: &Baseline, snapshot: &Snapshot) -> Vec<Notice> {
     let mut notices = Vec::new();
-    for (owner, repo) in own_repos(snapshot) {
+    for (owner, repo) in snapshot.own_repos() {
         let name = repo.plain_name();
         let Some(prev) = baseline.repos.get(&repo_key(owner, name)) else { continue };
         if !prev.main_failing && main_broke(repo) {
@@ -194,17 +194,6 @@ fn shows_alerts(repo: &Repo) -> bool {
 
 fn is_high(severity: Severity) -> bool {
     matches!(severity, Severity::Critical | Severity::High)
-}
-
-fn own_repos(snapshot: &Snapshot) -> impl Iterator<Item = (&str, &Repo)> {
-    snapshot.spaces.iter().filter(|space| !space.is_virtual()).flat_map(|space| {
-        space
-            .own()
-            .iter()
-            .enumerate()
-            .filter(|(_, repo)| !repo.unread)
-            .map(move |(r, repo)| (space.owner_of(r), repo))
-    })
 }
 
 #[cfg(test)]

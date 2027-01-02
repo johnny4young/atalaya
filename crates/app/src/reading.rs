@@ -293,8 +293,15 @@ impl Dashboard {
 
     /// Asks GitHub for the open text when what is stored may be old.
     pub(crate) fn renew(&mut self, cx: &mut Context<Self>) {
-        let (Some(online), Some(reading)) = (&self.online, &mut self.reading) else { return };
-        let Access::Open(source) = &online.access else { return };
+        let (Some(session), Some(reading)) = (self.online.clone(), &mut self.reading) else {
+            return;
+        };
+        let (source, store) = {
+            let online = session.read(cx);
+            let Access::Open(source) = &online.access else { return };
+            let Some(store) = online.store.clone() else { return };
+            (source.clone(), store)
+        };
         let space = &self.snapshot.spaces[self.space];
         let repo = &space.repos[reading.at.0];
         let item = &repo.items[reading.at.1];
@@ -312,8 +319,6 @@ impl Dashboard {
             return;
         }
         reading.asked = Some(state);
-        let Some(store) = online.store.clone() else { return };
-        let source = source.clone();
         let (owner, name, item) =
             (space.owner_of(reading.at.0).to_string(), repo.plain_name().to_string(), item.clone());
         let had = reading.page.as_ref().map(|p| p.detail.images.clone()).unwrap_or_default();
@@ -332,7 +337,7 @@ impl Dashboard {
             let done = done.await;
             this.update(cx, |this, cx| {
                 let Err(fault) = done else { return };
-                this.note(&fault);
+                this.note(&fault, cx);
                 let lang = this.clock.lang;
                 let Some(reading) = &mut this.reading else { return };
                 // The next refresh of the board tries again.
@@ -474,8 +479,7 @@ impl Dashboard {
         cx.notify();
     }
 
-    pub(crate) fn copy(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    pub(crate) fn show_toast(&mut self, said: &'static str, cx: &mut Context<Self>) {
         let hide = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1800)).await;
             this.update(cx, |this, cx| {
@@ -486,6 +490,11 @@ impl Dashboard {
         });
         self.toast = Some((said, hide));
         cx.notify();
+    }
+
+    pub(crate) fn copy(&mut self, text: String, said: &'static str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_toast(said, cx);
     }
 
     fn copy_link(&mut self, cx: &mut Context<Self>) {

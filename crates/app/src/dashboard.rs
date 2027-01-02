@@ -6,7 +6,7 @@ use crate::{
     icons::Icon,
     keys,
     library::Library,
-    online::Online,
+    online::LiveSession,
     palette::Palette,
     picker::Picker,
     reading::{Reading, view_of},
@@ -120,7 +120,8 @@ pub struct Dashboard {
     /// Repos the demo events happen in.
     pub(crate) actors: Option<Vec<usize>>,
     /// `None` over a board that is only read from a file.
-    pub(crate) online: Option<Online>,
+    pub(crate) online: Option<Entity<LiveSession>>,
+    pub(crate) _online_sub: Option<Subscription>,
     pub(crate) picker: Option<Picker>,
     pub(crate) commands: Option<Commands>,
     /// The repos the list had the last time, to show something at once.
@@ -242,6 +243,7 @@ impl Dashboard {
             pointed: false,
             actors: None,
             online: None,
+            _online_sub: None,
             picker: None,
             commands: None,
             listed: None,
@@ -264,8 +266,9 @@ impl Dashboard {
 
     /// Notes in the log whenever the window stops answering.
     pub fn watch(&self, window: &Window, cx: &mut App) {
-        if let Some(online) = &self.online {
-            stall::watch(online.home.clone(), self.waiting.clone(), self.start, window, cx);
+        if let Some(session) = &self.online {
+            let home = session.read(cx).home.clone();
+            stall::watch(home, self.waiting.clone(), self.start, window, cx);
         }
     }
 
@@ -320,20 +323,18 @@ impl Dashboard {
     pub(crate) fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.palette.dark;
         self.dark = Some(!now);
-        self.keep(|s| s.dark = Some(!now));
+        self.keep(|s| s.dark = Some(!now), cx);
         self.paint_theme(true, window, cx);
     }
 
     pub(crate) fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clock.lang = self.clock.lang.other();
-        let code = self.clock.lang.code().to_lowercase();
-        self.keep(|s| s.lang = Some(code));
+        let next = self.clock.lang;
+        if let Some(session) = self.online.clone() {
+            session.update(cx, |s, cx| s.set_lang(next, cx));
+        }
         gpui_kit::component::set_locale(&self.clock.lang.code().to_lowercase());
-        crate::menu::write(
-            self.clock.lang,
-            self.online.as_ref().map(|o| o.settings.notifications),
-            cx,
-        );
+        self.write_menu(cx);
         // Built from nothing: a translation is not a change in the data, so nothing animates.
         self.frame = build(self, None, window);
         self.slide_from = None;
@@ -527,8 +528,8 @@ impl Dashboard {
     }
 
     /// Whether the header has room for the periods, which need no menu then.
-    fn shows_periods(&self, window: &Window) -> bool {
-        let taken = if self.has_news() { VERSION } else { 0. };
+    fn shows_periods(&self, window: &Window, cx: &App) -> bool {
+        let taken = if self.has_news(cx) { VERSION } else { 0. };
         f32::from(window.viewport_size().width) >= ALL_PERIODS + taken
     }
 
@@ -537,7 +538,7 @@ impl Dashboard {
         let lang = self.clock.lang;
         let space = &self.snapshot.spaces[self.space];
         let version = self.new_version(cx);
-        let wide = self.shows_periods(window);
+        let wide = self.shows_periods(window, cx);
         let named = |since: Since| SharedString::from(self.clock.named(since));
         let keys_of =
             |since: Since| keys::PERIODS[Since::ALL.iter().position(|s| *s == since).unwrap_or(0)];
@@ -729,7 +730,7 @@ impl Dashboard {
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     if e.click_count == 2 {
                         this.split = None;
-                        this.keep(|s| s.split = None);
+                        this.keep(|s| s.split = None, cx);
                     } else {
                         this.grab = Some(f32::from(e.position.y) - this.rows_h(window));
                     }
@@ -812,7 +813,7 @@ impl Dashboard {
         if order != self.column_order {
             self.column_order = order;
             self.slide_from = None;
-            self.keep(|s| s.column_order = Some(order.map(|c| c.id().into()).to_vec()));
+            self.keep(|s| s.column_order = Some(order.map(|c| c.id().into()).to_vec()), cx);
         }
         cx.notify();
     }
@@ -820,7 +821,7 @@ impl Dashboard {
     fn drop_border(&mut self, cx: &mut Context<Self>) {
         self.grab = None;
         let split = self.split;
-        self.keep(|s| s.split = split);
+        self.keep(|s| s.split = split, cx);
         cx.notify()
     }
 
@@ -1023,7 +1024,7 @@ impl Dashboard {
         let row_h = self.row_h();
         let widths = self.frame.widths(columns);
         // A zero of a repo that is still being read would be taken for an answer.
-        let awaited = row.unread && self.is_reading(&row.name);
+        let awaited = row.unread && self.is_reading(&row.name, cx);
         // Said once for the row, however many of its numbers are on the way.
         let said = awaited.then(|| {
             div()
@@ -1415,7 +1416,7 @@ impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
         // A menu that is no longer drawn would still take the keys.
-        if self.menu == Some(Menu::Periods) && self.shows_periods(window) {
+        if self.menu == Some(Menu::Periods) && self.shows_periods(window, cx) {
             self.close_menu();
         }
         // Kept for the whole frame: lists draw their rows after this returns.
