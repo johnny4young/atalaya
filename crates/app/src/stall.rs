@@ -55,7 +55,7 @@ fn watch_with(
                 }
                 beat.store(since(start), Relaxed);
                 let late = waiting.0.load(Relaxed);
-                if late > 0 && since(start) - late > LONG.as_millis() as u64 {
+                if late > 0 && since(start).saturating_sub(late) > LONG.as_millis() as u64 {
                     waiting.0.store(0, Relaxed);
                     log.log(&format!("{} a click got no frame", crate::online::now()));
                     if cx.update(|window, _| window.refresh()).is_err() {
@@ -76,7 +76,7 @@ fn watch_with(
                 continue;
             }
             let last = heard.load(Relaxed);
-            let silent = since(start) - last;
+            let silent = since(start).saturating_sub(last);
             if silent > (beat_every + LONG).as_millis() as u64 && last != noted {
                 noted = last;
                 let now = crate::online::now();

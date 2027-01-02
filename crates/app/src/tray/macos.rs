@@ -15,17 +15,11 @@ use objc2_foundation::{
     MainThreadMarker, NSAttributedString, NSData, NSDictionary, NSMutableAttributedString,
     NSObject, NSObjectProtocol, NSSize, NSString,
 };
-use std::cell::RefCell;
-
-struct TargetState {
-    tx: UnboundedSender<TrayCommand>,
-    repos: Vec<(String, String)>,
-}
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = RefCell<TargetState>]
+    #[ivars = UnboundedSender<TrayCommand>]
     struct TrayMenuTarget;
 
     unsafe impl NSObjectProtocol for TrayMenuTarget {}
@@ -33,23 +27,20 @@ define_class!(
     impl TrayMenuTarget {
         #[unsafe(method(openApp:))]
         fn open_app(&self, _sender: Option<&AnyObject>) {
-            self.ivars().borrow().tx.unbounded_send(TrayCommand::OpenApp).ok();
+            self.ivars().unbounded_send(TrayCommand::OpenApp).ok();
         }
 
         #[unsafe(method(openRepo:))]
         fn open_repo(&self, sender: Option<&NSMenuItem>) {
             let Some(item) = sender else { return };
-            let tag = item.tag();
-            if tag < 0 {
-                return;
-            }
-            let state = self.ivars().borrow();
-            if let Some((owner, repo)) = state.repos.get(tag as usize) {
-                state
-                    .tx
+            let Some(obj) = item.representedObject() else { return };
+            let Ok(key) = obj.downcast::<NSString>() else { return };
+            let key = key.to_string();
+            if let Some((owner, repo)) = key.split_once('/') {
+                self.ivars()
                     .unbounded_send(TrayCommand::OpenRepo {
-                        owner: owner.clone(),
-                        repo: repo.clone(),
+                        owner: owner.into(),
+                        repo: repo.into(),
                     })
                     .ok();
             }
@@ -57,19 +48,19 @@ define_class!(
 
         #[unsafe(method(refreshNow:))]
         fn refresh_now(&self, _sender: Option<&AnyObject>) {
-            self.ivars().borrow().tx.unbounded_send(TrayCommand::Refresh).ok();
+            self.ivars().unbounded_send(TrayCommand::Refresh).ok();
         }
 
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _sender: Option<&AnyObject>) {
-            self.ivars().borrow().tx.unbounded_send(TrayCommand::Quit).ok();
+            self.ivars().unbounded_send(TrayCommand::Quit).ok();
         }
     }
 );
 
 impl TrayMenuTarget {
     fn new(mtm: MainThreadMarker, tx: UnboundedSender<TrayCommand>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RefCell::new(TargetState { tx, repos: Vec::new() }));
+        let this = Self::alloc(mtm).set_ivars(tx);
         // SAFETY: `NSObject`'s designated initializer `init`.
         unsafe { msg_send![super(this), init] }
     }
@@ -141,16 +132,15 @@ impl MacosTray {
         menu.addItem(&header);
         menu.addItem(&NSMenuItem::separatorItem(self.mtm));
 
-        let mut repos = Vec::with_capacity(view.summary.repos.len());
-        for (idx, repo) in view.summary.repos.iter().enumerate() {
+        for repo in &view.summary.repos {
             let label = TrayView::repo_label(repo);
             let item = make_item(self.mtm, &label, Some(sel!(openRepo:)), Some(&self.target));
-            item.setTag(idx as isize);
+            let key = NSString::from_str(&format!("{}/{}", repo.owner, repo.repo));
+            // SAFETY: `NSString` is a valid Objective-C object retained by `NSMenuItem`.
+            unsafe { item.setRepresentedObject(Some(key.as_ref())) };
             item.setEnabled(true);
             menu.addItem(&item);
-            repos.push((repo.owner.clone(), repo.repo.clone()));
         }
-        self.target.ivars().borrow_mut().repos = repos;
 
         if let Some(more) = view.overflow_label() {
             let item = make_item(self.mtm, &more, None, None);

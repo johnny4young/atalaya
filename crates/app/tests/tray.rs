@@ -1034,3 +1034,222 @@ async fn toggle_off_language_switch_refresh_now_and_double_open_dedup(cx: &mut T
     h.close_all_windows(cx);
     assert_eq!(*h.quits.borrow(), 1);
 }
+
+#[gpui_kit::test]
+async fn open_window_failure_resets_opening_and_allows_retry_and_quits_when_no_tray(
+    cx: &mut TestAppContext,
+) {
+    // Case A: Tray alive, first open fails -> open_failed resets `opening` so retry opens window.
+    {
+        let temp = TempHome::new("open-fail-retry");
+        let home = temp.home();
+        let (fake, _) = Fake::new("ana");
+        seed_account(
+            &home,
+            "ana",
+            vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
+            None,
+        );
+        home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+            .unwrap();
+
+        let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+        let attempts = Rc::new(RefCell::new(0usize));
+        let quits = Rc::new(RefCell::new(0usize));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            menu::init(cx);
+            cx.set_app_identity(notify::APP_ID, notify::APP_NAME);
+            let router = notify::install(cx);
+            let session = cx.new(|_| LiveSession::new(home, Arc::new(fake), Lang::En));
+            let opener: OpenWindowFn = {
+                let session = session.clone();
+                let router = router.clone();
+                let attempts = attempts.clone();
+                Rc::new(move |cx: &mut App| {
+                    let n = {
+                        let mut a = attempts.borrow_mut();
+                        *a += 1;
+                        *a
+                    };
+                    if n == 1 {
+                        cx.spawn(async move |cx| {
+                            cx.update(tray::open_failed);
+                        })
+                        .detach();
+                        return;
+                    }
+                    let session = session.clone();
+                    let router = router.clone();
+                    let opening = open_window(TitleBar::window_options(), cx, move |window, cx| {
+                        cx.new(|cx| Dashboard::online_session(session, Lang::En, window, cx))
+                    });
+                    cx.spawn(async move |cx| {
+                        if let Ok((handle, view)) = opening.await {
+                            cx.update(|cx| {
+                                router.attach(handle, view.downgrade(), cx);
+                                tray::attach_window(handle, view.downgrade(), cx);
+                            });
+                        }
+                    })
+                    .detach();
+                })
+            };
+            let quit_fn: QuitFn = {
+                let quits = quits.clone();
+                Rc::new(move |_| *quits.borrow_mut() += 1)
+            };
+            tray::install_with(
+                session,
+                router,
+                fake_factory(tray_state.clone()),
+                opener,
+                quit_fn,
+                Duration::from_secs(5),
+                cx,
+            );
+        });
+
+        tray_state.lock().unwrap().send(TrayCommand::OpenApp);
+        cx.run_until_parked();
+        assert_eq!(*attempts.borrow(), 1);
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(*quits.borrow(), 0, "tray is alive so transient open error does not quit");
+
+        // Second OpenApp must NOT be locked out by a stuck `opening == true`.
+        tray_state.lock().unwrap().send(TrayCommand::OpenApp);
+        cx.run_until_parked();
+        assert_eq!(*attempts.borrow(), 2);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1, "retry opened main window");
+        assert!(
+            cx.update(|cx| cx.windows()[0].update(cx, |_, w, _| w.is_window_active()).unwrap()),
+            "PendingOpen::App activates the reopened window"
+        );
+        cx.update(|cx| {
+            for w in cx.windows() {
+                w.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    // Case B: Tray off + open fails -> open_failed triggers quit so app is never stranded invisible.
+    {
+        let temp = TempHome::new("open-fail-quit");
+        let home = temp.home();
+        let (fake, _) = Fake::new("ana");
+        home.save_settings(&Settings { account: "ana".into(), tray: false, ..Settings::default() })
+            .unwrap();
+        let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+        let quits = Rc::new(RefCell::new(0usize));
+        cx.update(|cx| {
+            let router = notify::install(cx);
+            let session = cx.new(|_| LiveSession::new(home, Arc::new(fake), Lang::En));
+            let opener: OpenWindowFn = Rc::new(|cx| {
+                cx.spawn(async move |cx| {
+                    cx.update(tray::open_failed);
+                })
+                .detach();
+            });
+            let quit_fn: QuitFn = {
+                let quits = quits.clone();
+                Rc::new(move |_| *quits.borrow_mut() += 1)
+            };
+            tray::install_with(
+                session,
+                router,
+                fake_factory(tray_state),
+                opener,
+                quit_fn,
+                Duration::from_secs(5),
+                cx,
+            );
+            tray::open_app(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*quits.borrow(), 1, "failed initial open with tray off exits cleanly");
+    }
+}
+
+#[gpui_kit::test]
+async fn closing_window_before_deferred_attach_detaches_session_and_skips_dead_handle(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempHome::new("early-close");
+    let home = temp.home();
+    let (fake, state) = Fake::new("ana");
+    seed_account(&home, "ana", vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }], None);
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let h = setup_harness(home, fake, Lang::En, tray_state.clone(), Duration::from_secs(5), cx);
+
+    // Build window synchronously (`attach_window` has not run yet), then close it immediately.
+    let handle = cx.add_window(|window, cx| {
+        Dashboard::online_session(h.session.clone(), Lang::En, window, cx)
+    });
+    let view = cx.update(|cx| handle.entity(cx).unwrap());
+    cx.update(|cx| {
+        handle.update(cx, |_, window, _| window.remove_window()).ok();
+    });
+    // Now run the deferred attach calls with the already-closed handle.
+    cx.update(|cx| {
+        h.router.attach(handle.into(), view.downgrade(), cx);
+        tray::attach_window(handle.into(), view.downgrade(), cx);
+    });
+    cx.run_until_parked();
+
+    // Session must be detached (polls at OUT_OF_VIEW 5 min, not IN_VIEW 60 s).
+    let pulses_before = state.lock().unwrap().pulses;
+    cx.background_executor.advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(
+        state.lock().unwrap().pulses,
+        pulses_before,
+        "session detached even when window closed before deferred attach_window"
+    );
+
+    // Subsequent OpenApp still opens a fresh window cleanly (no dead handle / stuck `opening`).
+    let opens_before = *h.opens.borrow();
+    tray_state.lock().unwrap().send(TrayCommand::OpenApp);
+    cx.run_until_parked();
+    assert_eq!(*h.opens.borrow(), opens_before + 1);
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+}
+
+#[gpui_kit::test]
+async fn static_and_demo_mode_omit_tray_toggle_from_command_palette(cx: &mut TestAppContext) {
+    let now = recent_now();
+    let board =
+        Snapshot { now, last_visit: now - 3600, spaces: vec![space("ana", vec![repo("api")])] };
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        menu::init(cx);
+    });
+
+    for demo in [false, true] {
+        let board = board.clone();
+        let handle = cx.add_window(|window, cx| {
+            Dashboard::new(
+                board,
+                atalaya::Library::beside(std::path::Path::new("board.json")),
+                Lang::En,
+                demo,
+                window,
+                cx,
+            )
+        });
+        let mut vcx = VisualTestContext::from_window(handle.into(), cx);
+        vcx.update(|window, cx| {
+            window.dispatch_action(Box::new(keys::OpenCommands), cx);
+            window.render_frame(cx);
+        });
+        assert!(vcx.update(|window, _| {
+            window.try_find_by_label("Menu bar badge, Action").is_none()
+                && window.try_find_by_label("System tray icon, Action").is_none()
+        }));
+        vcx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}

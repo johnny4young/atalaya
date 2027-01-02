@@ -129,6 +129,7 @@ fn start() -> Result<()> {
             home.log(&format!("updater: {error:#}"));
             false
         });
+        let log_home = home.clone();
         let session = cx.new(|_| {
             let mut session = LiveSession::new(home, Arc::new(GhDoor), lang);
             if let Some(way) = atalaya::updates::way().filter(|_| !updater) {
@@ -139,7 +140,9 @@ fn start() -> Result<()> {
         let opener: atalaya::tray::OpenWindowFn = {
             let session = session.clone();
             let router = router.clone();
-            Rc::new(move |cx| open_main_window(session.clone(), lang, router.clone(), cx))
+            Rc::new(move |cx| {
+                open_main_window(session.clone(), lang, router.clone(), log_home.clone(), cx)
+            })
         };
         atalaya::tray::install(session, router, opener, cx);
         atalaya::tray::open_app(cx);
@@ -170,6 +173,7 @@ fn open_main_window(
     session: Entity<LiveSession>,
     lang: Lang,
     router: atalaya::notify::Router,
+    home: Home,
     cx: &mut App,
 ) {
     let options = window_options(cx);
@@ -180,16 +184,19 @@ fn open_main_window(
             live
         })
     });
-    cx.spawn(async move |cx| -> Result<()> {
-        let (handle, dashboard) = opening.await?;
-        cx.update(|cx| {
-            router.attach(handle, dashboard.downgrade(), cx);
-            atalaya::tray::attach_window(handle, dashboard.downgrade(), cx);
-        });
-        Ok(())
+    cx.spawn(async move |cx| match opening.await {
+        Ok((handle, dashboard)) => {
+            cx.update(|cx| {
+                router.attach(handle, dashboard.downgrade(), cx);
+                atalaya::tray::attach_window(handle, dashboard.downgrade(), cx);
+            });
+        }
+        Err(error) => {
+            home.log(&format!("open window: {error:#}"));
+            cx.update(atalaya::tray::open_failed);
+        }
     })
-    .detach_and_log_err(cx);
-    cx.activate(true);
+    .detach();
 }
 
 #[cfg(test)]

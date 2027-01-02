@@ -22,10 +22,87 @@ use futures::{
 use gpui_kit::{
     AnyWindowHandle, App, Entity, Global, QuitMode, Subscription, Task, WeakEntity, WindowId,
 };
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+};
 
 /// Grace period on Linux before declaring a lost tray host offline (allows shell restarts).
 pub const OFFLINE_GRACE: Duration = Duration::from_secs(5);
+
+/// Strips embedded NULs and flattens line breaks so native tray toolkits and D-Bus stay valid.
+fn sanitize_tray_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\0' => {}
+            '\r' | '\n' => {
+                if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Non-blocking single-slot latest-value mailbox so UI-thread tray updates never block on IPC.
+#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+pub(super) struct LatestMailbox<T> {
+    state: Mutex<MailboxState<T>>,
+    ready: Condvar,
+}
+
+#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+struct MailboxState<T> {
+    latest: Option<T>,
+    closed: bool,
+}
+
+#[cfg_attr(not(any(all(unix, not(target_os = "macos")), test)), allow(dead_code))]
+impl<T> LatestMailbox<T> {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(MailboxState { latest: None, closed: false }),
+            ready: Condvar::new(),
+        })
+    }
+
+    pub(super) fn send(&self, item: T) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.closed {
+            state.latest = Some(item);
+            self.ready.notify_one();
+        }
+    }
+
+    pub(super) fn recv(&self) -> Option<T> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if state.closed {
+                return None;
+            }
+            if let Some(item) = state.latest.take() {
+                return Some(item);
+            }
+            state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub(super) fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        state.latest = None;
+        self.ready.notify_all();
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TrayCommand {
@@ -57,7 +134,7 @@ pub struct TrayView {
 
 impl TrayView {
     pub fn header_text(&self) -> String {
-        match &self.freshness {
+        let raw = match &self.freshness {
             TrayFreshness::Stale { fault, .. } => {
                 if self.summary.bad > 0 || self.summary.attention > 0 {
                     match fault {
@@ -82,19 +159,20 @@ impl TrayView {
                     self.summary.summary_text.clone()
                 }
             }
-        }
+        };
+        sanitize_tray_text(&raw)
     }
 
     pub fn tooltip_text(&self) -> String {
         let base = format!("Atalaya — {}", self.header_text());
         match &self.repo_fault {
-            Some(note) => format!("{base} ({note})"),
+            Some(note) => format!("{base} ({})", sanitize_tray_text(note)),
             None => base,
         }
     }
 
     pub fn repo_label(repo: &TrayRepo) -> String {
-        format!("{}/{} — {}", repo.owner, repo.repo, repo.detail)
+        sanitize_tray_text(&format!("{}/{} — {}", repo.owner, repo.repo, repo.detail))
     }
 
     pub fn overflow_label(&self) -> Option<String> {
@@ -296,6 +374,23 @@ pub fn attach_window(handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, 
     if !cx.has_global::<TrayController>() {
         return;
     }
+    let still_open = cx.windows().iter().any(|w| w.window_id() == handle.window_id());
+    if !still_open {
+        let (router, session, tray_alive, quit_fn) = {
+            let ctrl = cx.global_mut::<TrayController>();
+            ctrl.opening = false;
+            ctrl.pending = None;
+            (ctrl.router.clone(), ctrl.session.clone(), ctrl.tray_alive(), ctrl.quit_fn.clone())
+        };
+        router.detach(handle.window_id());
+        if cx.windows().is_empty() {
+            session.update(cx, |s, cx| s.detach_window(cx));
+            if !tray_alive {
+                (quit_fn)(cx);
+            }
+        }
+        return;
+    }
     let (launch_error, pending) = {
         let ctrl = cx.global_mut::<TrayController>();
         ctrl.opening = false;
@@ -305,6 +400,7 @@ pub fn attach_window(handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, 
     if launch_error {
         dashboard.update(cx, |d, cx| d.show_toast(d.clock.lang.tray_unavailable(), cx)).ok();
     }
+    cx.activate(true);
     match pending {
         Some(PendingOpen::Repo { owner, repo }) => {
             handle
@@ -324,7 +420,29 @@ pub fn attach_window(handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, 
                 })
                 .ok();
         }
-        Some(PendingOpen::App) | None => {}
+        Some(PendingOpen::App) | None => {
+            handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                })
+                .ok();
+        }
+    }
+}
+
+/// Clears the in-flight open guard when creating the main window fails so future opens can retry.
+pub fn open_failed(cx: &mut App) {
+    if !cx.has_global::<TrayController>() {
+        return;
+    }
+    let (tray_alive, quit_fn) = {
+        let ctrl = cx.global_mut::<TrayController>();
+        ctrl.opening = false;
+        ctrl.pending = None;
+        (ctrl.tray_alive(), ctrl.quit_fn.clone())
+    };
+    if !tray_alive && cx.windows().is_empty() {
+        (quit_fn)(cx);
     }
 }
 
@@ -497,7 +615,7 @@ fn on_window_closed(closed_id: WindowId, cx: &mut App) {
         )
     };
     router.detach(closed_id);
-    if was_main {
+    if was_main || cx.windows().is_empty() {
         session.update(cx, |session, cx| session.detach_window(cx));
     }
     if cx.windows().is_empty() && !tray_alive {
@@ -592,12 +710,80 @@ fn on_host_offline_expired(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::quit_mode;
+    use super::{LatestMailbox, TrayFreshness, TrayView, quit_mode};
+    use atalaya_core::{Lang, Level, TraySummary};
     use gpui_kit::QuitMode;
+    use std::{sync::mpsc, time::Duration};
 
     #[test]
     fn quit_mode_maps_tray_liveness() {
         assert_eq!(quit_mode(true), QuitMode::Explicit);
         assert_eq!(quit_mode(false), QuitMode::LastWindowClosed);
+    }
+
+    #[test]
+    fn latest_mailbox_is_non_blocking_and_coalesces_rapid_updates() {
+        let mailbox = LatestMailbox::new();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (seen_tx, seen_rx) = mpsc::channel();
+
+        let worker_box = mailbox.clone();
+        let worker = std::thread::spawn(move || {
+            let mut first = true;
+            while let Some(v) = worker_box.recv() {
+                if first {
+                    first = false;
+                    entered_tx.send(v).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                seen_tx.send(v).unwrap();
+            }
+        });
+
+        mailbox.send(1);
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+
+        // Worker is blocked inside item 1; rapid sends must return immediately and coalesce.
+        mailbox.send(2);
+        mailbox.send(3);
+        mailbox.send(4);
+
+        release_tx.send(()).unwrap();
+        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 4);
+
+        assert!(!mailbox.is_closed());
+        mailbox.close();
+        assert!(mailbox.is_closed());
+        worker.join().unwrap();
+        assert!(seen_rx.try_recv().is_err(), "stale intermediate values 2 and 3 were coalesced");
+    }
+
+    #[test]
+    fn tray_view_sanitizes_embedded_nul_and_line_breaks() {
+        let view = TrayView {
+            summary: TraySummary {
+                level: Level::Good,
+                bad: 0,
+                attention: 0,
+                repos: vec![],
+                overflow: 0,
+                badge: None,
+                summary_text: "No warnings".into(),
+                tooltip: "Atalaya — No warnings".into(),
+            },
+            freshness: TrayFreshness::Stale { at: 0, fault: Some("bad\0line\nnext\r\x07".into()) },
+            repo_fault: Some("sso\0\nrequired".into()),
+            lang: Lang::En,
+            refreshing: false,
+            configured: true,
+        };
+        let header = view.header_text();
+        let tip = view.tooltip_text();
+        assert!(!header.contains('\0') && !header.contains('\n') && !header.contains('\r'));
+        assert_eq!(header, "badline next");
+        assert!(!tip.contains('\0') && !tip.contains('\n'));
+        assert!(tip.contains("(sso required)"), "{tip}");
     }
 }

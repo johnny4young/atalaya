@@ -1,12 +1,22 @@
 //! Linux system tray via D-Bus StatusNotifierItem (`ksni`, zero C/GTK dependencies).
-use super::{TrayBackend, TrayCommand, TrayView, icon};
-use anyhow::Result;
+use super::{LatestMailbox, TrayBackend, TrayCommand, TrayView, icon};
+use anyhow::{Result, bail};
 use futures::channel::mpsc::UnboundedSender;
 use ksni::{
     Category, Icon, MenuItem, OfflineReason, Status, ToolTip, Tray,
     blocking::{Handle, TrayMethods},
     menu::StandardItem,
 };
+use std::{
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError},
+    },
+    time::Duration,
+};
+
+/// Upper bound on D-Bus SNI startup so a hung watcher cannot freeze the UI thread.
+const START_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct LinuxTrayItem {
     view: TrayView,
@@ -54,6 +64,10 @@ impl Tray for LinuxTrayItem {
             height: icon::TRAY_ICON_SIZE as i32,
             data: icon::argb32_icon(self.view.summary.level, &self.view.freshness),
         }]
+    }
+
+    fn attention_icon_pixmap(&self) -> Vec<Icon> {
+        self.icon_pixmap()
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -141,24 +155,57 @@ impl Tray for LinuxTrayItem {
 
 pub(super) struct LinuxTray {
     handle: Option<Handle<LinuxTrayItem>>,
+    mailbox: Arc<LatestMailbox<TrayView>>,
 }
 
 impl LinuxTray {
     pub(super) fn start(view: TrayView, tx: UnboundedSender<TrayCommand>) -> Result<Self> {
-        let handle = LinuxTrayItem { view, tx }.spawn()?;
-        Ok(Self { handle: Some(handle) })
+        let mailbox = LatestMailbox::new();
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Handle<LinuxTrayItem>>>(1);
+        let worker_box = mailbox.clone();
+        std::thread::spawn(move || {
+            let started = LinuxTrayItem { view, tx }.spawn().map_err(anyhow::Error::from);
+            match started {
+                Ok(handle) => {
+                    if ready_tx.send(Ok(handle.clone())).is_err() || worker_box.is_closed() {
+                        let _ = handle.shutdown();
+                        return;
+                    }
+                    while let Some(next) = worker_box.recv() {
+                        handle.update(move |item| item.view = next);
+                    }
+                    let _ = handle.shutdown();
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                }
+            }
+        });
+        match ready_rx.recv_timeout(START_TIMEOUT) {
+            Ok(Ok(handle)) => Ok(Self { handle: Some(handle), mailbox }),
+            Ok(Err(error)) => {
+                mailbox.close();
+                Err(error)
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                mailbox.close();
+                bail!("system tray timed out waiting for StatusNotifierWatcher")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                mailbox.close();
+                bail!("system tray worker stopped before starting")
+            }
+        }
     }
 }
 
 impl TrayBackend for LinuxTray {
     fn update(&mut self, view: &TrayView) {
-        if let Some(handle) = &self.handle {
-            let next = view.clone();
-            handle.update(move |item| item.view = next);
-        }
+        self.mailbox.send(view.clone());
     }
 
     fn shutdown(&mut self) {
+        self.mailbox.close();
         if let Some(handle) = self.handle.take() {
             let _ = handle.shutdown();
         }

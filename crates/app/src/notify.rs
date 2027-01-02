@@ -51,6 +51,9 @@ pub fn install(cx: &mut App) -> Router {
 
 impl Router {
     pub fn attach(&self, handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, cx: &mut App) {
+        if !cx.windows().iter().any(|w| w.window_id() == handle.window_id()) {
+            return;
+        }
         let pending = {
             let mut state = self.state.borrow_mut();
             state.window = Some((handle, dashboard.clone()));

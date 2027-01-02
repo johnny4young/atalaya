@@ -2,7 +2,11 @@
 use super::{TrayBackend, TrayCommand, TrayView, icon};
 use anyhow::{Result, ensure};
 use futures::channel::mpsc::UnboundedSender;
-use std::ptr::{null, null_mut};
+use std::{
+    cell::RefCell,
+    ptr::{null, null_mut},
+    rc::Rc,
+};
 use windows_sys::Win32::{
     Foundation::{ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
@@ -12,13 +16,14 @@ use windows_sys::Win32::{
             Shell_NotifyIconW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW,
-            DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GetCursorPos,
-            GetWindowLongPtrW, HICON, LR_DEFAULTCOLOR, MF_DISABLED, MF_GRAYED, MF_SEPARATOR,
-            MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-            SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-            WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-            WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+            AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
+            CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+            GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON, LR_DEFAULTCOLOR, MF_DISABLED,
+            MF_GRAYED, MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+            RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+            TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU,
+            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+            WS_OVERLAPPED,
         },
     },
 };
@@ -38,9 +43,19 @@ struct WinTrayState {
     added: bool,
 }
 
+impl Drop for WinTrayState {
+    fn drop(&mut self) {
+        if !self.hicon.is_null() {
+            // SAFETY: `hicon` is owned by `WinTrayState` and released only after the last `Rc` drops.
+            unsafe { DestroyIcon(self.hicon) };
+            self.hicon = null_mut();
+        }
+    }
+}
+
 pub(super) struct WindowsTray {
     hwnd: HWND,
-    state: *mut WinTrayState,
+    state: Option<Rc<RefCell<WinTrayState>>>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -96,35 +111,37 @@ fn notify_data(hwnd: HWND, hicon: HICON, tip: &str) -> NOTIFYICONDATAW {
     nid
 }
 
-fn show_context_menu(hwnd: HWND, state: &WinTrayState) {
+fn show_context_menu(hwnd: HWND, view: &TrayView, tx: &UnboundedSender<TrayCommand>) {
     // SAFETY: Standard Win32 popup menu sequence on our own hidden top-level HWND.
+    // All data (`view`, `tx`) is owned locally so re-entrant updates or shutdown during the
+    // nested `TrackPopupMenu` modal loop can neither alias nor free it.
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return;
         }
-        let header = wide(&escape_menu_label(&state.view.header_text()));
+        let header = wide(&escape_menu_label(&view.header_text()));
         AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, header.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-        for (idx, repo) in state.view.summary.repos.iter().enumerate() {
+        for (idx, repo) in view.summary.repos.iter().enumerate() {
             let label = wide(&escape_menu_label(&TrayView::repo_label(repo)));
             AppendMenuW(menu, MF_STRING, ID_REPO_BASE + idx, label.as_ptr());
         }
-        if let Some(more) = state.view.overflow_label() {
+        if let Some(more) = view.overflow_label() {
             let more = wide(&escape_menu_label(&more));
             AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, more.as_ptr());
         }
-        if !state.view.summary.repos.is_empty() {
+        if !view.summary.repos.is_empty() {
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
 
-        let open = wide(&escape_menu_label(state.view.open_label()));
+        let open = wide(&escape_menu_label(view.open_label()));
         AppendMenuW(menu, MF_STRING, ID_OPEN, open.as_ptr());
-        let refresh = wide(&escape_menu_label(state.view.refresh_label()));
+        let refresh = wide(&escape_menu_label(view.refresh_label()));
         AppendMenuW(menu, MF_STRING, ID_REFRESH, refresh.as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        let quit = wide(&escape_menu_label(state.view.quit_label()));
+        let quit = wide(&escape_menu_label(view.quit_label()));
         AppendMenuW(menu, MF_STRING, ID_QUIT, quit.as_ptr());
 
         let mut pt = POINT::default();
@@ -144,23 +161,21 @@ fn show_context_menu(hwnd: HWND, state: &WinTrayState) {
 
         match cmd {
             ID_OPEN => {
-                state.tx.unbounded_send(TrayCommand::OpenApp).ok();
+                tx.unbounded_send(TrayCommand::OpenApp).ok();
             }
             ID_REFRESH => {
-                state.tx.unbounded_send(TrayCommand::Refresh).ok();
+                tx.unbounded_send(TrayCommand::Refresh).ok();
             }
             ID_QUIT => {
-                state.tx.unbounded_send(TrayCommand::Quit).ok();
+                tx.unbounded_send(TrayCommand::Quit).ok();
             }
             id if id >= ID_REPO_BASE => {
-                if let Some(repo) = state.view.summary.repos.get(id - ID_REPO_BASE) {
-                    state
-                        .tx
-                        .unbounded_send(TrayCommand::OpenRepo {
-                            owner: repo.owner.clone(),
-                            repo: repo.repo.clone(),
-                        })
-                        .ok();
+                if let Some(repo) = view.summary.repos.get(id - ID_REPO_BASE) {
+                    tx.unbounded_send(TrayCommand::OpenRepo {
+                        owner: repo.owner.clone(),
+                        repo: repo.repo.clone(),
+                    })
+                    .ok();
                 }
             }
             _ => {}
@@ -174,27 +189,40 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: `GWLP_USERDATA` points to a live `WinTrayState` until cleared in `shutdown`.
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WinTrayState;
+    // SAFETY: `GWLP_USERDATA` holds a strong `Rc<RefCell<WinTrayState>>` pointer until cleared
+    // in `shutdown`. Cloning the `Rc` keeps `WinTrayState` alive across nested Win32 calls.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<WinTrayState>;
     if !ptr.is_null() {
-        let state = unsafe { &mut *ptr };
-        if msg == state.taskbar_created && state.taskbar_created != 0 {
-            let nid = notify_data(hwnd, state.hicon, &state.view.tooltip_text());
-            // SAFETY: Re-register icon after Explorer restarts.
-            unsafe {
-                state.added = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
-            }
+        let state = unsafe {
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
+        };
+        let taskbar_created = state.borrow().taskbar_created;
+        if msg == taskbar_created && taskbar_created != 0 {
+            let (hicon, tip) = {
+                let s = state.borrow();
+                (s.hicon, s.view.tooltip_text())
+            };
+            let nid = notify_data(hwnd, hicon, &tip);
+            // SAFETY: Re-register icon after Explorer restarts (no `RefCell` borrow held).
+            let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) != 0 };
+            state.borrow_mut().added = added;
             return 0;
         }
         if msg == WM_TRAY {
             let event = (lparam & 0xFFFF) as u32;
             match event {
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                    state.tx.unbounded_send(TrayCommand::OpenApp).ok();
+                    let tx = state.borrow().tx.clone();
+                    tx.unbounded_send(TrayCommand::OpenApp).ok();
                     return 0;
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
-                    show_context_menu(hwnd, state);
+                    let (view, tx) = {
+                        let s = state.borrow();
+                        (s.view.clone(), s.tx.clone())
+                    };
+                    show_context_menu(hwnd, &view, &tx);
                     return 0;
                 }
                 _ => {}
@@ -253,41 +281,50 @@ impl WindowsTray {
                 anyhow::bail!("Shell_NotifyIconW(NIM_ADD) failed");
             }
             let taskbar_created = RegisterWindowMessageW(taskbar_msg.as_ptr());
-            let state = Box::into_raw(Box::new(WinTrayState {
+            if taskbar_created != 0 {
+                // Allow `TaskbarCreated` from non-elevated Explorer even if Atalaya runs elevated.
+                ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, null_mut());
+            }
+            let state = Rc::new(RefCell::new(WinTrayState {
                 tx,
                 taskbar_created,
                 view,
                 hicon,
                 added: true,
             }));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
-            Ok(Self { hwnd, state })
+            let raw = Rc::into_raw(Rc::clone(&state));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw as isize);
+            Ok(Self { hwnd, state: Some(state) })
         }
     }
 }
 
 impl TrayBackend for WindowsTray {
     fn update(&mut self, view: &TrayView) {
-        if self.hwnd.is_null() || self.state.is_null() {
+        if self.hwnd.is_null() {
             return;
         }
-        // SAFETY: `self.state` is owned by `self` until `shutdown`.
-        unsafe {
-            let state = &mut *self.state;
-            let png = icon::png_icon(view.summary.level, &view.freshness);
-            let next_icon = create_hicon(&png);
+        let Some(state) = self.state.clone() else { return };
+        let png = icon::png_icon(view.summary.level, &view.freshness);
+        let next_icon = create_hicon(&png);
+        let (old_icon, hicon, tip, added) = {
+            let mut s = state.borrow_mut();
             let old_icon = if !next_icon.is_null() {
-                std::mem::replace(&mut state.hicon, next_icon)
+                std::mem::replace(&mut s.hicon, next_icon)
             } else {
                 null_mut()
             };
-            state.view = view.clone();
-            let nid = notify_data(self.hwnd, state.hicon, &state.view.tooltip_text());
-            let op = if state.added { NIM_MODIFY } else { NIM_ADD };
-            state.added = Shell_NotifyIconW(op, &nid) != 0;
-            if !old_icon.is_null() {
-                DestroyIcon(old_icon);
-            }
+            s.view = view.clone();
+            (old_icon, s.hicon, s.view.tooltip_text(), s.added)
+        };
+        let nid = notify_data(self.hwnd, hicon, &tip);
+        let op = if added { NIM_MODIFY } else { NIM_ADD };
+        // SAFETY: No `RefCell` borrow held across Win32 shell call.
+        let ok = unsafe { Shell_NotifyIconW(op, &nid) != 0 };
+        state.borrow_mut().added = ok;
+        if !old_icon.is_null() {
+            // SAFETY: `old_icon` is no longer referenced by `NOTIFYICONDATAW` or `WinTrayState`.
+            unsafe { DestroyIcon(old_icon) };
         }
     }
 
@@ -295,9 +332,11 @@ impl TrayBackend for WindowsTray {
         if self.hwnd.is_null() {
             return;
         }
-        // SAFETY: Clear user data before destroying window, then remove tray icon and free state.
+        // SAFETY: Detach `GWLP_USERDATA` before destroying window; `Rc` refcount ensures any
+        // active `wnd_proc` frame keeps `WinTrayState` valid until it returns.
         unsafe {
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let raw =
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) as *const RefCell<WinTrayState>;
             let nid = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: self.hwnd,
@@ -307,14 +346,11 @@ impl TrayBackend for WindowsTray {
             Shell_NotifyIconW(NIM_DELETE, &nid);
             DestroyWindow(self.hwnd);
             self.hwnd = null_mut();
-            if !self.state.is_null() {
-                let state = Box::from_raw(self.state);
-                self.state = null_mut();
-                if !state.hicon.is_null() {
-                    DestroyIcon(state.hicon);
-                }
+            if !raw.is_null() {
+                drop(Rc::from_raw(raw));
             }
         }
+        self.state = None;
     }
 }
 
