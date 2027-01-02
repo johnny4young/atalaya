@@ -9,6 +9,7 @@ actions!(
         ChooseRepos,
         ChangeTheme,
         ChangeLanguage,
+        ToggleNotifications,
         Expand,
         CopyList,
         SinceVisit,

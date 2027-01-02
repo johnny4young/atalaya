@@ -45,6 +45,7 @@ struct Command {
 enum Run {
     Refresh,
     Repos,
+    Notifications,
     Theme,
     Language,
     Expand,
@@ -79,9 +80,16 @@ impl Dashboard {
             all.push(Command { text, kind, keys, on, run })
         };
         let action = lang.action();
-        if self.online.is_some() {
+        if let Some(online) = &self.online {
             add(action, lang.refresh().into(), Some(REFRESH), false, Run::Refresh);
             add(action, lang.choose_repos().into(), Some(REPOS), false, Run::Repos);
+            add(
+                action,
+                lang.notifications().into(),
+                None,
+                online.settings.notifications,
+                Run::Notifications,
+            );
         }
         add(action, lang.change_theme().into(), Some(THEME), false, Run::Theme);
         let language = format!("{}: {}", lang.language(), lang.other().name());
@@ -204,6 +212,7 @@ impl Dashboard {
             Run::Refresh => self.refresh(window, cx),
             Run::Repos if self.picker.is_some() => {}
             Run::Repos => self.open_picker(None, window, cx),
+            Run::Notifications => self.toggle_notifications(cx),
             Run::Theme => self.toggle_theme(window, cx),
             Run::Language => self.change_language(window, cx),
             Run::Expand => self.expand(window, cx),
@@ -254,7 +263,8 @@ impl Dashboard {
         // A board read from a file has nothing to ask GitHub.
         .when(self.online.is_some(), |d| {
             let d = on::<Refresh>(d, Run::Refresh, cx);
-            on::<ChooseRepos>(d, Run::Repos, cx)
+            let d = on::<ChooseRepos>(d, Run::Repos, cx);
+            on::<ToggleNotifications>(d, Run::Notifications, cx)
         })
     }
 

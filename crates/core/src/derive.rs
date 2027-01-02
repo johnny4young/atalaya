@@ -13,6 +13,7 @@ impl Repo {
             owner: None,
             from: None,
             main_failing: false,
+            main_cancelled: false,
             release: None,
             released_at: None,
             ahead: 0,

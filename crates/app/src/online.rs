@@ -8,7 +8,7 @@ use crate::{
     ui::{self, On},
     updates::Way,
 };
-use atalaya_core::{Clock, Lang, Snapshot, Space};
+use atalaya_core::{Baseline, Clock, Lang, Snapshot, Space, detect};
 use atalaya_github::{
     Door, Fault, Home, Own, Pick, Report, Saved, Settings, Source, Store, active, list, newer,
     refresh,
@@ -17,6 +17,7 @@ use futures::StreamExt;
 use gpui_kit::{base::TestSupportExt as _, prelude::*, *};
 use std::{
     cmp::Reverse,
+    collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -73,6 +74,7 @@ pub(crate) struct Online {
     pub chosen: Task<()>,
     pub connect: crate::connect::Connect,
     news: Option<News>,
+    baseline: Baseline,
 }
 
 /// Says there is a new version when nothing installs it by itself.
@@ -148,6 +150,15 @@ fn known_at(saved: &Saved) -> i64 {
     if saved.marks.is_empty() { 0 } else { saved.board.now }
 }
 
+fn baseline_of(saved: &Saved) -> Baseline {
+    let mut baseline = Baseline::default();
+    if !saved.marks.is_empty() {
+        let halfway = saved.marks.iter().filter(|(_, mark)| mark.halfway);
+        baseline.advance(&saved.board, &halfway.map(|(repo, _)| repo.clone()).collect());
+    }
+    baseline
+}
+
 impl Dashboard {
     /// The board of this computer, kept in `home` and refreshed through `door`.
     pub fn online(
@@ -164,6 +175,7 @@ impl Dashboard {
         let store = home.store(&settings.account);
         let (own, saved) = open(store.as_ref(), &settings.account);
         let at = known_at(&saved);
+        let baseline = baseline_of(&saved);
         let (mut board, me) = (saved.board.clone(), saved.me.clone());
         let file = store.as_ref().map(Store::board_file);
         let library = Library::beside(&file.unwrap_or_else(|| home.folder.join("board.json")));
@@ -191,12 +203,18 @@ impl Dashboard {
             chosen: Task::ready(()),
             connect: Default::default(),
             news: None,
+            baseline,
         };
         let (dark, split) = (online.settings.dark, online.settings.split);
         let column_order = online.settings.column_order.clone();
         board.now = now();
         let mut this = Self::new(board, library, chosen.unwrap_or(lang), false, window, cx);
         this.online = Some(online);
+        crate::menu::write(
+            this.clock.lang,
+            this.online.as_ref().map(|o| o.settings.notifications),
+            cx,
+        );
         this.restore(dark, split, column_order.as_deref(), window, cx);
         this.note_visit();
         this.tell_time(window, cx);
@@ -244,6 +262,17 @@ impl Dashboard {
         }
     }
 
+    pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+        let Some(online) = &self.online else { return };
+        let on = !online.settings.notifications;
+        self.keep(|s| s.notifications = on);
+        crate::menu::write(self.clock.lang, Some(on), cx);
+        if on {
+            cx.show_system_notification(crate::notify::enabled(self.clock.lang));
+        }
+        cx.notify();
+    }
+
     pub(crate) fn keep_own(&mut self, change: impl FnOnce(&mut Own)) {
         let Some(online) = &mut self.online else { return };
         change(&mut online.own);
@@ -268,6 +297,7 @@ impl Dashboard {
         board.gather();
         self.library = Library::beside(&store.board_file());
         (online.at, online.me) = (known_at(&saved), saved.me.clone());
+        online.baseline = baseline_of(&saved);
         (online.own, online.saved) = (own, Arc::new(Mutex::new(saved)));
         online.store = Some(store);
         (online.fault, online.pause) = (None, 0);
@@ -527,6 +557,7 @@ impl Dashboard {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let lang = self.clock.lang;
         let Some(online) = &mut self.online else { return };
         online.busy = None;
         online.tried = Some(cx.background_executor().now());
@@ -543,6 +574,17 @@ impl Dashboard {
                     if !known.contains(repo) {
                         online.home.log(&format!("{} {repo}: {fault}", board.now));
                     }
+                }
+                let failed_keys: HashSet<String> =
+                    gone.iter().chain(&failed).map(|(repo, _)| repo.clone()).collect();
+                if current {
+                    if online.settings.notifications && !window.is_window_active() {
+                        let notices = detect(&online.baseline, &board);
+                        if let Some(notice) = crate::notify::build(lang, &notices, board.now) {
+                            cx.show_system_notification(notice);
+                        }
+                    }
+                    online.baseline.advance(&board, &failed_keys);
                 }
                 online.gone = gone.into_iter().map(|(repo, _)| repo).collect();
                 let faults = failed.into_iter().map(|(_, fault)| fault);

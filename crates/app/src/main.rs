@@ -97,6 +97,10 @@ fn start() -> Result<()> {
         // Without them the system font stands in.
         atalaya::load_fonts(cx).ok();
         atalaya::menu::init(cx);
+        let router = board.is_none().then(|| {
+            cx.set_app_identity(atalaya::notify::APP_ID, atalaya::notify::APP_NAME);
+            atalaya::notify::install(cx)
+        });
         // A version without its updater still works, and the log says why.
         let updater = board.is_none()
             && atalaya::updates::start(lang, cx).unwrap_or_else(|error| {
@@ -121,10 +125,10 @@ fn start() -> Result<()> {
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(20.), px(21.))),
             }),
-            app_id: Some("io.github.johnny4young.atalaya".into()),
+            app_id: Some(atalaya::notify::APP_ID.into()),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| match board {
                 Some((board, library)) => Dashboard::new(board, library, lang, demo, window, cx),
                 None => {
@@ -136,6 +140,13 @@ fn start() -> Result<()> {
                     live
                 }
             })
+        });
+        cx.spawn(async move |cx| -> Result<()> {
+            let (handle, dashboard) = opening.await?;
+            if let Some(router) = router {
+                cx.update(|cx| router.attach(handle, dashboard.downgrade(), cx));
+            }
+            Ok(())
         })
         .detach_and_log_err(cx);
         cx.activate(true);

@@ -26,7 +26,7 @@ Source: "..\dist\Atalaya\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\installed\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Atalaya"; Filename: "{app}\Atalaya.exe"
+Name: "{autoprograms}\Atalaya"; Filename: "{app}\Atalaya.exe"; AppUserModelID: "io.github.johnny4young.atalaya"
 
 [Run]
 Filename: "{app}\Atalaya.exe"; Description: "{cm:LaunchProgram,Atalaya}"; Flags: nowait postinstall skipifsilent

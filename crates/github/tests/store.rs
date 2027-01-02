@@ -385,6 +385,16 @@ fn one_copy_at_a_time_until_its_process_ends() {
 }
 
 #[test]
+fn older_settings_default_notifications_to_false() {
+    let old: Settings =
+        serde_json::from_str(r#"{"dark":true,"lang":"en","account":"ana"}"#).unwrap();
+    assert!(!old.notifications);
+    let saved = Settings { notifications: true, ..old };
+    let round: Settings = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    assert!(round.notifications);
+}
+
+#[test]
 fn own_defaults_and_partial_groups_deserialize_cleanly() {
     let legacy: Own =
         serde_json::from_str(r#"{"picks":[{"owner":"me","repos":["app"]}]}"#).unwrap();

@@ -47,6 +47,8 @@ pub struct Mark {
     pub release: String,
     /// The first reading, which also brings what is open since long ago, was completed.
     pub whole: bool,
+    /// That reading left something out, so what is read next is not new.
+    pub halfway: bool,
     /// When the pages of alerts were last read well. Zero reads them next time.
     pub alerts_at: i64,
     /// The first alerts there were then. One that closes lets another in.
@@ -168,7 +170,7 @@ pub fn arrange(board: &mut Snapshot, me: &str, picks: &[Pick]) -> bool {
 }
 
 /// What is asked about each repo: what moved, the CI of what is open and the alerts.
-const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount nodes{...A}}}";
+const PULSE: &str = "fragment R on Repository{viewerPermission defaultBranchRef{name target{oid ... on Commit{committedDate statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}} latestRelease{tagName publishedAt} lastIssue:issues(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} issues(states:OPEN){totalCount} lastPull:pullRequests(first:1,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{updatedAt}} hasVulnerabilityAlertsEnabled vulnerabilityAlerts(first:30,states:OPEN){totalCount nodes{...A}}}";
 
 const ALERT: &str = "number securityAdvisory{summary} securityVulnerability{severity package{name} firstPatchedVersion{identifier}}";
 
@@ -251,6 +253,7 @@ pub fn refresh(
                     let source = halted.as_ref().map_or(source, |halted| halted as &dyn Source);
                     let reader = Reader { source, owner: &owner, me, since, now };
                     let result = pulse.and_then(|p| reader.read(&mut repo, &mut mark, &p));
+                    mark.halfway = result.is_err() && (first || mark.halfway);
                     match &result {
                         Ok(()) => mark.halted = 0,
                         Err(fault) if fault.reach() > 0 && halt.set(fault.clone()).is_ok() => {
@@ -738,8 +741,9 @@ impl Reader<'_> {
 
     /// What changes without leaving a date: CI, conflicts and alerts.
     fn pulse(&self, repo: &mut Repo, mark: &mut Mark, pulse: &Value) -> Result<(), Fault> {
-        let main = text(pulse, "/defaultBranchRef/target/statusCheckRollup/state");
-        repo.main_failing = matches!(main, "FAILURE" | "ERROR");
+        let main = &pulse["defaultBranchRef"]["target"]["statusCheckRollup"];
+        repo.main_failing = matches!(text(main, "/state"), "FAILURE" | "ERROR");
+        repo.main_cancelled = ci(main) == Some(Ci::Cancelled);
         let enabled = pulse["hasVulnerabilityAlertsEnabled"].as_bool();
         repo.alerts_on = enabled.unwrap_or(true);
         let alerts_read = self.alerts(repo, mark, pulse);
