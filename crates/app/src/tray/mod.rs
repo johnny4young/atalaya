@@ -135,13 +135,14 @@ impl TrayView {
     pub fn header_text(&self) -> String {
         let raw = match &self.freshness {
             TrayFreshness::Stale { fault, .. } => {
+                let clean = fault.as_deref().map(sanitize_tray_text).filter(|s| !s.is_empty());
                 if self.summary.bad > 0 || self.summary.attention > 0 {
-                    match fault {
+                    match clean {
                         Some(why) => format!("{} ({why})", self.summary.summary_text),
                         None => self.summary.summary_text.clone(),
                     }
                 } else {
-                    fault.clone().unwrap_or_else(|| self.lang.trouble().to_string())
+                    clean.unwrap_or_else(|| self.lang.trouble().to_string())
                 }
             }
             TrayFreshness::Unknown => {
@@ -164,8 +165,8 @@ impl TrayView {
 
     pub fn tooltip_text(&self) -> String {
         let base = format!("Atalaya — {}", self.header_text());
-        match &self.repo_fault {
-            Some(note) => format!("{base} ({})", sanitize_tray_text(note)),
+        match self.repo_fault.as_deref().map(sanitize_tray_text).filter(|s| !s.is_empty()) {
+            Some(note) => format!("{base} ({note})"),
             None => base,
         }
     }
@@ -846,6 +847,56 @@ mod tests {
         assert_eq!(header, "badline next");
         assert!(!tip.contains('\0') && !tip.contains('\n'));
         assert!(tip.contains("(sso required)"), "{tip}");
+    }
+
+    #[test]
+    fn tray_view_omits_empty_sanitized_fault_notes() {
+        let base_summary = TraySummary {
+            level: Level::Good,
+            bad: 0,
+            attention: 0,
+            repos: vec![],
+            overflow: 0,
+            badge: None,
+            summary_text: "No warnings".into(),
+        };
+
+        let fresh_empty_repo_fault = TrayView {
+            summary: base_summary.clone(),
+            freshness: TrayFreshness::Fresh,
+            repo_fault: Some("\0\x07\r\n  ".into()),
+            lang: Lang::En,
+            configured: true,
+        };
+        assert_eq!(fresh_empty_repo_fault.tooltip_text(), "Atalaya — No warnings");
+
+        let stale_with_counts = TrayView {
+            summary: TraySummary {
+                level: Level::Bad,
+                bad: 1,
+                summary_text: "1 failing".into(),
+                ..base_summary.clone()
+            },
+            freshness: TrayFreshness::Stale { fault: Some("\0\x07\n".into()) },
+            repo_fault: Some("\0\n".into()),
+            lang: Lang::En,
+            configured: true,
+        };
+        assert_eq!(stale_with_counts.header_text(), "1 failing");
+        assert_eq!(stale_with_counts.tooltip_text(), "Atalaya — 1 failing");
+
+        let stale_without_counts = TrayView {
+            summary: base_summary,
+            freshness: TrayFreshness::Stale { fault: Some("\0\x07\r\n".into()) },
+            repo_fault: None,
+            lang: Lang::En,
+            configured: true,
+        };
+        assert_eq!(stale_without_counts.header_text(), Lang::En.trouble());
+        assert_eq!(
+            stale_without_counts.tooltip_text(),
+            format!("Atalaya — {}", Lang::En.trouble())
+        );
     }
 
     #[test]
