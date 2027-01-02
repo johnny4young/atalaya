@@ -183,7 +183,7 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Self {
         gpui_kit::component::set_locale(&lang.code().to_lowercase());
-        crate::menu::write(lang, cx);
+        crate::menu::write(lang, None, cx);
         if snapshot.spaces.is_empty() {
             snapshot.spaces.push(Space {
                 name: "Personal".into(),
@@ -329,7 +329,11 @@ impl Dashboard {
         let code = self.clock.lang.code().to_lowercase();
         self.keep(|s| s.lang = Some(code));
         gpui_kit::component::set_locale(&self.clock.lang.code().to_lowercase());
-        crate::menu::write(self.clock.lang, cx);
+        crate::menu::write(
+            self.clock.lang,
+            self.online.as_ref().map(|o| o.settings.notifications),
+            cx,
+        );
         // Built from nothing: a translation is not a change in the data, so nothing animates.
         self.frame = build(self, None, window);
         self.slide_from = None;
@@ -1255,7 +1259,13 @@ impl Dashboard {
     }
 
     /// Opens one PR of a row, next to the other PRs of its repo.
-    fn open_pr(&mut self, repo: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_pr(
+        &mut self,
+        repo: &str,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let space = &self.snapshot.spaces[self.space];
         let Some(r) = space.own().iter().position(|r| r.name == repo) else { return };
         let at = space.find(space.owner_of(r), space.repos[r].plain_name(), id);

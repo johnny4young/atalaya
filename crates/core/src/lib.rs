@@ -6,6 +6,7 @@ pub mod github;
 mod lang;
 mod lines;
 mod model;
+mod notify;
 mod status;
 mod time;
 
@@ -13,5 +14,6 @@ pub use detail::{Comment, Detail, Failure, File, happened, issue_in, lifespan, u
 pub use lang::Lang;
 pub use lines::{Line, lines, list_markdown};
 pub use model::*;
+pub use notify::{Baseline, Coalesced, Notice, NoticeTarget, Summary, coalesce, detect, parse_tag};
 pub use status::{Clash, Level, Overlap, Signal};
 pub use time::{Clock, epoch, iso, oldest_shown};

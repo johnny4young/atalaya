@@ -9,6 +9,7 @@ mod icons;
 pub mod keys;
 mod library;
 pub mod menu;
+pub mod notify;
 mod online;
 mod palette;
 mod panel;

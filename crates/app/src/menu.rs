@@ -39,12 +39,14 @@ fn in_front(cx: &mut App, act: fn(&mut Window)) {
 }
 
 /// Writes the menu in the language of the app, after `init`.
-pub(crate) fn write(lang: Lang, cx: &App) {
+pub(crate) fn write(lang: Lang, notifications: Option<bool>, cx: &App) {
     if !cfg!(target_os = "macos") {
         return;
     }
     let updates = can_check(cx)
         .then(|| [MenuItem::action(lang.check_updates(), CheckForUpdates), MenuItem::separator()]);
+    let notifications = notifications
+        .map(|on| MenuItem::action(lang.notifications(), ToggleNotifications).checked(on));
     let opens = |name: &str| format!("{name}…");
     cx.set_menus([
         Menu::new("Atalaya").items(updates.into_iter().flatten().chain([
@@ -65,24 +67,28 @@ pub(crate) fn write(lang: Lang, cx: &App) {
             MenuItem::separator(),
             MenuItem::action(lang.copy_list(), CopyList),
         ]),
-        Menu::new(lang.view()).items([
-            MenuItem::action(lang.refresh(), Refresh),
-            MenuItem::separator(),
-            MenuItem::action(lang.since(Since::LastVisit), SinceVisit),
-            MenuItem::action(lang.since(Since::Today), SinceToday),
-            MenuItem::action(lang.since(Since::Day), SinceDay),
-            MenuItem::action(lang.since(Since::ThisWeek), SinceThisWeek),
-            MenuItem::action(lang.since(Since::LastWeek), SinceLastWeek),
-            MenuItem::action(lang.since(Since::ThisMonth), SinceThisMonth),
-            MenuItem::action(lang.since(Since::LastMonth), SinceLastMonth),
-            MenuItem::separator(),
-            MenuItem::action(lang.expand(), Expand),
-            MenuItem::action(lang.change_theme(), ChangeTheme),
-            MenuItem::action(
-                format!("{}: {}", lang.language(), lang.other().name()),
-                ChangeLanguage,
-            ),
-        ]),
+        Menu::new(lang.view()).items(
+            [
+                MenuItem::action(lang.refresh(), Refresh),
+                MenuItem::separator(),
+                MenuItem::action(lang.since(Since::LastVisit), SinceVisit),
+                MenuItem::action(lang.since(Since::Today), SinceToday),
+                MenuItem::action(lang.since(Since::Day), SinceDay),
+                MenuItem::action(lang.since(Since::ThisWeek), SinceThisWeek),
+                MenuItem::action(lang.since(Since::LastWeek), SinceLastWeek),
+                MenuItem::action(lang.since(Since::ThisMonth), SinceThisMonth),
+                MenuItem::action(lang.since(Since::LastMonth), SinceLastMonth),
+                MenuItem::separator(),
+                MenuItem::action(lang.expand(), Expand),
+                MenuItem::action(lang.change_theme(), ChangeTheme),
+                MenuItem::action(
+                    format!("{}: {}", lang.language(), lang.other().name()),
+                    ChangeLanguage,
+                ),
+            ]
+            .into_iter()
+            .chain(notifications),
+        ),
         Menu::new(lang.go()).items([
             MenuItem::action(opens(lang.commands()), OpenCommands),
             MenuItem::action(opens(lang.choose_repos()), ChooseRepos),

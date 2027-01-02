@@ -180,6 +180,42 @@ fn ci_changes_without_reading_the_pr_again() {
 }
 
 #[test]
+fn a_cancelled_run_on_main_is_told_from_a_failure() {
+    for (count, cancelled) in [("CANCELLED", true), ("FAILURE", false)] {
+        let (fake, mut saved) = first();
+        let mut answer = pulse("aaaaaaa1", NOW - 100, vec![checks(1, "SUCCESS", "SUCCESS")]);
+        answer["r0"]["defaultBranchRef"]["target"]["statusCheckRollup"] =
+            checks(0, "FAILURE", count)["statusCheckRollup"].take();
+        let fake = fake.says("rateLimit", answer);
+        refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        let repo = &saved.board.spaces[0].repos[0];
+        assert_eq!((repo.main_failing, repo.main_cancelled), (true, cancelled));
+        assert!(fake.asked()[0].contains("statusCheckRollup{state contexts(first:1)"));
+    }
+}
+
+#[test]
+fn a_first_reading_cut_halfway_is_remembered_until_one_is_whole() {
+    let (fake, done) = first();
+    assert!(!done.marks["me/app"].halfway);
+    let down = || Fault::Other("down".into());
+    let mut saved = Saved { me: "me".into(), ..Saved::new(NOW) };
+    saved.arrange(&picks());
+    let fake = fake.fails("compare(headRef", down());
+    let mut halfway = |fake: &Fake| {
+        let report = refresh(fake, &mut saved, NOW, &mut |_, _| {}).unwrap();
+        (report.failed.len(), saved.marks["me/app"].halfway)
+    };
+    assert_eq!([halfway(&fake), halfway(&fake)], [(1, true); 2]);
+    let fake =
+        fake.says("compare(headRef", json!({"repository": {"ref": {"compare": {"aheadBy": 1}}}}));
+    assert_eq!(halfway(&fake), (0, false));
+    let moved = pulse("aaaaaaa1", NOW, vec![checks(1, "SUCCESS", "SUCCESS")]);
+    let fake = fake.fails("pullRequests(first:40", down()).says("rateLimit", moved);
+    assert_eq!(halfway(&fake), (1, false), "a later fault does not make it new again");
+}
+
+#[test]
 fn alerts_that_may_not_be_seen_are_not_none() {
     let hidden = |field: &str, value: Value| {
         let (fake, mut saved) = first();
