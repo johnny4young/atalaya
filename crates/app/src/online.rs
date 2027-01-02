@@ -229,6 +229,14 @@ impl LiveSession {
         MenuToggles { notifications: self.settings.notifications, tray: self.settings.tray }
     }
 
+    pub fn last_updated(&self) -> i64 {
+        self.at
+    }
+
+    pub fn is_refreshing(&self) -> bool {
+        self.busy.is_some()
+    }
+
     /// From now on shows new versions, with the command that gets them. No-op if already set.
     pub fn announce(&mut self, way: Way) {
         if self.news.is_some() {
@@ -302,13 +310,12 @@ impl LiveSession {
         let clock = Clock::of(&board, self.lang);
         let summary = TraySummary::from_snapshot(&board, &clock);
         let freshness = match &self.access {
-            Access::Closed(fault) => TrayFreshness::Stale {
-                at: self.at,
-                fault: Some(closed_fault_label(fault, self.lang)),
-            },
+            Access::Closed(fault) => {
+                TrayFreshness::Stale { fault: Some(closed_fault_label(fault, self.lang)) }
+            }
             _ if self.fault.as_ref().is_some_and(|f| f.reach() > 0) => {
                 let why = self.fault.as_ref().map(|f| said(f, self.lang).into());
-                TrayFreshness::Stale { at: self.at, fault: why }
+                TrayFreshness::Stale { fault: why }
             }
             _ if self.at == 0 => TrayFreshness::Unknown,
             _ => TrayFreshness::Fresh,
@@ -331,14 +338,7 @@ impl LiveSession {
         };
         let has_picks = self.own.picks.iter().any(|p| !p.repos.is_empty());
         let configured = has_picks || matches!(self.access, Access::Asking);
-        TrayView {
-            summary,
-            freshness,
-            repo_fault,
-            lang: self.lang,
-            refreshing: self.busy.is_some(),
-            configured,
-        }
+        TrayView { summary, freshness, repo_fault, lang: self.lang, configured }
     }
 
     /// Called when a `Dashboard` window attaches to this session.
@@ -417,11 +417,17 @@ impl LiveSession {
         true
     }
 
-    /// Shows the repos just chosen before GitHub answers about them.
-    pub(crate) fn arrange(&mut self, cx: &mut Context<Self>) {
+    /// Recomputes `self.board` from `self.own.picks` without emitting `BoardUpdated`.
+    pub(crate) fn arrange_board(&mut self) -> Snapshot {
         let mut board = self.board.clone();
         atalaya_github::arrange(&mut board, &self.me, &self.own.picks);
         self.set_board(board);
+        self.board.clone()
+    }
+
+    /// Shows the repos just chosen before GitHub answers about them.
+    pub(crate) fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.arrange_board();
         cx.emit(LiveEvent::BoardUpdated);
         cx.notify();
     }
@@ -677,9 +683,17 @@ impl LiveSession {
                 }
                 self.connect = Default::default();
                 self.fault = worst;
-                let has_read = board.own_repos().next().is_some();
+                let failed_lower: HashSet<String> =
+                    failed_keys.iter().map(|k| k.to_ascii_lowercase()).collect();
+                let any_succeeded = board.own_repos().any(|(owner, repo)| {
+                    !failed_lower.contains(&format!(
+                        "{}/{}",
+                        owner.to_ascii_lowercase(),
+                        repo.plain_name().to_ascii_lowercase()
+                    ))
+                });
                 if self.fault.is_none()
-                    || (self.fault.as_ref().is_some_and(|f| f.reach() == 0) && has_read)
+                    || (self.fault.as_ref().is_some_and(|f| f.reach() == 0) && any_succeeded)
                 {
                     self.at = board.now;
                 }
@@ -821,13 +835,12 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Self {
         let session = cx.new(|_| LiveSession::new(home, door, lang));
-        Self::online_session(session, lang, window, cx)
+        Self::online_session(session, window, cx)
     }
 
     /// Attaches a `Dashboard` view to an existing App-level `LiveSession`.
     pub fn online_session(
         session: Entity<LiveSession>,
-        _lang: Lang,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -972,11 +985,9 @@ impl Dashboard {
     pub(crate) fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.online.clone() else { return };
         let board = session.update(cx, |s, cx| {
-            let mut board = s.board.clone();
-            atalaya_github::arrange(&mut board, &s.me, &s.own.picks);
-            s.set_board(board);
+            let board = s.arrange_board();
             cx.notify();
-            s.board.clone()
+            board
         });
         self.replace(board, window, cx);
     }
@@ -1157,7 +1168,7 @@ impl Dashboard {
             .child(icon.draw(icon::SM, tone))
             .child(text)
             .tooltip(ui::tip_keys(p, details, keys::REFRESH))
-            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         Some(chip.test_support().into_any_element())
     }
 }
@@ -1228,9 +1239,8 @@ mod tests {
         let view = cx.read(|cx| session.read(cx).tray_view());
         assert_eq!(view.lang, Lang::En);
 
-        let _handle = cx.add_window(|window, cx| {
-            Dashboard::online_session(session.clone(), Lang::En, window, cx)
-        });
+        let _handle =
+            cx.add_window(|window, cx| Dashboard::online_session(session.clone(), window, cx));
         drop(_guard);
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&dir);

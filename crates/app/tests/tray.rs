@@ -41,6 +41,7 @@ struct State {
     main_state: &'static str,
     extra_main_state: &'static str,
     sso_on_extra: bool,
+    sso_all: bool,
     logged_out_on_search: bool,
     login_result: Option<Fault>,
     pulses: usize,
@@ -59,6 +60,7 @@ impl Fake {
             main_state: "SUCCESS",
             extra_main_state: "SUCCESS",
             sso_on_extra: false,
+            sso_all: false,
             logged_out_on_search: false,
             login_result: None,
             pulses: 0,
@@ -132,7 +134,7 @@ impl Source for Fake {
         if query.contains("search(") && state.logged_out_on_search {
             return Err(Fault::LoggedOut);
         }
-        if state.sso_on_extra && query.contains("\"web\"") {
+        if state.sso_all || (state.sso_on_extra && query.contains("\"web\"")) {
             return Err(Fault::Sso);
         }
         Ok(json!({
@@ -331,7 +333,7 @@ fn setup_harness(
                 let router = router.clone();
                 let last_window = last_window.clone();
                 let opening = open_window(TitleBar::window_options(), cx, move |window, cx| {
-                    cx.new(|cx| Dashboard::online_session(session, lang, window, cx))
+                    cx.new(|cx| Dashboard::online_session(session, window, cx))
                 });
                 cx.spawn(async move |cx| {
                     if let Ok((handle, view)) = opening.await {
@@ -539,27 +541,26 @@ async fn reopen_while_background_refresh_in_flight_does_not_block_and_receives_c
     state.lock().unwrap().main_state = "FAILURE";
     cx.update(tray::refresh);
     assert!(
-        cx.read(|cx| h.session.read(cx).tray_view().refreshing),
+        cx.read(|cx| h.session.read(cx).is_refreshing()),
         "background refresh must be in-flight"
     );
 
-    let handle = cx.add_window(|window, cx| {
-        Dashboard::online_session(h.session.clone(), Lang::En, window, cx)
-    });
+    let handle =
+        cx.add_window(|window, cx| Dashboard::online_session(h.session.clone(), window, cx));
     cx.update(|cx| {
         let view = handle.entity(cx).unwrap();
         h.router.attach(handle.into(), view.downgrade(), cx);
         tray::attach_window(handle.into(), view.downgrade(), cx);
     });
     assert!(
-        cx.read(|cx| h.session.read(cx).tray_view().refreshing),
+        cx.read(|cx| h.session.read(cx).is_refreshing()),
         "window attached before in-flight refresh completed"
     );
     assert_eq!(cx.update(|cx| cx.windows().len()), 1);
 
     // Drain in-flight background refresh -> reopened Dashboard receives the completed board.
     cx.run_until_parked();
-    assert!(!cx.read(|cx| h.session.read(cx).tray_view().refreshing));
+    assert!(!cx.read(|cx| h.session.read(cx).is_refreshing()));
     let mut vcx = VisualTestContext::from_window(handle.into(), cx);
     vcx.update(|window, cx| window.render_frame(cx));
     assert!(
@@ -1082,7 +1083,7 @@ async fn open_window_failure_resets_opening_and_allows_retry_and_quits_when_no_t
                     let session = session.clone();
                     let router = router.clone();
                     let opening = open_window(TitleBar::window_options(), cx, move |window, cx| {
-                        cx.new(|cx| Dashboard::online_session(session, Lang::En, window, cx))
+                        cx.new(|cx| Dashboard::online_session(session, window, cx))
                     });
                     cx.spawn(async move |cx| {
                         if let Ok((handle, view)) = opening.await {
@@ -1186,9 +1187,8 @@ async fn closing_window_before_deferred_attach_detaches_session_and_skips_dead_h
     let h = setup_harness(home, fake, Lang::En, tray_state.clone(), Duration::from_secs(5), cx);
 
     // Build window synchronously (`attach_window` has not run yet), then close it immediately.
-    let handle = cx.add_window(|window, cx| {
-        Dashboard::online_session(h.session.clone(), Lang::En, window, cx)
-    });
+    let handle =
+        cx.add_window(|window, cx| Dashboard::online_session(h.session.clone(), window, cx));
     let view = cx.update(|cx| handle.entity(cx).unwrap());
     cx.update(|cx| {
         handle.update(cx, |_, window, _| window.remove_window()).ok();
@@ -1252,4 +1252,249 @@ async fn static_and_demo_mode_omit_tray_toggle_from_command_palette(cx: &mut Tes
         vcx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }
+}
+
+#[gpui_kit::test]
+async fn leave_cancels_inflight_open_and_blocks_post_leave_reopen(cx: &mut TestAppContext) {
+    let temp = TempHome::new("leave-inflight");
+    let home = temp.home();
+    let (fake, _state) = Fake::new("ana");
+    seed_account(&home, "ana", vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }], None);
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let opens = Rc::new(RefCell::new(0usize));
+    let quits = Rc::new(RefCell::new(0usize));
+    let session = cx.update(|cx| {
+        gpui_kit::init(cx);
+        menu::init(cx);
+        let router = notify::install(cx);
+        let session = cx.new(|_| LiveSession::new(home, Arc::new(fake), Lang::En));
+        let opens_c = opens.clone();
+        let opener: tray::OpenWindowFn = Rc::new(move |_cx| {
+            *opens_c.borrow_mut() += 1;
+        });
+        let quits_c = quits.clone();
+        let quit_fn: tray::QuitFn = Rc::new(move |_cx| {
+            *quits_c.borrow_mut() += 1;
+        });
+        tray::install_with(
+            session.clone(),
+            router,
+            fake_factory(tray_state.clone()),
+            opener,
+            quit_fn,
+            Duration::from_secs(5),
+            cx,
+        );
+        session
+    });
+
+    // Simulate async open_window in flight while windowless, then leave() runs before attach_window.
+    cx.update(tray::open_app);
+    assert_eq!(*opens.borrow(), 1);
+    cx.update(tray::leave);
+    assert_eq!(*quits.borrow(), 1);
+
+    // Late window completion arrives after leave().
+    let handle = cx.add_window(|window, cx| Dashboard::online_session(session.clone(), window, cx));
+    let view = cx.update(|cx| handle.entity(cx).unwrap());
+    cx.update(|cx| tray::attach_window(handle.into(), view.downgrade(), cx));
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| cx.windows().is_empty()),
+        "attach_window after leave must remove the late window instead of keeping it open"
+    );
+
+    // Post-leave open requests must never spawn another window.
+    cx.update(|cx| {
+        tray::open_app(cx);
+        tray::open_repo("ana".into(), "api".into(), cx);
+        tray::open_notice("repo:ana/api".into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*opens.borrow(), 1, "post-leave open requests must not invoke opener");
+}
+
+#[gpui_kit::test]
+async fn stale_command_from_stopped_backend_does_not_poison_restarted_tray(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempHome::new("stale-cmd");
+    let home = temp.home();
+    let (fake, _state) = Fake::new("ana");
+    seed_account(&home, "ana", vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }], None);
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let h = setup_harness(home, fake, Lang::En, tray_state.clone(), Duration::from_secs(5), cx);
+    let mut vcx = h.open_initial(cx);
+    let old_tx = tray_state.lock().unwrap().tx.clone().unwrap();
+
+    // Toggle tray OFF then back ON so a fresh backend starts.
+    vcx.update(|window, cx| window.dispatch_action(Box::new(keys::ToggleTray), cx));
+    cx.run_until_parked();
+    vcx.update(|window, cx| window.dispatch_action(Box::new(keys::ToggleTray), cx));
+    cx.run_until_parked();
+    assert!(cx.read(tray::is_alive));
+
+    // Stale Unavailable sent from the stopped backend must not affect the restarted tray.
+    let _ = old_tx.unbounded_send(TrayCommand::Unavailable);
+    cx.run_until_parked();
+    cx.background_executor.advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(cx.read(tray::is_alive), "stale Unavailable must not take down restarted tray");
+
+    h.close_all_windows(cx);
+    assert_eq!(*h.quits.borrow(), 0, "closing window must stay alive in restarted tray");
+}
+
+#[gpui_kit::test]
+async fn all_repos_sso_failure_does_not_advance_freshness_timestamp(cx: &mut TestAppContext) {
+    let temp = TempHome::new("sso-all-at");
+    let home = temp.home();
+    let (fake, state) = Fake::new("ana");
+    let old_at = recent_now() - 120;
+    let cached = Snapshot {
+        now: old_at,
+        last_visit: old_at - 3600,
+        spaces: vec![space("ana", vec![repo("api")])],
+    };
+    seed_account(
+        &home,
+        "ana",
+        vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }],
+        Some(cached),
+    );
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+    // Mark `api` unread=false in saved board, with missing mark commit so refresh fetches items
+    // and hits per-repo Fault::Sso on the only repo.
+    state.lock().unwrap().sso_all = true;
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let h = setup_harness(home, fake, Lang::En, tray_state.clone(), Duration::from_secs(5), cx);
+    let _vcx = h.open_initial(cx);
+
+    assert_eq!(
+        cx.read(|cx| h.session.read(cx).last_updated()),
+        old_at,
+        "all-repo SSO failure must not advance session freshness timestamp"
+    );
+}
+
+#[gpui_kit::test]
+async fn unchanged_poll_does_not_trigger_redundant_tray_updates(cx: &mut TestAppContext) {
+    let temp = TempHome::new("no-redundant-updates");
+    let home = temp.home();
+    let (fake, _state) = Fake::new("ana");
+    seed_account(&home, "ana", vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }], None);
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let h = setup_harness(home, fake, Lang::En, tray_state.clone(), Duration::from_secs(5), cx);
+    let _vcx = h.open_initial(cx);
+    h.close_all_windows(cx);
+
+    let views_before = tray_state.lock().unwrap().views.len();
+    cx.update(tray::refresh);
+    cx.run_until_parked();
+    assert_eq!(
+        tray_state.lock().unwrap().views.len(),
+        views_before,
+        "unchanged poll must not trigger redundant native tray backend updates"
+    );
+}
+
+#[gpui_kit::test]
+async fn pending_repo_open_survives_closing_previous_opening_window_before_attach(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempHome::new("pending-open-race");
+    let home = temp.home();
+    let (fake, state) = Fake::new("ana");
+    state.lock().unwrap().main_state = "FAILURE";
+    seed_account(&home, "ana", vec![Pick { owner: "ana".into(), repos: vec!["api".into()] }], None);
+    home.save_settings(&Settings { account: "ana".into(), tray: true, ..Settings::default() })
+        .unwrap();
+
+    let tray_state = Arc::new(Mutex::new(FakeTrayState::default()));
+    let opens = Rc::new(RefCell::new(0usize));
+    let deferred = Rc::new(RefCell::new(None));
+    let session = cx.update(|cx| {
+        gpui_kit::init(cx);
+        menu::init(cx);
+        let router = notify::install(cx);
+        let session = cx.new(|_| LiveSession::new(home, Arc::new(fake), Lang::En));
+        let opens_c = opens.clone();
+        let deferred_c = deferred.clone();
+        let session_c = session.clone();
+        let router_c = router.clone();
+        let opener: tray::OpenWindowFn = Rc::new(move |cx| {
+            let count = {
+                let mut n = opens_c.borrow_mut();
+                *n += 1;
+                *n
+            };
+            let session = session_c.clone();
+            let router = router_c.clone();
+            let deferred = deferred_c.clone();
+            let opening = cx.open_window(gpui_kit::WindowOptions::default(), move |window, cx| {
+                cx.new(|cx| Dashboard::online_session(session, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                if let Ok(handle) = opening.await {
+                    let view = cx.update(|cx| handle.entity(cx).unwrap());
+                    if count == 1 {
+                        // Hold window #1's attach so the test can close it first.
+                        *deferred.borrow_mut() =
+                            Some((AnyWindowHandle::from(handle), view.downgrade()));
+                    } else {
+                        cx.update(|cx| {
+                            router.attach(handle.into(), view.downgrade(), cx);
+                            tray::attach_window(handle.into(), view.downgrade(), cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+        });
+        tray::install_with(
+            session.clone(),
+            router,
+            fake_factory(tray_state.clone()),
+            opener,
+            Rc::new(|_| {}),
+            Duration::from_secs(5),
+            cx,
+        );
+        session
+    });
+
+    // Window #1 opens, attach is held; wait for initial poll then close window #1 before attach.
+    cx.update(tray::open_app);
+    cx.run_until_parked();
+    let (handle1, view1) = deferred.borrow_mut().take().expect("window #1 opened");
+    cx.update(|cx| {
+        handle1.update(cx, |_, window, _| window.remove_window()).ok();
+    });
+    // While window #1's attach hasn't run (`opening == true`), user clicks a repo in the tray.
+    cx.update(|cx| tray::open_repo("ana".into(), "api".into(), cx));
+    // Now stale attach_window for closed window #1 runs.
+    cx.update(|cx| tray::attach_window(handle1, view1, cx));
+    cx.run_until_parked();
+
+    assert_eq!(*opens.borrow(), 2, "stale attach_window must replay pending repo open");
+    let windows = cx.update(|cx| cx.windows());
+    assert_eq!(windows.len(), 1);
+    let mut vcx = VisualTestContext::from_window(windows[0], cx);
+    vcx.update(|window, cx| window.render_frame(cx));
+    assert!(
+        vcx.update(|window, _| window.try_find_by_label("api: main is failing").is_some()),
+        "replayed repo open must focus ana/api Status view"
+    );
+    let _ = session;
 }

@@ -128,7 +128,7 @@ mod tests {
     fn tray_icons_have_expected_dimensions_and_distinct_status_pixels() {
         let expected_len = (TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4) as usize;
         let fresh = TrayFreshness::Fresh;
-        let stale = TrayFreshness::Stale { at: 100, fault: Some("No connection".into()) };
+        let stale = TrayFreshness::Stale { fault: Some("No connection".into()) };
         let unknown = TrayFreshness::Unknown;
 
         let good = rgba_icon(Level::Good, &fresh);

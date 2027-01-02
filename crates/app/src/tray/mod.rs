@@ -118,7 +118,7 @@ pub enum TrayCommand {
 pub enum TrayFreshness {
     Unknown,
     Fresh,
-    Stale { at: i64, fault: Option<String> },
+    Stale { fault: Option<String> },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -128,7 +128,6 @@ pub struct TrayView {
     /// Repo-level fault (reach == 0, e.g. SSO/Gone/Other) shown in tooltip without marking tray stale.
     pub repo_fault: Option<String>,
     pub lang: Lang,
-    pub refreshing: bool,
     pub configured: bool,
 }
 
@@ -215,6 +214,16 @@ pub fn quit_mode(tray_alive: bool) -> QuitMode {
     if tray_alive { QuitMode::Explicit } else { QuitMode::LastWindowClosed }
 }
 
+/// Applies a Windows `Shell_NotifyIconW` update step: tries `NIM_MODIFY` first and falls back to
+/// `NIM_ADD` so a transient modify failure never wedges updates into repeating `NIM_ADD`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(super) fn update_shell_icon(
+    mut modify: impl FnMut() -> bool,
+    mut add: impl FnMut() -> bool,
+) -> bool {
+    modify() || add()
+}
+
 /// Platform-appropriate label shared by the macOS View menu and Command Palette.
 pub(crate) fn toggle_label(lang: Lang) -> &'static str {
     if cfg!(target_os = "macos") { lang.menu_bar() } else { lang.system_tray() }
@@ -266,8 +275,8 @@ struct TrayController {
     offline_timer: Task<()>,
     offline_grace: Duration,
     view: TrayView,
-    tx: UnboundedSender<TrayCommand>,
-    _cmd_task: Task<()>,
+    backend_gen: u64,
+    cmd_task: Task<()>,
     _session_sub: Subscription,
     _window_closed_sub: Subscription,
     _app_quit_sub: Subscription,
@@ -299,6 +308,18 @@ pub fn install(
     );
 }
 
+fn spawn_backend_commands(
+    generation: u64,
+    mut rx: mpsc::UnboundedReceiver<TrayCommand>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Some(cmd) = rx.next().await {
+            cx.update(|cx| handle_command(generation, cmd, cx));
+        }
+    })
+}
+
 /// Installs the tray controller with injectable backend, window opener, and quit hook for tests.
 pub fn install_with(
     session: Entity<LiveSession>,
@@ -309,31 +330,28 @@ pub fn install_with(
     offline_grace: Duration,
     cx: &mut App,
 ) {
-    let (tx, mut rx) = mpsc::unbounded::<TrayCommand>();
     let (enabled, view, home) = {
         let s = session.read(cx);
         (s.settings.tray, s.tray_view(), s.home.clone())
     };
-    let (backend, launch_error) = if enabled {
-        match (backend_factory)(view.clone(), tx.clone()) {
-            Ok(b) => (Some(b), false),
+    let mut backend_gen: u64 = 0;
+    let (backend, cmd_task, launch_error) = if enabled {
+        backend_gen = 1;
+        let (tx, rx) = mpsc::unbounded::<TrayCommand>();
+        match (backend_factory)(view.clone(), tx) {
+            Ok(b) => (Some(b), spawn_backend_commands(backend_gen, rx, cx), false),
             Err(error) => {
                 home.log(&format!("{} tray: {error:#}", now()));
-                (None, true)
+                (None, Task::ready(()), true)
             }
         }
     } else {
-        (None, false)
+        (None, Task::ready(()), false)
     };
 
     router.set_reopen(Rc::new(open_notice));
 
     let session_sub = cx.observe(&session, |session, cx| sync_view(&session, cx));
-    let cmd_task = cx.spawn(async move |cx| {
-        while let Some(cmd) = rx.next().await {
-            cx.update(|cx| handle_command(cmd, cx));
-        }
-    });
 
     let window_closed_sub = cx.on_window_closed(|cx, id| on_window_closed(id, cx));
     let app_quit_sub = cx.on_app_quit(|cx| {
@@ -358,8 +376,8 @@ pub fn install_with(
         offline_timer: Task::ready(()),
         offline_grace,
         view,
-        tx,
-        _cmd_task: cmd_task,
+        backend_gen,
+        cmd_task,
         _session_sub: session_sub,
         _window_closed_sub: window_closed_sub,
         _app_quit_sub: app_quit_sub,
@@ -375,19 +393,40 @@ pub fn attach_window(handle: AnyWindowHandle, dashboard: WeakEntity<Dashboard>, 
         return;
     }
     let still_open = cx.windows().iter().any(|w| w.window_id() == handle.window_id());
-    if !still_open {
-        let (router, session, tray_alive, quit_fn) = {
+    if cx.global::<TrayController>().quitting {
+        let router = {
             let ctrl = cx.global_mut::<TrayController>();
             ctrl.opening = false;
             ctrl.pending = None;
-            (ctrl.router.clone(), ctrl.session.clone(), ctrl.tray_alive(), ctrl.quit_fn.clone())
+            ctrl.window = None;
+            ctrl.router.clone()
         };
         router.detach(handle.window_id());
-        if cx.windows().is_empty() {
-            session.update(cx, |s, cx| s.detach_window(cx));
-            if !tray_alive {
-                (quit_fn)(cx);
-            }
+        if still_open {
+            handle.update(cx, |_, window, _| window.remove_window()).ok();
+        }
+        return;
+    }
+    if !still_open {
+        let router = cx.global::<TrayController>().router.clone();
+        router.detach(handle.window_id());
+        if !cx.windows().is_empty() {
+            return;
+        }
+        let (session, tray_alive, quit_fn, replay) = {
+            let ctrl = cx.global_mut::<TrayController>();
+            ctrl.opening = false;
+            let replay = match ctrl.pending.take() {
+                Some(target @ (PendingOpen::Repo { .. } | PendingOpen::Notice(_))) => Some(target),
+                _ => None,
+            };
+            (ctrl.session.clone(), ctrl.tray_alive(), ctrl.quit_fn.clone(), replay)
+        };
+        session.update(cx, |s, cx| s.detach_window(cx));
+        if let Some(target) = replay {
+            request_open(target, cx);
+        } else if !tray_alive {
+            (quit_fn)(cx);
         }
         return;
     }
@@ -451,9 +490,14 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) -> Result<()> {
     if !cx.has_global::<TrayController>() {
         anyhow::bail!("tray controller is not installed");
     }
+    if cx.global::<TrayController>().quitting {
+        return Ok(());
+    }
     if !on {
         let alive = {
             let ctrl = cx.global_mut::<TrayController>();
+            ctrl.backend_gen = ctrl.backend_gen.wrapping_add(1);
+            ctrl.cmd_task = Task::ready(());
             ctrl.offline_timer = Task::ready(());
             if let Some(mut backend) = ctrl.backend.take() {
                 backend.shutdown();
@@ -466,15 +510,15 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) -> Result<()> {
         return Ok(());
     }
 
-    let (already_running, factory, view, tx, home) = {
+    let (already_running, factory, view, home, next_gen) = {
         let ctrl = cx.global::<TrayController>();
         let session = ctrl.session.read(cx);
         (
             ctrl.backend.is_some(),
             ctrl.backend_factory.clone(),
             session.tray_view(),
-            ctrl.tx.clone(),
             session.home.clone(),
+            ctrl.backend_gen.wrapping_add(1),
         )
     };
     if already_running {
@@ -488,11 +532,16 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) -> Result<()> {
         return Ok(());
     }
 
+    let (tx, rx) = mpsc::unbounded::<TrayCommand>();
     match (factory)(view.clone(), tx) {
         Ok(backend) => {
+            let cmd_task = spawn_backend_commands(next_gen, rx, cx);
             let alive = {
                 let ctrl = cx.global_mut::<TrayController>();
                 ctrl.backend = Some(backend);
+                ctrl.backend_gen = next_gen;
+                ctrl.cmd_task = cmd_task;
+                ctrl.offline_timer = Task::ready(());
                 ctrl.enabled = true;
                 ctrl.host_online = true;
                 ctrl.launch_error = false;
@@ -506,6 +555,8 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) -> Result<()> {
             home.log(&format!("{} tray: {error:#}", now()));
             let alive = {
                 let ctrl = cx.global_mut::<TrayController>();
+                ctrl.backend_gen = next_gen;
+                ctrl.cmd_task = Task::ready(());
                 ctrl.enabled = false;
                 ctrl.backend = None;
                 ctrl.tray_alive()
@@ -543,6 +594,9 @@ pub fn leave(cx: &mut App) {
     let quit_fn: QuitFn = if cx.has_global::<TrayController>() {
         let ctrl = cx.global_mut::<TrayController>();
         ctrl.quitting = true;
+        ctrl.pending = None;
+        ctrl.backend_gen = ctrl.backend_gen.wrapping_add(1);
+        ctrl.cmd_task = Task::ready(());
         ctrl.offline_timer = Task::ready(());
         if let Some(mut backend) = ctrl.backend.take() {
             backend.shutdown();
@@ -567,6 +621,9 @@ pub fn shutdown(cx: &mut App) {
     if cx.has_global::<TrayController>() {
         let ctrl = cx.global_mut::<TrayController>();
         ctrl.quitting = true;
+        ctrl.pending = None;
+        ctrl.backend_gen = ctrl.backend_gen.wrapping_add(1);
+        ctrl.cmd_task = Task::ready(());
         ctrl.offline_timer = Task::ready(());
         if let Some(mut backend) = ctrl.backend.take() {
             backend.shutdown();
@@ -624,7 +681,7 @@ fn on_window_closed(closed_id: WindowId, cx: &mut App) {
 }
 
 fn request_open(target: PendingOpen, cx: &mut App) {
-    if !cx.has_global::<TrayController>() {
+    if !cx.has_global::<TrayController>() || cx.global::<TrayController>().quitting {
         return;
     }
     let existing = cx.global::<TrayController>().window.clone();
@@ -664,8 +721,11 @@ fn request_open(target: PendingOpen, cx: &mut App) {
     (open_window_fn)(cx);
 }
 
-fn handle_command(cmd: TrayCommand, cx: &mut App) {
-    if !cx.has_global::<TrayController>() {
+fn handle_command(generation: u64, cmd: TrayCommand, cx: &mut App) {
+    let active = cx.try_global::<TrayController>().is_some_and(|ctrl| {
+        !ctrl.quitting && ctrl.enabled && ctrl.backend.is_some() && ctrl.backend_gen == generation
+    });
+    if !active {
         return;
     }
     match cmd {
@@ -677,7 +737,7 @@ fn handle_command(cmd: TrayCommand, cx: &mut App) {
             let grace = cx.global::<TrayController>().offline_grace;
             let timer = cx.spawn(async move |cx| {
                 cx.background_executor().timer(grace).await;
-                cx.update(on_host_offline_expired);
+                cx.update(|cx| on_host_offline_expired(generation, cx));
             });
             cx.global_mut::<TrayController>().offline_timer = timer;
         }
@@ -693,8 +753,11 @@ fn handle_command(cmd: TrayCommand, cx: &mut App) {
     }
 }
 
-fn on_host_offline_expired(cx: &mut App) {
-    if !cx.has_global::<TrayController>() {
+fn on_host_offline_expired(generation: u64, cx: &mut App) {
+    let active = cx.try_global::<TrayController>().is_some_and(|ctrl| {
+        !ctrl.quitting && ctrl.enabled && ctrl.backend.is_some() && ctrl.backend_gen == generation
+    });
+    if !active {
         return;
     }
     let (alive, should_reopen) = {
@@ -771,12 +834,10 @@ mod tests {
                 overflow: 0,
                 badge: None,
                 summary_text: "No warnings".into(),
-                tooltip: "Atalaya — No warnings".into(),
             },
-            freshness: TrayFreshness::Stale { at: 0, fault: Some("bad\0line\nnext\r\x07".into()) },
+            freshness: TrayFreshness::Stale { fault: Some("bad\0line\nnext\r\x07".into()) },
             repo_fault: Some("sso\0\nrequired".into()),
             lang: Lang::En,
-            refreshing: false,
             configured: true,
         };
         let header = view.header_text();
@@ -785,5 +846,39 @@ mod tests {
         assert_eq!(header, "badline next");
         assert!(!tip.contains('\0') && !tip.contains('\n'));
         assert!(tip.contains("(sso required)"), "{tip}");
+    }
+
+    #[test]
+    fn shell_icon_update_recovers_after_transient_modify_failure() {
+        let mut modify_calls = 0;
+        let mut add_calls = 0;
+        // Icon stays registered in Explorer; first NIM_MODIFY fails transiently, NIM_ADD rejects
+        // duplicates while registered, second NIM_MODIFY succeeds.
+        let mut transient_modify = || {
+            modify_calls += 1;
+            modify_calls > 1
+        };
+        let mut reject_duplicate_add = || {
+            add_calls += 1;
+            false
+        };
+        assert!(!super::update_shell_icon(&mut transient_modify, &mut reject_duplicate_add));
+        assert!(
+            super::update_shell_icon(&mut transient_modify, &mut reject_duplicate_add),
+            "subsequent update must retry NIM_MODIFY and succeed rather than repeating NIM_ADD"
+        );
+        assert_eq!(modify_calls, 2);
+        assert_eq!(add_calls, 1);
+
+        // When Explorer drops the icon, NIM_MODIFY fails and fallback NIM_ADD re-registers it.
+        let mut readded = false;
+        assert!(super::update_shell_icon(
+            || false,
+            || {
+                readded = true;
+                true
+            }
+        ));
+        assert!(readded);
     }
 }

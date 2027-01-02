@@ -141,7 +141,7 @@ fn start() -> Result<()> {
             let session = session.clone();
             let router = router.clone();
             Rc::new(move |cx| {
-                open_main_window(session.clone(), lang, router.clone(), log_home.clone(), cx)
+                open_main_window(session.clone(), router.clone(), log_home.clone(), cx)
             })
         };
         atalaya::tray::install(session, router, opener, cx);
@@ -171,7 +171,6 @@ fn window_options(cx: &App) -> WindowOptions {
 
 fn open_main_window(
     session: Entity<LiveSession>,
-    lang: Lang,
     router: atalaya::notify::Router,
     home: Home,
     cx: &mut App,
@@ -179,7 +178,7 @@ fn open_main_window(
     let options = window_options(cx);
     let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| {
-            let live = Dashboard::online_session(session, lang, window, cx);
+            let live = Dashboard::online_session(session, window, cx);
             live.watch(window, cx);
             live
         })

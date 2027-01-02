@@ -28,19 +28,6 @@ fn escape_label(text: &str) -> String {
     text.replace('_', "__")
 }
 
-fn escape_markup(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 impl Tray for LinuxTrayItem {
     fn id(&self) -> String {
         crate::notify::APP_ID.into()
@@ -73,7 +60,7 @@ impl Tray for LinuxTrayItem {
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
             title: crate::notify::APP_NAME.into(),
-            description: escape_markup(&self.view.tooltip_text()),
+            description: crate::notify::escape_markup(&self.view.tooltip_text()),
             ..Default::default()
         }
     }
