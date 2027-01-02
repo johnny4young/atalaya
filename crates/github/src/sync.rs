@@ -181,7 +181,7 @@ const ACTOR: &str = "author{__typename login}";
 fn listing(kind: Kind) -> String {
     let own = match kind {
         Kind::Pr => &format!(
-            "mergedAt additions deletions isDraft files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
+            "mergedAt additions deletions isDraft headRefName isCrossRepository files(first:{FILES}){{nodes{{path}}}} labels(first:10){{nodes{{name}}}}"
         ),
         _ => "labels(first:10){nodes{name}}",
     };
@@ -787,9 +787,7 @@ impl Reader<'_> {
                 _ => {}
             }
             item.base_ref = name(pr, "/baseRefName");
-            // The branch of a fork may be called like one of this repo.
-            let fork = pr["isCrossRepository"] == Value::Bool(true);
-            item.head_ref = name(pr, "/headRefName").filter(|_| !fork);
+            item.head_ref = head(pr);
             item.stack = stack(pr);
             if item.ci == Some(Ci::Success)
                 && text(pr, "/mergeable") == "MERGEABLE"
@@ -1005,6 +1003,7 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
         if closed.is_none() {
             item.review = review(text(node, "/reviewDecision"));
         }
+        item.head_ref = head(node);
         item.unchecked = unchecked_in(body).len();
     }
     item
@@ -1012,6 +1011,11 @@ fn item(node: &Value, kind: Kind, me: &str) -> Item {
 
 fn name(node: &Value, path: &str) -> Option<String> {
     Some(text(node, path).to_string()).filter(|name| !name.is_empty())
+}
+
+/// The branch of a PR. The one of a fork may be called like one of this repo.
+fn head(pr: &Value) -> Option<String> {
+    name(pr, "/headRefName").filter(|_| pr["isCrossRepository"] != Value::Bool(true))
 }
 
 fn stack(pr: &Value) -> Option<StackRef> {

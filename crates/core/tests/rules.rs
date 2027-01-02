@@ -102,6 +102,24 @@ fn the_default_branch_going_elsewhere_holds_nobody_back() {
 }
 
 #[test]
+fn a_branch_that_was_merged_before_holds_nobody_back_outside_a_stack() {
+    let mut before = on(pr("9", "success", 1, &[]), "main", "develop", None);
+    (before["closed"], before["merged"]) = (json!(NOW), json!(true));
+    let ids = |merged: bool, stack: bool| {
+        let place = |n| stack.then_some(n);
+        let mut items = vec![
+            on(pr("10", "failure", 90, &["x.rs"]), "main", "develop", place(1)),
+            on(pr("11", "success", 5, &["x.rs"]), "develop", "feat", place(2)),
+        ];
+        items.extend(merged.then(|| before.clone()));
+        order(json!(items))
+    };
+    assert_eq!(ids(true, false), ["11", "10"]);
+    assert_eq!(ids(false, false), ["10", "11"], "nothing says it is not a chain");
+    assert_eq!(ids(true, true), ["10", "11"], "GitHub says it is a stack");
+}
+
+#[test]
 fn branches_that_target_each_other_are_all_listed() {
     let ids = order(json!([
         on(pr("a", "failure", 90, &["x.rs"]), "b", "a", None),

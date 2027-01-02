@@ -233,6 +233,9 @@ mod tests {
             files: vec![],
             images: 0,
             unchecked: 0,
+            base_ref: None,
+            head_ref: None,
+            stack: None,
         }
     }
 

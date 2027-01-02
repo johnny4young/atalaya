@@ -1579,6 +1579,32 @@ fn only_what_goes_straight_to_the_default_branch_is_ready() {
 }
 
 #[test]
+fn a_branch_merged_before_does_not_hold_back_what_goes_into_it() {
+    for (fork, ready) in [(false, vec!["10", "11"]), (true, vec!["10"])] {
+        let (fake, mut saved) = first();
+        let open = vec![
+            on(10, "main", "develop", None),
+            on(11, "develop", "a", Some(1)),
+            on(12, "develop", "b", None),
+        ];
+        let mut before = pull(9, NOW - 50, Some(NOW - 50), "you");
+        before["headRefName"] = json!("develop");
+        before["isCrossRepository"] = json!(fork);
+        let mut pulls = vec![before];
+        pulls.extend((10..=12).map(|n| pull(n, NOW - 50, None, "you")));
+        let fake = fake
+            .says("rateLimit", pulse("aaaaaaa1", NOW - 50, open))
+            .says("pullRequests(states:OPEN", page("pullRequests", pulls[1..].to_vec()))
+            .says("pullRequests(first:40", page("pullRequests", pulls));
+        refresh(&fake, &mut saved, NOW + 60, &mut |_, _| {}).unwrap();
+        assert!(question(&fake, "pullRequests(first:40").contains("headRefName isCrossRepository"));
+        let mut found = saved.board.spaces[0].repos[0].ready.clone();
+        found.sort();
+        assert_eq!(found, ready, "fork: {fork}");
+    }
+}
+
+#[test]
 fn the_bottom_of_a_stack_is_ready_whatever_it_targets() {
     let (_, mut saved) = first();
     for (later, position, ready) in [(60, Some(1), 1), (120, Some(2), 0), (180, None, 0)] {

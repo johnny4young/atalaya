@@ -68,7 +68,9 @@ impl Repo {
         );
         let chained = pr.base_ref.is_some()
             && pr.base_ref == other.head_ref
-            && pr.base_ref != self.default_branch;
+            && pr.base_ref != self.default_branch
+            // A branch that stays after a merge gathers PRs, as `develop` does.
+            && !self.items.iter().any(|i| i.merged && i.head_ref == pr.base_ref);
         stacked || chained
     }
 
